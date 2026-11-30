@@ -93,6 +93,13 @@
 		}
 	}
 
+	# WebAuthn's related origins: which of the network's addresses may use its passkeys.
+	handle /.well-known/webauthn {
+		header Cache-Control "public, max-age=300"
+		rewrite * /auth/webauthn
+		reverse_proxy {$TPCLOUD_AUTH_UPSTREAM:auth:8000}
+	}
+
 	# The network card apps read before signing in (id, name, addresses, certificate).
 	handle /.well-known/tpcloud {
 		header Cache-Control "no-store"

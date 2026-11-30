@@ -45,12 +45,12 @@ ADDRESSES = list(dict.fromkeys(
 # The host's own certificate authority (Caddy's, for local addresses), so apps can pin it.
 CA_CERT = os.environ.get("TPCLOUD_CA_CERT", "")
 
-# Passkeys work wherever the browser allows them: on the addresses under RP_ID (a .local or
-# *.ts.net address can't use a passkey made for the public domain, and the browser says so).
-ORIGINS = [ORIGIN] + [
-    o for o in (f"{urlsplit(a).scheme}://{urlsplit(a).netloc}" for a in ADDRESSES[1:])
-    if (h := urlsplit(o).hostname or "") and (h == RP_ID or h.endswith("." + RP_ID)) and o != ORIGIN
-]
+# Passkeys belong to RP_ID's domain. Addresses under it use them directly; the others (cloud.local,
+# *.ts.net) only through WebAuthn's related origins: the browser reads the list at
+# https://<RP_ID>/.well-known/webauthn (served by the gateway when RP_ID is the main address's host,
+# see /auth/webauthn) and lets those origins use the passkeys (Safari 18+, Chrome 128+). The browser
+# decides which origin may ask; auth accepts any of the network's own.
+ORIGINS = list(dict.fromkeys([ORIGIN] + [f"{urlsplit(a).scheme}://{urlsplit(a).netloc}" for a in ADDRESSES[1:]]))
 
 # Which of them are only reachable at home (the local site's names, whatever they look like:
 # cloud.casa is as local as tphome.local), as the `tpcloud` command knows.
