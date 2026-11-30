@@ -86,6 +86,16 @@ fn prepare(settings: &Settings) -> Result<()> {
     // The gateway's other addresses and the tunnel's ingress come from the settings too.
     crate::network::write_sites(settings)?;
     crate::cloudflare::write_config(settings)?;
+    // A host answering at home for the first time: its own authority, limited to local names,
+    // before Caddy would make an unlimited one (see localca.rs).
+    let locals = crate::network::local_names(settings);
+    if !locals.is_empty() {
+        match crate::localca::ensure(&state, settings.get(crate::network::NAME).unwrap_or(""), &locals) {
+            Ok(true) => println!("tpcloud: made the certificate authority for {}", locals.join(", ")),
+            Ok(false) => {}
+            Err(err) => eprintln!("tpcloud: couldn't make the local certificate authority ({err:#}); Caddy makes its own"),
+        }
+    }
     // Owners and permissions (Mosquitto, started as root, drops to `nobody` and keeps its
     // database in home/mosquitto; auth and home-api run as `tpcloud`).
     crate::harden::secure_state();

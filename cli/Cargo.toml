@@ -16,9 +16,11 @@ path = "src/main.rs"
 # runs a host. Without it (`--no-default-features`): the small client, for a Mac or a Linux
 # computer that only uses a network.
 default = ["host"]
-host = []
+host = ["dep:rcgen"]
 
 [dependencies]
+# The host's own certificate authority for its local names, limited to those names (host only).
+rcgen = { version = "=0.13.2", default-features = false, features = ["ring", "pem"], optional = true }
 anyhow = "=1.0.98"
 clap = { version = "=4.5.40", features = ["derive"] }
 crossterm = "=0.28.1"

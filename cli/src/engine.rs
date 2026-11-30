@@ -194,6 +194,15 @@ pub fn check(a: &Answers, f: &Facts) -> Vec<Problem> {
             out.push(problem("local_names", m));
         }
     }
+    // This network's own authority only vouches for local names (and the ones it was made with):
+    // a name outside them would always show the browser's warning.
+    if let Some(extra) = crate::localca::constrained_names(&paths::state_dir()) {
+        for n in &a.local_names {
+            if check_hostname(n).is_none() && !crate::localca::covers(n, &extra) {
+                out.push(problem("local_names", format!("{n} can't be covered by this network's certificate: use a name ending in .local, .lan, .home or .internal.")));
+            }
+        }
+    }
     match &a.domain {
         Domain::Cloudflare { hostname, .. } | Domain::OpenPort { hostname } => {
             if let Some(m) = check_hostname(hostname) {

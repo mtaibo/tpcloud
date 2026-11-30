@@ -23,6 +23,8 @@ mod home;
 #[cfg(feature = "host")]
 mod install;
 #[cfg(feature = "host")]
+mod localca;
+#[cfg(feature = "host")]
 mod logs;
 #[cfg(feature = "host")]
 mod network;
