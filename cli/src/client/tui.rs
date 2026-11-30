@@ -659,7 +659,10 @@ fn draw(f: &mut Frame, app: &mut App, network: &Value) {
                     ("○", DIM, "paused".to_string())
                 } else if p.on_demand {
                     let kept = if p.pinned.is_empty() { String::new() } else { format!(" · {} kept", p.pinned.len()) };
-                    ("●", if st["ok"] == false { ORANGE } else { GREEN }, format!("on demand · {} here{kept}", sync::human(st["cached"].as_u64().unwrap_or(0))))
+                    match sync::demand_problem(p, &st) {
+                        Some(problem) => ("●", ORANGE, format!("on demand · {problem}")),
+                        None => ("●", GREEN, format!("on demand · {} here{kept}", sync::human(st["cached"].as_u64().unwrap_or(0)))),
+                    }
                 } else if let Some(busy) = sync::progress_of(&st) {
                     ("●", ACCENT, busy)
                 } else if st["ok"] == false {

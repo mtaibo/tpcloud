@@ -367,16 +367,27 @@ impl Drive {
         let dirs: Vec<String> = tree["dirs"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(str::to_string)).collect();
         let mut fresh = Tree::from_listing(&files, &dirs);
         let open: Vec<String> = self.handles.lock().unwrap().values().map(|h| h.path.clone()).collect();
+        let pending = self.pending();
         {
             let old = self.tree.read().unwrap();
             for (p, n) in old.nodes.iter() {
-                if local_only(p) || open.contains(p) {
+                if local_only(p) || open.contains(p) || pending.contains(p) {
                     fresh.insert(p, n.clone());
                 }
             }
         }
-        // A fetched file that changed on the server: fetched again next time it's opened.
+        // Waiting to go up but not in the old tree (the service just started): from the file here.
+        for p in &pending {
+            if let Ok(m) = self.cached(p).metadata() {
+                fresh.insert(p, Node { dir: false, size: m.len(), mtime: mtime_of(&m) });
+            }
+        }
+        // A fetched file that changed on the server: fetched again next time it's opened (never
+        // one that changed here and waits to go up: that copy is the only one).
         for (p, size, mtime) in &files {
+            if pending.contains(p) {
+                continue;
+            }
             let c = self.cached(p);
             if let Ok(m) = c.metadata() {
                 if (m.len() != *size || mtime_of(&m) != *mtime) && !open.contains(p) {
@@ -402,7 +413,8 @@ impl Drive {
                 break; // offline: next time
             }
         }
-        let open: Vec<String> = self.handles.lock().unwrap().values().map(|h| h.path.clone()).collect();
+        let mut open: Vec<String> = self.handles.lock().unwrap().values().map(|h| h.path.clone()).collect();
+        open.extend(self.pending());
         let limit = now_secs() - KEEP_FOR.as_secs() as i64;
         let root = files_dir(&self.pair.id);
         let mut opened = self.opened.lock().unwrap();
@@ -460,6 +472,9 @@ impl Drive {
         let local = self.cached(path);
         let meta = local.metadata().map_err(|_| Errno::ENOENT)?;
         let mtime = mtime_of(&meta);
+        // Pending from before it starts, not only once it failed: if the service dies mid-upload,
+        // the next start sends it again instead of losing it.
+        self.mark_pending(path, true);
         let remote = self.remote()?;
         let dir = self.remote_path(parent_of(path));
         if remote.upload_file(&format!("{API}/upload?path={}&mtime={mtime}", query_value(&dir)), "files", &local).is_err() {
@@ -473,21 +488,38 @@ impl Drive {
         Ok(())
     }
 
-    fn mark_pending(&self, path: &str, pending: bool) {
+    /// Files written here that the server doesn't have yet (pending.json): they survive a crash
+    /// or a restart, keep showing in the folder, and are never evicted or replaced until sent.
+    fn pending(&self) -> Vec<String> {
         let file = cache_root(&self.pair.id).join("pending.json");
-        let mut list: Vec<String> = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    fn mark_pending(&self, path: &str, pending: bool) {
+        // FUSE answers on several threads: one read-change-write of the list at a time, written
+        // whole (temp + rename) so a crash never leaves half a list.
+        static LOCK: Mutex<()> = Mutex::new(());
+        let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let file = cache_root(&self.pair.id).join("pending.json");
+        let mut list = self.pending();
         list.retain(|p| p != path);
         if pending {
             list.push(path.to_string());
         }
-        let _ = std::fs::write(&file, serde_json::to_string(&list).unwrap_or_default());
+        let tmp = file.with_extension("json.tmp");
+        if std::fs::write(&tmp, serde_json::to_string(&list).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(&tmp, &file);
+        }
     }
 
     /// Files written while offline, sent now.
     pub fn retry_pending(&self) {
-        let file = cache_root(&self.pair.id).join("pending.json");
-        let list: Vec<String> = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        for p in list {
+        for p in self.pending() {
+            // Deleted or renamed here since: nothing left to send.
+            if !self.cached(&p).exists() {
+                self.mark_pending(&p, false);
+                continue;
+            }
             if self.upload(&p).is_err() {
                 return;
             }
@@ -914,13 +946,32 @@ impl Filesystem for DriveFs {
 
 // ── Mounting ──
 
+/// Where FUSE's setuid helper can be: NixOS keeps it in /run/wrappers/bin, which isn't on the
+/// PATH a systemd user service starts with at boot (before the session hands it its own).
+const HELPERS: [&str; 7] = ["/run/wrappers/bin/fusermount3", "/usr/bin/fusermount3", "/bin/fusermount3", "/usr/local/bin/fusermount3", "/run/wrappers/bin/fusermount", "/usr/bin/fusermount", "/bin/fusermount"];
+
+fn helper() -> Option<&'static str> {
+    HELPERS.into_iter().find(|p| Path::new(p).exists())
+}
+
 /// FUSE is there to use: the device, and fusermount3 to mount without root.
 pub fn available() -> bool {
-    Path::new("/dev/fuse").exists() && ["/run/wrappers/bin/fusermount3", "/usr/bin/fusermount3", "/bin/fusermount3", "/usr/local/bin/fusermount3"].iter().any(|p| Path::new(p).exists())
+    Path::new("/dev/fuse").exists() && helper().is_some()
 }
 
 fn fusermount() -> &'static str {
-    ["/run/wrappers/bin/fusermount3", "/usr/bin/fusermount3", "/bin/fusermount3", "/usr/local/bin/fusermount3"].into_iter().find(|p| Path::new(p).exists()).unwrap_or("fusermount3")
+    helper().unwrap_or("fusermount3")
+}
+
+/// Points fuser at the helper by its full path, so mounting doesn't depend on the PATH the
+/// service was started with (at boot it lacked /run/wrappers/bin: the folder stayed empty).
+/// Called once, before any thread starts.
+pub fn prepare() {
+    if std::env::var_os("FUSERMOUNT_PATH").is_none() {
+        if let Some(p) = helper() {
+            std::env::set_var("FUSERMOUNT_PATH", p);
+        }
+    }
 }
 
 /// A mount left behind by a service that died («Transport endpoint is not connected»).

@@ -685,6 +685,23 @@ pub fn cached_here(pair: &Pair) -> u64 {
     }
 }
 
+/// Why a folder on demand isn't showing the cloud right now, if it isn't: not mounted (then it
+/// looks empty), or its last error. Read from the mount table, not only from what the service
+/// last wrote, which a service that died or never mounted can't keep true.
+pub fn demand_problem(pair: &Pair, status: &Value) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    if !super::drive::mounted(&pair.local) {
+        let why = status["error"].as_str().filter(|e| e.starts_with("not mounted")).map(|e| e.trim_start_matches("not mounted (the folder looks empty): ").to_string());
+        return Some(match why {
+            Some(why) => format!("not mounted, the folder looks empty: {why}"),
+            None => "not mounted, the folder looks empty: `tpcloud sync resume` starts it again".to_string(),
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pair;
+    (status["ok"] == false).then(|| status["error"].as_str().unwrap_or("offline").to_string())
+}
+
 /// Folders on demand work here (Linux with FUSE).
 pub fn demand_possible() -> bool {
     #[cfg(target_os = "linux")]
@@ -778,6 +795,52 @@ fn unit_file() -> PathBuf {
     config.join("systemd/user").join(UNIT)
 }
 
+/// What `sync run` exits with when there's nothing to keep (every folder paused or removed): the
+/// unit doesn't restart it for that, and restarts it for anything else, even a clean exit 0
+/// (under big copies it once ended with 0 and nothing, and the folder stayed unmounted).
+const NOTHING_TO_DO: i32 = 3;
+
+/// The systemd user unit. `Restart=always`, so whatever ends it, it comes back; the PATH also
+/// names NixOS's wrappers (FUSE's helper), which a user service lacks at boot.
+fn unit_text(exe: &Path) -> String {
+    format!(
+        "[Unit]\nDescription=TPCloud: synced folders\n\n\
+         [Service]\nExecStart={} sync run\nEnvironment=PATH=/run/wrappers/bin:/usr/local/bin:/usr/bin:/bin\n\
+         Restart=always\nRestartSec=5\nRestartPreventExitStatus={NOTHING_TO_DO}\nSuccessExitStatus={NOTHING_TO_DO}\nTimeoutStopSec=20\n\n\
+         [Install]\nWantedBy=default.target\n",
+        exe.display()
+    )
+}
+
+/// A unit written by an older version gets this one's text (taken at the next start). Run by the
+/// service itself and after `tpcloud update`.
+pub fn refresh_unit() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let file = unit_file();
+    let Ok(old) = std::fs::read_to_string(&file) else { return };
+    let Some(exe) = old.lines().find_map(|l| l.strip_prefix("ExecStart=")).and_then(|l| l.strip_suffix(" sync run")).map(PathBuf::from) else { return };
+    let new = unit_text(&exe);
+    if old != new && std::fs::write(&file, new).is_ok() {
+        quiet("systemctl", &["--user", "daemon-reload"]);
+    }
+}
+
+/// After `tpcloud update`: a running service is still the old program; it's restarted so the new
+/// one keeps the folders.
+pub fn restart_service_if_running() {
+    if !service_running() {
+        return;
+    }
+    if cfg!(target_os = "macos") {
+        quiet("launchctl", &["kickstart", "-k", &format!("gui/{}/{AGENT}", uid())]);
+    } else {
+        refresh_unit();
+        quiet("systemctl", &["--user", "restart", UNIT]);
+    }
+}
+
 fn agent_file() -> PathBuf {
     home().join("Library/LaunchAgents").join(format!("{AGENT}.plist"))
 }
@@ -811,15 +874,9 @@ fn start_service() -> Result<()> {
             bail!("launchd didn't take the sync agent ({})", file.display());
         }
     } else {
-        let unit = format!(
-            "[Unit]\nDescription=TPCloud: synced folders\nAfter=network-online.target\n\n\
-             [Service]\nExecStart={} sync run\nRestart=on-failure\nRestartSec=15\nTimeoutStopSec=20\n\n\
-             [Install]\nWantedBy=default.target\n",
-            exe.display()
-        );
         let file = unit_file();
         std::fs::create_dir_all(file.parent().unwrap())?;
-        std::fs::write(&file, unit)?;
+        std::fs::write(&file, unit_text(&exe))?;
         quiet("systemctl", &["--user", "daemon-reload"]);
         if !quiet("systemctl", &["--user", "enable", UNIT]) || !quiet("systemctl", &["--user", "restart", UNIT]) {
             bail!("systemd didn't start the sync service (`systemctl --user status {UNIT}` says why)");
@@ -975,8 +1032,8 @@ pub fn status() -> Result<()> {
         } else if p.on_demand {
             let kept = if p.pinned.is_empty() { String::new() } else { format!(" · {} kept here for good", p.pinned.iter().map(|k| if k.is_empty() { "everything".to_string() } else { k.clone() }).collect::<Vec<_>>().join(", ")) };
             let room = format!("on demand · {} on this computer{kept}", human(s["cached"].as_u64().unwrap_or_else(|| cached_here(p))));
-            if s["ok"] == false {
-                (ui::warn_text("●"), ui::warn_text(&format!("{room} · {}", s["error"].as_str().unwrap_or("offline"))))
+            if let Some(problem) = demand_problem(p, &s) {
+                (ui::warn_text("●"), ui::warn_text(&format!("{room} · {problem}")))
             } else {
                 (ui::green("●"), ui::dim(&room))
             }
@@ -1472,8 +1529,13 @@ pub fn run() -> Result<()> {
         libc::signal(libc::SIGTERM, on_stop as usize);
         libc::signal(libc::SIGINT, on_stop as usize);
     }
+    #[cfg(target_os = "linux")]
+    super::drive::prepare();
+    refresh_unit();
     let mut seen: HashMap<String, (Option<(usize, u64, i64)>, Option<Instant>)> = HashMap::new();
     let mut backoff: HashMap<String, Instant> = HashMap::new();
+    #[cfg(target_os = "linux")]
+    let mut mount_errors: HashMap<String, String> = HashMap::new();
     #[cfg(target_os = "linux")]
     let mut mounts: HashMap<String, (std::sync::Arc<super::drive::Drive>, fuser::BackgroundSession, std::sync::Arc<AtomicBool>)> = HashMap::new();
     loop {
@@ -1488,6 +1550,9 @@ pub fn run() -> Result<()> {
         let pairs = load_pairs();
         if pairs.iter().all(|p| p.paused) {
             println!("No folders to sync: stopping.");
+            if cfg!(target_os = "linux") {
+                std::process::exit(NOTHING_TO_DO);
+            }
             return Ok(());
         }
         #[cfg(target_os = "linux")]
@@ -1514,14 +1579,20 @@ pub fn run() -> Result<()> {
                         let drive = super::drive::Drive::new(p.clone());
                         match super::drive::mount(drive.clone()) {
                             Ok(session) => {
+                                mount_errors.remove(&p.id);
                                 println!("{}: mounted on demand", pretty(&p.local));
                                 let stop = std::sync::Arc::new(AtomicBool::new(false));
                                 super::drive::keep_up(drive.clone(), stop.clone());
                                 mounts.insert(p.id.clone(), (drive, session, stop));
                             }
                             Err(e) => {
-                                println!("{}: couldn't mount it: {e}", pretty(&p.local));
-                                record_status(&p.id, &Err(anyhow::anyhow!("couldn't mount it: {e}")));
+                                // Tried again every few seconds; said once (not every 3 s in the journal).
+                                let said = e.to_string();
+                                if mount_errors.get(&p.id) != Some(&said) {
+                                    println!("{}: couldn't mount it: {said}", pretty(&p.local));
+                                    record_status(&p.id, &Err(anyhow::anyhow!("not mounted (the folder looks empty): {said}")));
+                                    mount_errors.insert(p.id.clone(), said);
+                                }
                             }
                         }
                     }
