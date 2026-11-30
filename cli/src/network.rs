@@ -19,7 +19,10 @@ pub const LOCAL: &str = "TPCLOUD_LOCAL";
 pub const LOCAL_NAMES: &str = "TPCLOUD_LOCAL_NAMES";
 /// The network's name at home: `<this>.local` (default `tpcloud`), whatever the machine is called.
 pub const LOCAL_HOST: &str = "TPCLOUD_LOCAL_HOST";
-pub const DEFAULT_LOCAL_HOST: &str = "tpcloud";
+/// The name at home a new host gets, `cloud.local` (hosts set up before 0.6.2 keep `tpcloud`:
+/// `ensure` writes it down for them, so an update never renames a network by itself).
+pub const DEFAULT_LOCAL_HOST: &str = "cloud";
+const OLD_DEFAULT_LOCAL_HOST: &str = "tpcloud";
 /// This machine's Tailscale name (host.tailnet.ts.net); the gateway answers there itself, with
 /// the certificate Tailscale gives it.
 pub const TAILSCALE: &str = "TPCLOUD_TAILSCALE";
@@ -40,6 +43,12 @@ pub fn ensure(env: &Path) -> Result<()> {
         // Already local-only before 0.4: that's the local site, keep it.
         let was_local = envfile::get(env, "TPCLOUD_TLS").as_deref() == Some("internal");
         envfile::set(env, LOCAL, if was_local { "on" } else { "off" })?;
+    }
+    // Set up before the default became `cloud`: keeps the name it has answered on.
+    let url = envfile::get(env, "TPCLOUD_URL").unwrap_or_default();
+    let set_up = !url.is_empty() && !url.contains("cloud.example.com");
+    if set_up && envfile::get(env, LOCAL_HOST).map_or(true, |v| v.is_empty()) {
+        envfile::set(env, LOCAL_HOST, OLD_DEFAULT_LOCAL_HOST)?;
     }
     Ok(())
 }
@@ -235,7 +244,7 @@ mod tests {
             (LOCAL, "on"),
             (LOCAL_NAMES, "cloud.casa, https://cloud.casa/"),
         ]);
-        let local = "https://tpcloud.local".to_string();
+        let local = "https://cloud.local".to_string();
         assert_eq!(addresses(&s), vec!["https://cloud.example.com".to_string(), "https://box.tail1.ts.net".into(), local.clone(), "https://cloud.casa".into()]);
         let sites = extra_sites(&s);
         assert!(sites.contains(&format!("{local}, https://cloud.casa {{\n\tbind 0.0.0.0\n\ttls internal")), "{sites}");
@@ -252,7 +261,7 @@ mod tests {
 
     #[test]
     fn local_only_main_site_isnt_repeated() {
-        let local = "tpcloud.local".to_string();
+        let local = "cloud.local".to_string();
         let s = settings(&[("TPCLOUD_URL", &format!("https://{local}")), ("TPCLOUD_SITE", &format!("https://{local}")), ("TPCLOUD_TLS", "internal"), (LOCAL, "on")]);
         assert_eq!(addresses(&s), vec![format!("https://{local}")]);
         assert!(!extra_sites(&s).contains("import tpcloud"));

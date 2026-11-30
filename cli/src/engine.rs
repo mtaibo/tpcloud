@@ -187,7 +187,7 @@ pub fn check(a: &Answers, f: &Facts) -> Vec<Problem> {
         out.push(problem("backup_dir", m));
     }
     if a.local && (a.local_host.is_empty() || network::label(&a.local_host) != a.local_host) {
-        out.push(problem("local_host", "Letters, digits and dashes only, like tpcloud."));
+        out.push(problem("local_host", "Letters, digits and dashes only, like cloud."));
     }
     for n in &a.local_names {
         if let Some(m) = check_hostname(n) {
@@ -323,9 +323,19 @@ pub fn apply(a: &Answers, p: &mut dyn Progress) -> Result<Outcome> {
     if matches!(a.domain, Domain::Cloudflare { .. }) {
         profiles.push("tunnel".to_string());
     }
+    // A new name at home: the old one keeps answering as well, so devices and apps that saved it
+    // still find the host (it can be removed from the other names later).
+    let mut local_names = a.local_names.clone();
+    let before = network::label(&envfile::get(&env, network::LOCAL_HOST).unwrap_or_default());
+    if a.local && envfile::get(&env, network::LOCAL).as_deref() == Some("on") && !before.is_empty() && before != a.local_host {
+        let old = format!("{before}.local");
+        if !local_names.contains(&old) {
+            local_names.push(old);
+        }
+    }
     set(network::LOCAL, if a.local { "on" } else { "off" })?;
     set(network::LOCAL_HOST, &a.local_host)?;
-    envfile::set_list(&env, network::LOCAL_NAMES, &a.local_names)?;
+    envfile::set_list(&env, network::LOCAL_NAMES, &local_names)?;
     set(network::TAILSCALE, a.tailscale.as_deref().unwrap_or(""))?;
     set("TPCLOUD_URL", &url)?;
     set("TPCLOUD_SITE", &site)?;
