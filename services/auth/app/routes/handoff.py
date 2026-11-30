@@ -37,7 +37,7 @@ from config import ADDRESSES, NEXT_COOKIE
 from database import get_session
 from dependencies import _get_db_session_and_user
 from models import Session as SessionModel
-from security import clear_cookie, safe_path, set_session_cookie, set_short_cookie
+from security import HOME_TOKEN_LIFETIME, clear_cookie, issue_home_token, safe_path, set_session_cookie, set_short_cookie
 from utils import cookie_lifetime, get_client_ip
 
 router = APIRouter(prefix="/auth/handoff")
@@ -181,3 +181,23 @@ def pull(request: Request, back: str):
     response = RedirectResponse(f"{source}/auth/handoff/start?to={quote(here, safe='')}&nonce={quote(nonce)}&back={quote(back, safe='')}", status_code=302)
     set_short_cookie(response, NONCE_COOKIE, nonce, 5 * 60)
     return response
+
+
+@router.post("/local-route")
+def local_route(request: Request, session: DBSession = Depends(get_session)):
+    """For the public address's pages (Files, Photos) at home: the local address to fetch their
+    heavy content from, and a token standing in for this session there for an hour (its cookie
+    can't go). Nothing when the browser isn't at home or this already is the local address: then
+    everything goes through the public address as usual."""
+    here = _here(request)
+    local = None
+    if not _is_local(here) and home_ip.at_home(get_client_ip(request)):
+        from routes.network import address_kind
+
+        local = next((_origin_of(a) for a in ADDRESSES if address_kind(a) == "local"), None)
+    if not local:
+        return {"local": None}
+    db_session, _ = _get_db_session_and_user(request, session)
+    if not db_session.totp_verified or db_session.client_type != "web":
+        raise HTTPException(status_code=403, detail="Two-step verification pending")
+    return {"local": local, "token": issue_home_token(db_session.session_id), "expires_in": HOME_TOKEN_LIFETIME}

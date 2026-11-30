@@ -245,6 +245,11 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
     env.insert("TPCLOUD_STORE_UPSTREAM".into(), format!("127.0.0.1:{STORE_PORT}"));
     env.insert("TPCLOUD_HOME_UPSTREAM".into(), format!("127.0.0.1:{HOME_PORT}"));
     env.insert("TPCLOUD_WEB_ROOT".into(), rt.join("web").display().to_string());
+    // The main address's origin: the local sites let its pages read what they fetch there (the
+    // home route, see the Caddyfile's `home_route`).
+    let url = settings.get("TPCLOUD_URL").unwrap_or("").trim_end_matches('/');
+    let origin = url.split_once("://").map(|(scheme, rest)| format!("{scheme}://{}", rest.split('/').next().unwrap_or(""))).unwrap_or_default();
+    env.insert("TPCLOUD_PUBLIC_ORIGIN".into(), origin);
     env.insert("TPCLOUD_CADDY_EXTRA".into(), state.join("gateway-extra").display().to_string());
     env.insert("TPCLOUD_CADDY_SITES".into(), crate::network::caddy_sites_dir().display().to_string());
     services.push(Service {

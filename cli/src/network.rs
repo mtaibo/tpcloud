@@ -132,7 +132,7 @@ pub fn extra_sites(s: &Settings) -> String {
     let mut out = String::from("# Written by `tpcloud serve` from the settings on every start: don't edit.\n");
     let local: Vec<String> = local_names(s).into_iter().filter(|n| !taken(n)).map(|n| format!("https://{n}")).collect();
     if !local.is_empty() {
-        out.push_str(&format!("\n{} {{\n\tbind 0.0.0.0\n\ttls internal\n\timport tpcloud\n}}\n", local.join(", ")));
+        out.push_str(&format!("\n{} {{\n\tbind 0.0.0.0\n\ttls internal\n\timport home_route\n\timport tpcloud\n}}\n", local.join(", ")));
     }
     // The same names over plain http: the trust page, not Caddy's redirect to https (which warns
     // until the device trusts the host's authority). Also for a main site that is a local name.
@@ -259,7 +259,7 @@ mod tests {
         let local = "https://cloud.local".to_string();
         assert_eq!(addresses(&s), vec!["https://cloud.example.com".to_string(), "https://box.tail1.ts.net".into(), local.clone(), "https://cloud.casa".into()]);
         let sites = extra_sites(&s);
-        assert!(sites.contains(&format!("{local}, https://cloud.casa {{\n\tbind 0.0.0.0\n\ttls internal")), "{sites}");
+        assert!(sites.contains(&format!("{local}, https://cloud.casa {{\n\tbind 0.0.0.0\n\ttls internal\n\timport home_route")), "{sites}");
         assert!(sites.contains("http://cloud.local, http://cloud.casa {\n\tbind 0.0.0.0\n\timport trust"), "{sites}");
         assert!(sites.contains("https://box.tail1.ts.net {\n\tbind 0.0.0.0\n\timport tpcloud"), "{sites}");
     }

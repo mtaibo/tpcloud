@@ -93,6 +93,16 @@
 		}
 	}
 
+	# The home route's service worker (web/cloud/public/sw-local.js): served at the root so it
+	# covers every app, public (it's fetched before any session), allowed to reach the network's
+	# local address (its own policy: a worker follows its script's CSP, not the pages').
+	handle /sw-local.js {
+		header Content-Security-Policy "default-src 'self'; connect-src 'self' https:"
+		header Cache-Control "no-cache"
+		root * {$TPCLOUD_WEB_ROOT:/srv}/cloud
+		file_server
+	}
+
 	# WebAuthn's related origins: which of the network's addresses may use its passkeys.
 	handle /.well-known/webauthn {
 		header Cache-Control "public, max-age=300"
@@ -193,6 +203,21 @@
 			import protected
 			import app cloud
 		}
+	}
+}
+
+# On the local addresses: the public address's pages, at home, fetch their heavy content here
+# (their service worker, see /sw-local.js). Their requests carry a home-route token as `?ht=` (a
+# query keeps them simple requests, with no CORS preflight for every thumbnail), turned into the
+# Authorization header every check reads; the answers may be read by the public address only.
+(home_route) {
+	@home_token query ht=*
+	request_header @home_token Authorization "Bearer {query.ht}"
+	@from_public header Origin {$TPCLOUD_PUBLIC_ORIGIN:https://cloud.example.com}
+	header @from_public {
+		Access-Control-Allow-Origin {$TPCLOUD_PUBLIC_ORIGIN:https://cloud.example.com}
+		Access-Control-Expose-Headers "Content-Length, Content-Range, Accept-Ranges, Content-Type, Content-Disposition"
+		Vary Origin
 	}
 }
 

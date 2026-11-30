@@ -1,4 +1,6 @@
 import hmac
+import secrets
+import threading
 import time
 from collections import deque
 from datetime import datetime
@@ -14,14 +16,47 @@ from config import COOKIE_SECURE, SESSION_COOKIE
 SESSION_HEADER = "X-TP-Session"
 
 
+# Home-route tokens: the public address's pages, at home, fetch their heavy content (thumbnails,
+# previews, videos, downloads) straight from the local address. The session cookie can't go there
+# (another site's cookie, and HttpOnly besides), so the page gets one of these instead: a stand-in
+# for its session for an hour, kept in memory (a restart just sends the page through the tunnel
+# until it asks for a new one). See routes/handoff.py `local_route`.
+HOME_TOKEN_PREFIX = "home_"
+HOME_TOKEN_LIFETIME = 3600
+_home_tokens: dict[str, tuple[str, float]] = {}
+_home_lock = threading.Lock()
+
+
+def issue_home_token(session_id: str) -> str:
+    token = HOME_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    now = time.time()
+    with _home_lock:
+        for t in [t for t, (_, until) in _home_tokens.items() if until < now]:
+            _home_tokens.pop(t, None)
+        _home_tokens[token] = (session_id, now + HOME_TOKEN_LIFETIME)
+    return token
+
+
+def _session_of_home_token(token: str) -> str | None:
+    with _home_lock:
+        entry = _home_tokens.get(token)
+    if not entry or entry[1] < time.time():
+        return None
+    return entry[0]
+
+
 def session_token(request: Request) -> str | None:
-    """The session a request carries: the cookie for browsers, the bearer token for the apps."""
+    """The session a request carries: the cookie for browsers, the bearer token for the apps (or a
+    home-route token standing in for a browser's session)."""
     token = request.cookies.get(SESSION_COOKIE)
     if token:
         return token
     scheme, _, value = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() == "bearer" and value.strip():
-        return value.strip()
+        value = value.strip()
+        if value.startswith(HOME_TOKEN_PREFIX):
+            return _session_of_home_token(value)
+        return value
     return None
 
 
