@@ -9,6 +9,8 @@ mod backup;
 #[cfg(feature = "host")]
 mod cloudflare;
 #[cfg(feature = "host")]
+mod control;
+#[cfg(feature = "host")]
 mod discovery;
 #[cfg(feature = "host")]
 mod engine;

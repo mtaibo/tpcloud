@@ -451,7 +451,7 @@ pub fn parse_answers(body: &[u8]) -> Result<Answers> {
     })
 }
 
-fn facts_json(f: &engine::Facts) -> Value {
+pub fn facts_json(f: &engine::Facts) -> Value {
     json!({
         "first": f.first,
         "host": f.host,
@@ -468,7 +468,7 @@ fn facts_json(f: &engine::Facts) -> Value {
     })
 }
 
-fn problems_json(p: &[engine::Problem]) -> Value {
+pub fn problems_json(p: &[engine::Problem]) -> Value {
     Value::Array(p.iter().map(|x| json!({"field": x.field, "message": x.message})).collect())
 }
 

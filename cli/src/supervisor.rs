@@ -186,6 +186,8 @@ pub fn serve() -> Result<()> {
     });
 
     let announcement = crate::discovery::announce(&settings);
+    // Admins manage the host from the web and the apps through this (auth asks, root acts).
+    crate::control::serve();
 
     let mut last_status = Instant::now() - Duration::from_secs(60);
     while !STOPPING.load(Ordering::SeqCst) {

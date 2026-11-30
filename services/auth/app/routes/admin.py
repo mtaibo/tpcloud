@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 import time
 from datetime import datetime, timezone
 
@@ -217,6 +218,7 @@ def host(admin: User = Depends(require_admin)):
         "available": bool(newest and version and _newer(newest, version)),
         "update": update,
         "can_update": bool(_STATE_DIR and os.path.isdir(os.path.join(_STATE_DIR, "requests"))),
+        "can_manage": bool(_STATE_DIR and os.path.exists(_control_socket())),
     }
 
 
@@ -236,3 +238,73 @@ def host_update(admin: User = Depends(require_admin)):
         raise HTTPException(status_code=409, detail="It's updating already.")
     _request("update")
     return {"status": "starting"}
+
+
+# ── Managing the host: its state and settings, through the supervisor's control socket ──
+#
+# Auth runs as the unprivileged `tpcloud` user and can't change the host itself: it passes an
+# admin's request to the supervisor (root) over run/control.sock, which checks and applies it with
+# the same engine as the setup.
+
+def _control_socket() -> str:
+    return os.path.join(_STATE_DIR, "run", "control.sock")
+
+
+def _control(op: str, timeout: float = 30, **fields) -> dict:
+    if not _STATE_DIR or not os.path.exists(_control_socket()):
+        raise HTTPException(status_code=501, detail="This server can't be managed from here (it isn't run by the tpcloud command).")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(_control_socket())
+            s.sendall((json.dumps({"op": op, **fields}) + "\n").encode())
+            data = b""
+            while not data.endswith(b"\n"):
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+    except OSError as e:
+        raise HTTPException(status_code=503, detail=f"The host didn't answer ({e}).")
+    try:
+        answer = json.loads(data)
+    except ValueError:
+        raise HTTPException(status_code=502, detail="The host's answer couldn't be read.")
+    if "error" in answer:
+        raise HTTPException(status_code=400, detail=answer["error"])
+    return answer
+
+
+@router.get("/host/overview")
+def host_overview(admin: User = Depends(require_admin)):
+    """Everything about the host at a glance: addresses, processes, space, backups, version."""
+    return _control("overview")
+
+
+@router.get("/host/settings")
+def host_settings(admin: User = Depends(require_admin)):
+    """The host's settings as the setup's answers, and what the machine is like."""
+    return _control("settings")
+
+
+@router.post("/host/settings/check")
+def host_settings_check(answers: dict, admin: User = Depends(require_admin)):
+    """What's wrong with these settings, field by field (empty: they can be applied)."""
+    return _control("check", answers=answers)
+
+
+@router.post("/host/settings/apply")
+def host_settings_apply(answers: dict, admin: User = Depends(require_admin)):
+    """Applies the settings; the host restarts with them at the end (follow /settings/progress)."""
+    return _control("apply", answers=answers)
+
+
+@router.get("/host/settings/progress")
+def host_settings_progress(admin: User = Depends(require_admin)):
+    return _control("progress")
+
+
+@router.post("/host/backup")
+def host_backup(admin: User = Depends(require_admin)):
+    """A backup of TPCloud's own data now (into the backups folder)."""
+    return _control("backup")

@@ -4,14 +4,17 @@ import ListSection from '@ui/ListSection.vue'
 import ListRow from '@ui/ListRow.vue'
 import Spinner from '@ui/Spinner.vue'
 import { api } from '@ui/api.js'
-import { ask } from '@ui/dialog.js'
+import { ask, toast } from '@ui/dialog.js'
+import { ago } from '@ui/format.js'
 import Page from '../components/Page.vue'
 import { t } from '@ui/i18n.js'
 
-// The host's own version and updating it from here: the server downloads the new TPCloud, checks
-// it against GitHub's checksum, installs it and restarts by itself (as `sudo tpcloud update`).
+// The host at a glance, for admins: its addresses, what's running, space, backups and version,
+// with the update and the settings one tap away. Everything comes from the host's supervisor
+// through auth (/auth/admin/host/overview); updating goes through /auth/admin/host/update.
 
-const host = ref(null)
+const host = ref(null)       // version, latest, update state (works on any server)
+const overview = ref(null)   // the rest (only when the tpcloud command runs it)
 const busy = ref(false)
 const error = ref('')
 let timer = null
@@ -26,13 +29,15 @@ const updating = computed(() => !!host.value?.update && host.value.update.state 
 async function load() {
   try {
     host.value = await api('/auth/admin/host')
+    if (host.value.can_manage) overview.value = await api('/auth/admin/host/overview')
     error.value = ''
   } catch (e) {
     // While it restarts the server doesn't answer: keep waiting.
     if (!updating.value) error.value = e.message
   }
   clearTimeout(timer)
-  if (updating.value) timer = setTimeout(load, 1500)
+  // Live while updating; otherwise every 10 s, so processes and backups stay current.
+  timer = setTimeout(load, updating.value ? 1500 : 10000)
 }
 
 async function check() {
@@ -70,7 +75,17 @@ async function update() {
   }
 }
 
-const status = computed(() => {
+async function backupNow() {
+  try {
+    await api('/auth/admin/host/backup', { method: 'POST' })
+    toast(t('Backing up…', 'Haciendo la copia…'))
+    setTimeout(load, 1500)
+  } catch (e) {
+    toast(e.message, 'warning')
+  }
+}
+
+const updateStatus = computed(() => {
   const h = host.value
   if (!h) return ''
   const u = h.update
@@ -80,6 +95,46 @@ const status = computed(() => {
   return t('This is the latest version.', 'Es la versión más reciente.')
 })
 
+const KINDS = {
+  local: { label: t('At home', 'En casa'), icon: 'house', tint: 'green' },
+  tailscale: { label: 'Tailscale', icon: 'network', tint: 'indigo' },
+  public: { label: t('Anywhere', 'Desde fuera'), icon: 'globe', tint: 'blue' },
+}
+const here = window.location.host
+
+const down = computed(() => (overview.value?.processes || []).filter(p => !p.running))
+const health = computed(() => {
+  if (!overview.value) return ''
+  if (!down.value.length) return t('Everything is running', 'Todo funciona')
+  return t(`${down.value.map(p => p.name).join(', ')} stopped`, `${down.value.map(p => p.name).join(', ')} parado`)
+})
+
+function size(bytes) {
+  if (bytes == null) return ''
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let i = 0
+  let n = bytes
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++ }
+  return `${n.toFixed(n >= 100 || i === 0 ? 0 : 1)} ${units[i]}`
+}
+const space = computed(() => overview.value?.files?.space)
+const usedPart = computed(() => (space.value ? 1 - space.value.free / space.value.total : 0))
+
+const backupLine = computed(() => {
+  const b = overview.value?.backup
+  if (!b) return ''
+  if (!b.dir) return t('Off', 'Desactivadas')
+  if (b.running) return t('Backing up now…', 'Haciendo una copia ahora…')
+  if (!b.last) return t('None yet', 'Ninguna todavía')
+  const when = ago(new Date(b.last.at * 1000).toISOString())
+  return b.last.ok ? t(`Last one ${when}`, `La última ${when}`) : t(`Failed ${when}`, `Falló ${when}`)
+})
+
+function uptime(since) {
+  if (!since) return ''
+  return ago(new Date(since * 1000).toISOString())
+}
+
 onMounted(load)
 onBeforeUnmount(() => clearTimeout(timer))
 </script>
@@ -88,21 +143,59 @@ onBeforeUnmount(() => clearTimeout(timer))
   <Page :title="t('Server', 'Servidor')" :subtitle="host ? `TPCloud ${host.version}` : ''">
     <div v-if="!host && !error" class="center"><Spinner :size="26" /></div>
     <template v-else-if="host">
-      <ListSection :footer="status">
+      <div v-if="overview" class="hero">
+        <span class="dot" :class="{ bad: down.length }" />
+        <div>
+          <h2 class="title-2">{{ overview.name || t('Your server', 'Tu servidor') }}</h2>
+          <p class="subheadline secondary">{{ health }} · TPCloud {{ host.version }}</p>
+        </div>
+      </div>
+
+      <ListSection v-if="overview" :header="t('Addresses', 'Direcciones')" :footer="t('Apps use the fastest one that answers: at home, the one at home.', 'Las apps usan la más rápida que responda: en casa, la de casa.')">
+        <ListRow
+          v-for="a in overview.addresses"
+          :key="a.url"
+          :href="a.url"
+          :icon="KINDS[a.kind].icon"
+          :tint="KINDS[a.kind].tint"
+          :title="a.url.replace('https://', '')"
+          :subtitle="KINDS[a.kind].label + (a.url.includes(here) ? t(' · you\'re here', ' · estás aquí') : '')"
+          :chevron="false"
+        />
+        <ListRow to="/server/settings" icon="pencil" tint="gray" :title="t('Change addresses and settings', 'Cambiar direcciones y ajustes')" />
+      </ListSection>
+
+      <ListSection :header="t('Updates', 'Actualizaciones')" :footer="updateStatus">
         <ListRow :title="t('Version', 'Versión')" :value="host.version" />
-        <ListRow v-if="host.latest" :title="t('Newest', 'Más reciente')" :value="host.latest" />
-        <ListRow v-if="!updating" :title="t('Look for updates', 'Buscar actualizaciones')" clickable accent :disabled="busy" @click="check">
+        <ListRow v-if="host.latest && host.latest !== host.version" :title="t('Newest', 'Más reciente')" :value="host.latest" />
+        <template v-if="updating">
+          <ListRow :title="STEPS[host.update.state]"><template #trailing><Spinner :size="16" /></template></ListRow>
+        </template>
+        <ListRow v-else-if="host.available && host.can_update" :title="t(`Update to ${host.latest}`, `Actualizar a ${host.latest}`)" clickable accent :disabled="busy" @click="update" />
+        <ListRow v-else :title="t('Look for updates', 'Buscar actualizaciones')" clickable accent :disabled="busy" @click="check">
           <template #trailing><Spinner v-if="busy" :size="16" /></template>
         </ListRow>
       </ListSection>
 
-      <ListSection v-if="updating" :footer="t('The server restarts by itself at the end; this page carries on once it\'s back.', 'El servidor se reinicia solo al final; esta página sigue cuando vuelva.')">
-        <ListRow :title="STEPS[host.update.state]"><template #trailing><Spinner :size="16" /></template></ListRow>
+      <ListSection v-if="overview" :header="t('Storage', 'Almacenamiento')" :footer="overview.files.pool ? overview.files.pool.line : overview.files.path">
+        <ListRow wrap-value :title="t('Files', 'Archivos')" :value="space ? t(`${size(space.free)} free of ${size(space.total)}`, `${size(space.free)} libres de ${size(space.total)}`) : overview.files.path" />
+        <div v-if="space" class="meter-row">
+          <div class="meter"><span :style="{ width: `${Math.round(usedPart * 100)}%` }" :class="{ full: usedPart > 0.9 }" /></div>
+        </div>
       </ListSection>
-      <ListSection v-else-if="host.available && host.can_update" :footer="t('It downloads the new version, checks it against GitHub\'s checksum and installs it. Accounts, files and settings stay as they are.', 'Descarga la versión nueva, la comprueba con la suma de GitHub y la instala. Cuentas, archivos y ajustes se quedan como están.')">
-        <ListRow :title="t(`Update to ${host.latest}`, `Actualizar a ${host.latest}`)" clickable accent :disabled="busy" @click="update" />
+
+      <ListSection v-if="overview" :header="t('Backups', 'Copias de seguridad')" :footer="overview.backup.dir ? t(`TPCloud's own data (accounts, settings, the photo index) goes to ${overview.backup.dir} every night. People's files aren't in it: they have their own disk.`, `Los datos de TPCloud (cuentas, ajustes, el índice de fotos) se copian cada noche en ${overview.backup.dir}. Los archivos de la gente no van ahí: tienen su propio disco.`) : t('Choose a folder in the settings to have them every night.', 'Elige una carpeta en los ajustes para tenerlas cada noche.')">
+        <ListRow wrap-value :title="t('Nightly copy', 'Copia cada noche')" :value="backupLine" />
+        <ListRow v-if="overview.backup.dir" :title="t('Back up now', 'Hacer una copia ahora')" clickable accent :disabled="overview.backup.running" @click="backupNow" />
       </ListSection>
-      <p v-if="!host.can_update" class="footnote secondary pad">{{ t('This server isn\'t run by the tpcloud command, so it\'s updated where it runs.', 'Este servidor no lo ejecuta el comando tpcloud, así que se actualiza donde corre.') }}</p>
+
+      <ListSection v-if="overview" :header="t('Running', 'En marcha')">
+        <ListRow v-for="p in overview.processes" :key="p.name" :title="p.name" :subtitle="p.running ? t(`since ${uptime(p.since)}`, `desde ${uptime(p.since)}`) + (p.restarts ? t(` · restarted ${p.restarts}×`, ` · reiniciado ${p.restarts}×`) : '') : (p.last_exit || t('stopped', 'parado'))">
+          <template #trailing><span class="dot small" :class="{ bad: !p.running }" /></template>
+        </ListRow>
+      </ListSection>
+
+      <p v-if="!host.can_update" class="footnote secondary pad">{{ t('This server isn\'t run by the tpcloud command, so it\'s managed where it runs.', 'Este servidor no lo ejecuta el comando tpcloud, así que se gestiona donde corre.') }}</p>
     </template>
     <p v-if="error" class="footnote danger pad">{{ error }}</p>
   </Page>
@@ -111,4 +204,15 @@ onBeforeUnmount(() => clearTimeout(timer))
 <style scoped>
 .center { display: flex; justify-content: center; padding: 40px 0; }
 .pad { padding: 0 16px; }
+.hero { display: flex; align-items: center; gap: 14px; padding: 4px 16px 20px; }
+.hero h2 { margin: 0; }
+.hero p { margin: 2px 0 0; }
+.dot { width: 14px; height: 14px; border-radius: 50%; background: var(--green); flex: 0 0 auto; box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 22%, transparent); }
+.dot.small { width: 9px; height: 9px; box-shadow: none; }
+.dot.bad { background: var(--orange); box-shadow: 0 0 0 4px color-mix(in srgb, var(--orange) 22%, transparent); }
+.dot.small.bad { box-shadow: none; }
+.meter-row { padding: 2px 16px 14px; }
+.meter { height: 8px; border-radius: 4px; background: var(--fill-2); overflow: hidden; }
+.meter span { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.meter span.full { background: var(--orange); }
 </style>
