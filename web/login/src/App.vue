@@ -108,14 +108,9 @@ async function leave(rememberChoice) {
 // (The public page can't ask a local address itself without the browser asking for permission.)
 async function alsoThere(next) {
   try {
-    const card = await (await fetch('/auth/network', { cache: 'no-store' })).json()
-    const here = window.location.origin.toLowerCase()
-    const mine = card.addresses.find(a => a.url.toLowerCase().replace(/\/$/, '') === here)
-    if (mine?.kind !== 'local') return next
-    for (const a of card.addresses.filter(a => a.kind === 'public')) {
-      const origin = new URL(a.url).origin
-      if (await reachable(origin)) return `${origin}/auth/handoff/pull?back=${encodeURIComponent(here + next)}`
-    }
+    const info = await begin()
+    const pub = info?.online && info.addresses.find(a => a.kind === 'public')
+    if (pub) return `${pub.origin}/auth/handoff/pull?back=${encodeURIComponent(window.location.origin + next)}`
   } catch { /* stays signed in here only */ }
   return next
 }
@@ -272,45 +267,36 @@ onMounted(async () => {
 
 // Signed in at another of the network's addresses (cloud.example.com while this is cloud.local)?
 // Browsers keep sessions per name, so ask it: a quick visit there comes back signed in here, or
-// back to this login if it has no session either (see auth's routes/handoff.py). Only public
-// addresses are asked: from a public page, touching a local one makes browsers ask for
-// permission to reach the local network.
-async function reachable(origin) {
-  const stop = new AbortController()
-  const timer = setTimeout(() => stop.abort(), 1500)
-  try {
-    await fetch(`${origin}/.well-known/tpcloud`, { mode: 'no-cors', cache: 'no-store', signal: stop.signal })
-    return true
-  } catch {
-    return false
-  } finally {
-    clearTimeout(timer)
-  }
+// back to this login if it has no session either (see auth's routes/handoff.py). The page can't
+// check itself whether another address answers (its policy only lets it talk to its own), so the
+// server says: on a local address, whether the home has internet; on a public one, whether this
+// browser is at home and has been signed in at the local address before.
+async function begin() {
+  const res = await fetch('/auth/handoff/begin', { method: 'POST' })
+  return res.ok ? res.json() : null
 }
 
 async function handOff() {
   try {
-    const res = await fetch('/auth/handoff/begin', { method: 'POST' })
-    if (!res.ok) return false
-    const { nonce, addresses, local } = await res.json()
+    const info = await begin()
+    if (!info) return false
     const here = window.location.origin.toLowerCase()
-    // At home and signed in at the local address before (the server knows both): its session may
-    // be there, e.g. from signing in with no internet. Through its http page, so no warning.
-    if (local) {
-      const host = new URL(local).host
-      window.location.replace(`http://${host}/handoff?to=${encodeURIComponent(here)}&nonce=${encodeURIComponent(nonce)}`)
+    // At home and signed in at the local address before: its session may be there (e.g. from
+    // signing in with no internet). Through its http page, so there's no certificate warning.
+    if (info.local) {
+      const host = new URL(info.local).host
+      window.location.replace(`http://${host}/handoff?to=${encodeURIComponent(here)}&nonce=${encodeURIComponent(info.nonce)}`)
       return true
     }
-    for (const a of addresses.filter(a => a.origin !== here && a.kind !== 'local')) {
-      if (await reachable(a.origin)) {
-        window.location.replace(`${a.origin}/auth/handoff/start?to=${encodeURIComponent(here)}&nonce=${encodeURIComponent(nonce)}`)
-        return true
-      }
+    // On a local address with internet: the public one may have it.
+    const pub = info.online && info.addresses.find(a => a.kind === 'public' && a.origin !== here)
+    if (pub) {
+      window.location.replace(`${pub.origin}/auth/handoff/start?to=${encodeURIComponent(here)}&nonce=${encodeURIComponent(info.nonce)}`)
+      return true
     }
   } catch { /* the login it is */ }
   return false
 }
-onBeforeUnmount(() => { media.removeEventListener('change', onMedia); stopConditional() })
 </script>
 
 <template>

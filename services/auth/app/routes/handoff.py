@@ -98,7 +98,10 @@ def begin(request: Request):
     local = None
     if not _is_local(here) and request.cookies.get(LOCAL_SEEN_COOKIE) and home_ip.at_home(get_client_ip(request)):
         local = next((a["origin"] for a in addresses if a["kind"] == "local"), None)
-    response = JSONResponse({"nonce": nonce, "addresses": addresses, "local": local})
+    # On a local address the browser is at home: it reaches the public addresses when the home has
+    # internet, which the page can't check itself (its policy only lets it talk to its own address).
+    online = _is_local(here) and home_ip.online()
+    response = JSONResponse({"nonce": nonce, "addresses": addresses, "local": local, "online": online})
     set_short_cookie(response, NONCE_COOKIE, nonce, 5 * 60)
     return response
 

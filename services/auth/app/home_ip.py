@@ -16,6 +16,7 @@ _lock = threading.Lock()
 _v4: ipaddress.IPv4Address | None = None
 _v6_net: ipaddress.IPv6Network | None = None
 _started = False
+_last_ok = 0.0
 
 TRACES = {
     4: "https://1.1.1.1/cdn-cgi/trace",
@@ -35,11 +36,13 @@ def _ask(url: str):
 
 
 def _refresh_forever():
-    global _v4, _v6_net
+    global _v4, _v6_net, _last_ok
     while True:
         v4 = _ask(TRACES[4])
         v6 = _ask(TRACES[6])
         with _lock:
+            if v4 or v6:
+                _last_ok = time.time()
             if isinstance(v4, ipaddress.IPv4Address):
                 _v4 = v4
             if isinstance(v6, ipaddress.IPv6Address):
@@ -65,3 +68,15 @@ def at_home(client_ip: str) -> bool:
         if isinstance(ip, ipaddress.IPv4Address):
             return _v4 is not None and ip == _v4
         return _v6_net is not None and ip in _v6_net
+
+
+def online() -> bool:
+    """Whether the home has internet now, so a browser at home (on a local address) can reach the
+    public one: Cloudflare answered in the last quarter of an hour, or answers a quick ask now."""
+    global _last_ok
+    if time.time() - _last_ok < 900:
+        return True
+    if _ask(TRACES[4]) is not None or _ask(TRACES[6]) is not None:
+        _last_ok = time.time()
+        return True
+    return False
