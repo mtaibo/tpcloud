@@ -8,7 +8,7 @@ from sqlmodel import Session as DBSession, select
 
 from database import get_session
 from dependencies import require_login
-from config import ORIGINS, RP_ID, RP_NAME
+from config import ORIGINS, RP_ID, RP_NAME, rp_id_for
 from models import LoginEvent, PasskeyCredential, Session as SessionModel, User
 from security import ExpiringDict, session_token, user_failures
 from sessions import session_json
@@ -64,10 +64,13 @@ def get_profile(
         "totp_enabled": user.totp_secret is not None,
         "failures_reviewed_at": iso(user.failures_reviewed_at),
         "language": user.language,
+        # The name passkeys belong to at the address this page is on (they're per address).
+        "passkey_rp_id": rp_id_for(request.headers.get("host", "")),
         "passkeys": [
             {
                 "credential_id": p.credential_id,
                 "device_name": p.device_name,
+                "rp_id": p.rp_id or RP_ID,
                 "created_at": iso(p.created_at),
                 "last_used_at": iso(p.last_used_at),
             }
@@ -203,10 +206,12 @@ def delete_passkey(
 
 
 @router.post("/passkey/add/begin")
-def add_passkey_begin(user: User = Depends(require_login), session: DBSession = Depends(get_session)):
-    existing = session.exec(select(PasskeyCredential).where(PasskeyCredential.user_id == user.id)).all()
+def add_passkey_begin(request: Request, user: User = Depends(require_login), session: DBSession = Depends(get_session)):
+    """A new passkey for the address this page is on (see config.rp_id_for)."""
+    rp_id = rp_id_for(request.headers.get("host", ""))
+    existing = [c for c in session.exec(select(PasskeyCredential).where(PasskeyCredential.user_id == user.id)).all() if (c.rp_id or RP_ID) == rp_id]
     options = webauthn.generate_registration_options(
-        rp_id=RP_ID,
+        rp_id=rp_id,
         rp_name=RP_NAME,
         user_name=user.email,
         user_id=user.email.encode(),
@@ -218,7 +223,7 @@ def add_passkey_begin(user: User = Depends(require_login), session: DBSession = 
         ),
         exclude_credentials=[PublicKeyCredentialDescriptor(id=b64url_decode(c.credential_id)) for c in existing],
     )
-    _pending_add_challenges.set(user.id, options.challenge)
+    _pending_add_challenges.set(user.id, (options.challenge, rp_id))
     return Response(content=options_to_json(options), media_type="application/json")
 
 
@@ -229,7 +234,8 @@ def add_passkey_complete(
     user: User = Depends(require_login),
     session: DBSession = Depends(get_session),
 ):
-    challenge = _pending_add_challenges.pop(user.id)
+    pending = _pending_add_challenges.pop(user.id)
+    challenge, rp_id = pending if pending else (None, None)
     if not challenge:
         raise HTTPException(status_code=400, detail=say(user, "No passkey is being added", "No hay registro pendiente"))
 
@@ -237,7 +243,7 @@ def add_passkey_complete(
         verification = webauthn.verify_registration_response(
             credential=request_body,
             expected_challenge=challenge,
-            expected_rp_id=RP_ID,
+            expected_rp_id=rp_id,
             expected_origin=ORIGINS,
         )
     except Exception:
@@ -248,6 +254,7 @@ def add_passkey_complete(
         credential_id=b64url_encode(verification.credential_id),
         public_key=b64url_encode(verification.credential_public_key),
         device_name=(str(request_body.get("device_name") or "").strip() or device_for_request(request)["label"])[:100],
+        rp_id=None if rp_id == RP_ID else rp_id,
     )
     session.add(credential)
     session.commit()

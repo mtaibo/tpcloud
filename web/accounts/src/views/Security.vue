@@ -51,6 +51,12 @@ async function addPasskey() {
   }
 }
 
+// Passkeys belong to an address: the main domain's work there, cloud.local's work at home with no
+// domain and no internet. Adding one makes it for the address this page is on.
+const here = computed(() => profile.value.passkey_rp_id || location.hostname)
+const hasHere = computed(() => profile.value.passkeys.some(p => p.rp_id === here.value))
+const severalAddresses = computed(() => new Set(profile.value.passkeys.map(p => p.rp_id)).size > 1 || (profile.value.passkeys.length > 0 && !hasHere.value))
+
 async function removePasskey(p) {
   const ok = await confirmDestructive(
     t(`Delete “${p.device_name}”?`, `¿Eliminar «${p.device_name}»?`),
@@ -162,7 +168,7 @@ function copySecret() {
   <Page :title="t('Security', 'Seguridad')">
     <ListSection
       icons
-      :footer="t('With a passkey you sign in with Face ID, Touch ID or your device’s passcode, without typing anything. They’re kept in your keychain and can’t be stolen with a fake email.', 'Con una passkey entras con Face ID, Touch ID o el código de tu dispositivo, sin escribir nada. Se guardan en tu llavero y no se pueden robar con un correo falso.')"
+      :footer="(profile.passkeys.length && !hasHere ? t(`None of your passkeys is for ${here} yet: add one here to sign in at this address with Face ID or Touch ID, even with no internet. `, `Ninguna de tus passkeys es todavía para ${here}: añade una aquí para entrar en esta dirección con Face ID o Touch ID, incluso sin internet. `) : '') + t('With a passkey you sign in with Face ID, Touch ID or your device’s passcode, without typing anything. They’re kept in your keychain and can’t be stolen with a fake email.', 'Con una passkey entras con Face ID, Touch ID o el código de tu dispositivo, sin escribir nada. Se guardan en tu llavero y no se pueden robar con un correo falso.')"
     >
       <template #header>Passkeys</template>
       <template v-if="profile.passkeys.length" #action>
@@ -174,7 +180,7 @@ function copySecret() {
         icon="passkey"
         tint="green"
         :title="p.device_name"
-        :subtitle="p.last_used_at ? t(`Used ${ago(p.last_used_at)} · created on ${formatDate(p.created_at)}`, `Usada ${ago(p.last_used_at)} · creada el ${formatDate(p.created_at)}`) : t(`Never used · created on ${formatDate(p.created_at)}`, `Sin usar · creada el ${formatDate(p.created_at)}`)"
+        :subtitle="(severalAddresses ? t(`For ${p.rp_id} · `, `Para ${p.rp_id} · `) : '') + (p.last_used_at ? t(`Used ${ago(p.last_used_at)} · created on ${formatDate(p.created_at)}`, `Usada ${ago(p.last_used_at)} · creada el ${formatDate(p.created_at)}`) : t(`Never used · created on ${formatDate(p.created_at)}`, `Sin usar · creada el ${formatDate(p.created_at)}`))"
         small-subtitle
       >
         <template v-if="editing" #trailing>
@@ -187,7 +193,7 @@ function copySecret() {
         v-if="passkeysSupported()"
         icon="plus"
         plain-icon
-        :title="t('Add a passkey', 'Añadir una passkey')"
+        :title="severalAddresses ? t(`Add a passkey for ${here}`, `Añadir una passkey para ${here}`) : t('Add a passkey', 'Añadir una passkey')"
         accent
         clickable
         @click="openPasskeySheet"

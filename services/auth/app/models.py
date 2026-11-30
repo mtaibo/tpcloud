@@ -30,6 +30,9 @@ class PasskeyCredential(SQLModel, table=True):
     device_name: str
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     last_used_at: Optional[datetime] = Field(default=None)
+    # The name it belongs to (WebAuthn's RP ID): the network's main domain, or one of its other
+    # addresses (cloud.local), where it works with no domain and no internet. Empty: the main one.
+    rp_id: Optional[str] = Field(default=None)
 
 
 class Session(SQLModel, table=True):

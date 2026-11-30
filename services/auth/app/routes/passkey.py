@@ -7,7 +7,7 @@ from database import get_session
 from sqlmodel import Session as DBSession, select
 from models import PasskeyCredential, Session as SessionModel, User
 
-from config import MODULES, ORIGINS, RP_ID
+from config import MODULES, ORIGINS, RP_ID, rp_id_for
 from routes.flow import redirect_to_login
 from security import ExpiringDict, clear_session_cookie, ip_failures, session_token, set_session_cookie
 from sessions import start_session
@@ -59,6 +59,7 @@ def _valid_session(request: Request, session: DBSession) -> SessionModel | None:
 @router.post("/login/begin")
 def login_begin(request: Request, email: str | None = None, session: DBSession = Depends(get_session)):
     ip_failures.check(f"ip:{get_client_ip(request)}")
+    rp_id = rp_id_for(request.headers.get("host", ""))
     allow = []
     if email:
         user = session.exec(select(User).where(User.email == email.strip().lower())).first()
@@ -68,10 +69,10 @@ def login_begin(request: Request, email: str | None = None, session: DBSession =
         )
         # An unknown email gets the same answer as a known one (options with no credentials
         # listed), so this endpoint can't be used to find out which accounts exist.
-        allow = [PublicKeyCredentialDescriptor(id=b64url_decode(c.credential_id)) for c in credentials]
+        allow = [PublicKeyCredentialDescriptor(id=b64url_decode(c.credential_id)) for c in credentials if (c.rp_id or RP_ID) == rp_id]
 
     options = generate_authentication_options(
-        rp_id=RP_ID,
+        rp_id=rp_id,
         allow_credentials=allow,
         user_verification=UserVerificationRequirement.REQUIRED,
     )
@@ -106,6 +107,11 @@ def login_complete(
         select(PasskeyCredential).where(PasskeyCredential.credential_id == str(request_body.get("id", "")))
     ).first()
     user = session.get(User, stored_credential.user_id) if stored_credential else None
+    rp_id = rp_id_for(request.headers.get("host", ""))
+    if stored_credential and (stored_credential.rp_id or RP_ID) != rp_id:
+        # A passkey of the main domain used at cloud.local (a browser that takes the related
+        # origins list) is still the main domain's: verified against it.
+        rp_id = stored_credential.rp_id or RP_ID
     if not stored_credential or not user:
         ip_failures.fail(f"ip:{ip}")
         raise HTTPException(status_code=401, detail="This passkey doesn't belong to any account on this server.")
@@ -114,7 +120,7 @@ def login_complete(
         verify_authentication_response(
             credential=request_body,
             expected_challenge=challenge,
-            expected_rp_id=RP_ID,
+            expected_rp_id=rp_id,
             expected_origin=ORIGINS,
             credential_public_key=b64url_decode(stored_credential.public_key),
             credential_current_sign_count=0,

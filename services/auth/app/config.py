@@ -55,3 +55,14 @@ ORIGINS = list(dict.fromkeys([ORIGIN] + [f"{urlsplit(a).scheme}://{urlsplit(a).n
 # Which of them are only reachable at home (the local site's names, whatever they look like:
 # cloud.casa is as local as tphome.local), as the `tpcloud` command knows.
 LOCAL_ADDRESSES = {a.strip().rstrip("/") for a in os.environ.get("TPCLOUD_LOCAL_ADDRESSES", "").split(",") if a.strip()}
+
+
+def rp_id_for(host: str) -> str:
+    """The name passkeys belong to for a request to `host`: RP_ID on its own domain (and its
+    subdomains); on another of the network's addresses (cloud.local, a Tailscale name), that address
+    itself, so passkeys work there with no domain and no internet. Anything else gets RP_ID."""
+    host = (host or "").split(":")[0].strip(".").lower()
+    if host == RP_ID or host.endswith("." + RP_ID):
+        return RP_ID
+    network_hosts = {(urlsplit(a).hostname or "").lower() for a in ADDRESSES}
+    return host if host in network_hosts else RP_ID

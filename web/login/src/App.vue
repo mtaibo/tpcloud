@@ -17,6 +17,8 @@ const code = ref('')
 const remember = ref(true)
 const busy = ref('') // which action is running
 const error = ref('')
+// At a local address with no passkey of its own yet: the main domain's, through a quick visit there.
+const elsewhere = ref('')
 const shaking = ref(false)
 const ready = ref(false)
 const wide = ref(window.matchMedia('(min-width: 900px)').matches)
@@ -172,6 +174,7 @@ async function signInWithPasskey(forEmail = '') {
   stopConditional()
   busy.value = 'passkey'
   error.value = ''
+  elsewhere.value = ''
   try {
     const query = forEmail ? `?email=${encodeURIComponent(forEmail)}` : ''
     const options = await post(`/auth/passkey/login/begin${query}`)
@@ -182,9 +185,28 @@ async function signInWithPasskey(forEmail = '') {
     // This browser won't use the main domain's passkeys at this address (Safari at cloud.local):
     // sign in with it at the main address, which sends this browser back here signed in.
     if (e?.name === 'SecurityError' && (await passkeyAtMainAddress())) return
+    // Cancelled, or no passkey for this address on this device: at a local address the main
+    // domain's passkey can still be used there.
+    if (e?.name === 'NotAllowedError' && (await mainAddressIfLocal())) {
+      error.value = `No passkey for ${window.location.hostname} here yet. You can use the one from ${new URL(elsewhere.value).hostname}, and then add one for this address in Security.`
+      return
+    }
     fail(e)
   } finally {
     busy.value = ''
+  }
+}
+
+async function mainAddressIfLocal() {
+  try {
+    const info = await begin()
+    const here = window.location.origin.toLowerCase()
+    if (!info || info.addresses.find(a => a.origin === here)?.kind !== 'local') return false
+    const pub = info.online && info.addresses.find(a => a.kind === 'public')
+    elsewhere.value = pub ? pub.origin : ''
+    return !!pub
+  } catch {
+    return false
   }
 }
 
@@ -494,6 +516,9 @@ async function handOff() {
                 <Icon name="warning" :size="16" :weight="2" />
                 {{ error }}
               </p>
+              <button v-if="elsewhere && error" class="btn btn-glass block" type="button" @click="passkeyAtMainAddress()">
+                Use the passkey from {{ new URL(elsewhere).hostname }}
+              </button>
             </div>
           </Transition>
         </section>

@@ -32,6 +32,7 @@ def init_db():
             "ALTER TABLE users ADD COLUMN language TEXT",
             "ALTER TABLE sessions ADD COLUMN name TEXT",
             "ALTER TABLE sessions ADD COLUMN kind TEXT",
+            "ALTER TABLE passkey_credentials ADD COLUMN rp_id TEXT",
         ]:
             try:
                 conn.execute(text(sql))
