@@ -58,11 +58,17 @@ LOCAL_ADDRESSES = {a.strip().rstrip("/") for a in os.environ.get("TPCLOUD_LOCAL_
 
 
 def rp_id_for(host: str) -> str:
-    """The name passkeys belong to for a request to `host`: RP_ID on its own domain (and its
-    subdomains); on another of the network's addresses (cloud.local, a Tailscale name), that address
-    itself, so passkeys work there with no domain and no internet. Anything else gets RP_ID."""
+    """The name passkeys belong to: always RP_ID, one passkey per person and network. With a
+    domain that's the domain (cloud.local signs in with it through a quick visit to the main
+    address, see the login page); without one, the main address is the local name (cloud.local),
+    so its passkeys are cloud.local's and work with no internet."""
+    return RP_ID
+
+
+def passkey_address_for(host: str) -> str | None:
+    """Where passkeys are used when `host` can't use them itself (cloud.local on a network with a
+    domain): the main address. None when they work right here."""
     host = (host or "").split(":")[0].strip(".").lower()
     if host == RP_ID or host.endswith("." + RP_ID):
-        return RP_ID
-    network_hosts = {(urlsplit(a).hostname or "").lower() for a in ADDRESSES}
-    return host if host in network_hosts else RP_ID
+        return None
+    return ORIGIN

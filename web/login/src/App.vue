@@ -17,8 +17,11 @@ const code = ref('')
 const remember = ref(true)
 const busy = ref('') // which action is running
 const error = ref('')
-// At a local address with no passkey of its own yet: the main domain's, through a quick visit there.
-const elsewhere = ref('')
+// On a network with a domain, its passkeys are the domain's: at cloud.local they're used at the main
+// address (a quick visit there and back). The address, when this one is such a place.
+const passkeyHome = ref('')
+const passkeyHost = computed(() => (passkeyHome.value ? new URL(passkeyHome.value).hostname : ''))
+let homeOnline = false
 const shaking = ref(false)
 const ready = ref(false)
 const wide = ref(window.matchMedia('(min-width: 900px)').matches)
@@ -150,7 +153,8 @@ function stopConditional() {
 }
 
 async function startConditional() {
-  if (!(await conditionalSupported())) return
+  // Passkeys used at the main address: nothing to offer in this field here.
+  if (passkeyHome.value || !(await conditionalSupported())) return
   stopConditional()
   const controller = new AbortController()
   conditional = controller
@@ -174,7 +178,11 @@ async function signInWithPasskey(forEmail = '') {
   stopConditional()
   busy.value = 'passkey'
   error.value = ''
-  elsewhere.value = ''
+  if (passkeyHome.value) {
+    busy.value = ''
+    if (homeOnline && (await passkeyAtMainAddress())) return
+    return fail(new Error(`Passkeys for this network work at ${new URL(passkeyHome.value).hostname}, which can't be reached right now. Use your email and password.`))
+  }
   try {
     const query = forEmail ? `?email=${encodeURIComponent(forEmail)}` : ''
     const options = await post(`/auth/passkey/login/begin${query}`)
@@ -185,28 +193,9 @@ async function signInWithPasskey(forEmail = '') {
     // This browser won't use the main domain's passkeys at this address (Safari at cloud.local):
     // sign in with it at the main address, which sends this browser back here signed in.
     if (e?.name === 'SecurityError' && (await passkeyAtMainAddress())) return
-    // Cancelled, or no passkey for this address on this device: at a local address the main
-    // domain's passkey can still be used there.
-    if (e?.name === 'NotAllowedError' && (await mainAddressIfLocal())) {
-      error.value = `No passkey for ${window.location.hostname} here yet. You can use the one from ${new URL(elsewhere.value).hostname}, and then add one for this address in Security.`
-      return
-    }
     fail(e)
   } finally {
     busy.value = ''
-  }
-}
-
-async function mainAddressIfLocal() {
-  try {
-    const info = await begin()
-    const here = window.location.origin.toLowerCase()
-    if (!info || info.addresses.find(a => a.origin === here)?.kind !== 'local') return false
-    const pub = info.online && info.addresses.find(a => a.kind === 'public')
-    elsewhere.value = pub ? pub.origin : ''
-    return !!pub
-  } catch {
-    return false
   }
 }
 
@@ -214,10 +203,10 @@ async function passkeyAtMainAddress() {
   try {
     const info = await begin()
     const here = window.location.origin.toLowerCase()
-    const pub = info?.online && info.addresses.find(a => a.kind === 'public' && a.origin !== here)
-    if (!pub) return false
+    const target = info?.online && (info.passkey_address || info.addresses.find(a => a.kind === 'public' && a.origin !== here)?.origin)
+    if (!target) return false
     step.value = 'leaving'
-    window.location.replace(`${pub.origin}/login?then=${encodeURIComponent(`${here}/login`)}`)
+    window.location.replace(`${target}/login?then=${encodeURIComponent(`${here}/login`)}`)
     return true
   } catch {
     return false
@@ -324,6 +313,11 @@ onMounted(async () => {
     // Here only to sign in for another address: straight to the passkey.
     if (returnTo) nextTick(() => signInWithPasskey())
   } catch { /* stay here */ }
+  try {
+    const info = await begin()
+    passkeyHome.value = info?.passkey_address || ''
+    homeOnline = !!info?.online
+  } catch { /* passkeys right here */ }
   if (!handoffTried && !returnTo && (await handOff())) return
   ready.value = true
 })
@@ -516,9 +510,9 @@ async function handOff() {
                 <Icon name="warning" :size="16" :weight="2" />
                 {{ error }}
               </p>
-              <button v-if="elsewhere && error" class="btn btn-glass block" type="button" @click="passkeyAtMainAddress()">
-                Use the passkey from {{ new URL(elsewhere).hostname }}
-              </button>
+              <p v-if="passkeyHome && (step === 'start' || step === 'email' || step === 'password')" class="footnote secondary passkey-note">
+                Passkeys for this network belong to {{ passkeyHost }}: signing in with one takes you there for a moment and back. If that address isn't working, use your email and password.
+              </p>
             </div>
           </Transition>
         </section>
@@ -621,6 +615,7 @@ html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
   text-align: center;
 }
 .error .icon { flex-shrink: 0; margin-top: 1px; }
+.passkey-note { text-align: center; margin: 14px 8px 0; line-height: 1.4; }
 
 /* Password row: opens under the email inside the same card. */
 .reveal { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.32s var(--ease); }

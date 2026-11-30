@@ -8,7 +8,7 @@ from sqlmodel import Session as DBSession, select
 
 from database import get_session
 from dependencies import require_login
-from config import ORIGINS, RP_ID, RP_NAME, rp_id_for
+from config import ORIGINS, RP_ID, RP_NAME, passkey_address_for, rp_id_for
 from models import LoginEvent, PasskeyCredential, Session as SessionModel, User
 from security import ExpiringDict, session_token, user_failures
 from sessions import session_json
@@ -64,8 +64,10 @@ def get_profile(
         "totp_enabled": user.totp_secret is not None,
         "failures_reviewed_at": iso(user.failures_reviewed_at),
         "language": user.language,
-        # The name passkeys belong to at the address this page is on (they're per address).
+        # The name passkeys belong to, and the address to make and use them at when this page's
+        # address can't (cloud.local on a network with a domain).
         "passkey_rp_id": rp_id_for(request.headers.get("host", "")),
+        "passkey_address": passkey_address_for(request.headers.get("host", "")),
         "passkeys": [
             {
                 "credential_id": p.credential_id,

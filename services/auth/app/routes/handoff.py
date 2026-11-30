@@ -101,7 +101,13 @@ def begin(request: Request):
     # On a local address the browser is at home: it reaches the public addresses when the home has
     # internet, which the page can't check itself (its policy only lets it talk to its own address).
     online = _is_local(here) and home_ip.online()
-    response = JSONResponse({"nonce": nonce, "addresses": addresses, "local": local, "online": online})
+    from config import passkey_address_for
+
+    response = JSONResponse({
+        "nonce": nonce, "addresses": addresses, "local": local, "online": online,
+        # Where this network's passkeys are used when not here (cloud.local on a network with a domain).
+        "passkey_address": passkey_address_for(request.headers.get("host", "")),
+    })
     set_short_cookie(response, NONCE_COOKIE, nonce, 5 * 60)
     return response
 

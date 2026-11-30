@@ -51,11 +51,14 @@ async function addPasskey() {
   }
 }
 
-// Passkeys belong to an address: the main domain's work there, cloud.local's work at home with no
-// domain and no internet. Adding one makes it for the address this page is on.
+// One passkey per person and network: the domain's on a network with one (cloud.local uses it at
+// the main address), cloud.local's on a network without. At an address that can't make them
+// (cloud.local with a domain), they're made at the main address. Older ones made for another
+// address are labelled with it.
 const here = computed(() => profile.value.passkey_rp_id || location.hostname)
-const hasHere = computed(() => profile.value.passkeys.some(p => p.rp_id === here.value))
-const severalAddresses = computed(() => new Set(profile.value.passkeys.map(p => p.rp_id)).size > 1 || (profile.value.passkeys.length > 0 && !hasHere.value))
+const passkeyAddress = computed(() => profile.value.passkey_address || '')
+const passkeyHost = computed(() => (passkeyAddress.value ? new URL(passkeyAddress.value).hostname : ''))
+const severalAddresses = computed(() => profile.value.passkeys.some(p => p.rp_id !== here.value))
 
 async function removePasskey(p) {
   const ok = await confirmDestructive(
@@ -168,7 +171,7 @@ function copySecret() {
   <Page :title="t('Security', 'Seguridad')">
     <ListSection
       icons
-      :footer="(profile.passkeys.length && !hasHere ? t(`None of your passkeys is for ${here} yet: add one here to sign in at this address with Face ID or Touch ID, even with no internet. `, `Ninguna de tus passkeys es todavía para ${here}: añade una aquí para entrar en esta dirección con Face ID o Touch ID, incluso sin internet. `) : '') + t('With a passkey you sign in with Face ID, Touch ID or your device’s passcode, without typing anything. They’re kept in your keychain and can’t be stolen with a fake email.', 'Con una passkey entras con Face ID, Touch ID o el código de tu dispositivo, sin escribir nada. Se guardan en tu llavero y no se pueden robar con un correo falso.')"
+      :footer="(passkeyAddress ? t(`Your passkeys belong to ${here} and are added at ${passkeyHost}; here they sign you in with a quick visit there. `, `Tus passkeys son de ${here} y se añaden en ${passkeyHost}; aquí te dejan entrar con una visita rápida allí. `) : '') + t('With a passkey you sign in with Face ID, Touch ID or your device’s passcode, without typing anything. They’re kept in your keychain and can’t be stolen with a fake email.', 'Con una passkey entras con Face ID, Touch ID o el código de tu dispositivo, sin escribir nada. Se guardan en tu llavero y no se pueden robar con un correo falso.')"
     >
       <template #header>Passkeys</template>
       <template v-if="profile.passkeys.length" #action>
@@ -193,10 +196,12 @@ function copySecret() {
         v-if="passkeysSupported()"
         icon="plus"
         plain-icon
-        :title="severalAddresses ? t(`Add a passkey for ${here}`, `Añadir una passkey para ${here}`) : t('Add a passkey', 'Añadir una passkey')"
+        :title="t('Add a passkey', 'Añadir una passkey')"
         accent
-        clickable
-        @click="openPasskeySheet"
+        :clickable="!passkeyAddress"
+        :href="passkeyAddress ? `${passkeyAddress}/accounts/security` : ''"
+        :chevron="false"
+        @click="!passkeyAddress && openPasskeySheet()"
       />
       <ListRow v-else :title="t('This browser doesn’t support passkeys', 'Este navegador no admite passkeys')" />
     </ListSection>
