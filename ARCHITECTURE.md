@@ -7,10 +7,10 @@ How the whole thing is put together: the server that installs from one file, the
 1. [The words](#1-the-words)
 2. [The big picture](#2-the-big-picture)
 3. [The host: one file that is a whole server](#3-the-host-one-file-that-is-a-whole-server)
-4. [Requests: the gateway, sign-in and sessions](#4-requests-the-gateway-sign-in-and-sessions)
+4. [Requests: the gateway, sign-in and sessions](#4-requests-the-gateway-sign-in-and-sessions) (one session per browser across addresses, passkeys)
 5. [The services](#5-the-services)
 6. [Being reachable: addresses, certificates, discovery](#6-being-reachable-addresses-certificates-discovery)
-7. [Setting up a host](#7-setting-up-a-host)
+7. [Setting up a host, and managing it from the web](#7-setting-up-a-host-and-managing-it-from-the-web)
 8. [Disks, backups and safety](#8-disks-backups-and-safety)
 9. [Clients](#9-clients)
 10. [Synced folders and folders on demand](#10-synced-folders-and-folders-on-demand)
@@ -38,7 +38,7 @@ How the whole thing is put together: the server that installs from one file, the
            └───────┬───────────────┬─────────────┬──────────────┬─────┘
                    │  https, the same paths, Authorization: Bearer │ (browsers: cookie)
      ┌─────────────┼───────────────┼─────────────┼──────────────┼───────────────┐
-     │  your domain (Cloudflare Tunnel)   ·   *.ts.net (Tailscale)   ·   tpcloud.local │
+     │  your domain (Cloudflare Tunnel)   ·   *.ts.net (Tailscale)   ·     cloud.local │
      └─────────────────────────────────────┬──────────────────────────────────────┘
                                            │
  ┌─────────────────────── the host: systemd tpcloud.service = `tpcloud serve` ───────────────────────┐
@@ -119,7 +119,7 @@ The build context is **only files git tracks**, so a new file that was never `gi
 2. copies itself to `/usr/local/bin/tpcloud` (copy + rename, so a running binary is never half-written);
 3. unpacks the runtime beside `/opt/tpcloud/runtime` and swaps it in;
 4. creates the `tpcloud` system user and group, and `/var/lib/tpcloud` with its permissions;
-5. runs the setup (in the terminal, or from another device: see [§7](#7-setting-up-a-host));
+5. runs the setup (in the terminal, or from another device: see [§7](#7-setting-up-a-host-and-managing-it-from-the-web));
 6. writes and enables `tpcloud.service`, and starts it.
 
 On NixOS, where `/etc/systemd/system` is read-only, it stops before installing anything and prints the `configuration.nix` snippet to declare the service instead.
@@ -134,8 +134,8 @@ On NixOS, where `/etc/systemd/system` is read-only, it stops before installing a
 | `/var/lib/tpcloud/data/auth/` | Accounts, sessions, passkeys, sign-in history (SQLite) |
 | `/var/lib/tpcloud/data/store/` | Photo index, albums, share links, upload state (SQLite) and the thumbnail and video caches |
 | `/var/lib/tpcloud/home/` | The house: its settings, database, firmware files, the broker's data |
-| `/var/lib/tpcloud/caddy/` | Caddy's data: certificates, the local CA |
-| `/var/lib/tpcloud/run/` | Live state: `status.json`, `update.json`, `latest.json`, `backup.json`, the local CA's copy, generated Caddy sites and cloudflared config, locks, downloads |
+| `/var/lib/tpcloud/caddy/` | Caddy's data: certificates, and the local authority (`data/caddy/pki/authorities/local/`: the root TPCloud made, limited to local names, with `tpcloud-constraints`; an older one kept as `old-authority-<time>/` after a renewal) |
+| `/var/lib/tpcloud/run/` | Live state: `status.json`, `update.json`, `latest.json`, `backup.json`, `apply.json` (a settings change from the web), `control.sock` (the web's way to manage the host, [§7](#7-setting-up-a-host-and-managing-it-from-the-web)), the local CA's copy, generated Caddy sites and cloudflared config, locks, downloads |
 | `/var/lib/tpcloud/requests/` | Where auth drops an admin's `check`/`update` request for the supervisor (0770 root:tpcloud) |
 | `/var/lib/tpcloud/logs/` | One log per process, rotated at 10 MB |
 | `/var/lib/tpcloud/keys/` | The encrypted pool's key (0400) |
@@ -160,6 +160,8 @@ systemd runs one service, `tpcloud.service` (`Restart=always`, `KillMode=mixed`,
 - A process that dies is restarted after 1 s, doubling to 30 s while it keeps dying; one that ran over a minute restarts at once. Logs go to `logs/<name>.log`; `run/status.json` (pid, uptime, restarts, last exit) is written every 5 s.
 - On SIGTERM it stops them in reverse order (tunnel and gateway first), 10 s each, then SIGKILL.
 - Every 5 s it looks in `requests/` for an admin's update or check (see [§11](#11-releases-and-updates)) and copies Caddy's local CA to `run/` for auth.
+- It answers on `run/control.sock`, through which admins manage the host from the web ([§7](#7-setting-up-a-host-and-managing-it-from-the-web)).
+- Before Caddy's first start on a host that answers at home, it makes the local certificate authority, limited to local names ([§6](#6-being-reachable-addresses-certificates-discovery)).
 - Every 10 min (the first one 10 min after start, so a crash loop can't trigger it) it makes the nightly backup when due and, once a day, asks GitHub for the newest release (`run/latest.json`).
 
 ### Settings
@@ -192,26 +194,52 @@ One Caddyfile (`services/gateway/Caddyfile`) holds every route in a `(tpcloud)` 
 | `/share`, `/share/api/share*`, `/share/api/open/*` | public share links, only those store-api endpoints | no |
 | `/home`, `/home/api/*` (+ WebSocket) | Home's panel, home-api | yes |
 | `/.well-known/tpcloud` | the network card (auth) | no |
+| `/.well-known/webauthn` | WebAuthn related origins: the network's addresses (auth's `/auth/webauthn`) | no |
+| `/sw-local.js` | the home route's service worker ([§6](#6-being-reachable-addresses-certificates-discovery)), with its own CSP | no |
 | anything else | the dashboard's catch-all (sends to sign-in) | — |
 
-A protected route runs `forward_auth` to auth's `/auth/passkey/validate` **before** stripping the prefix, so the backends still see the `/api/...` paths they always had. Exceptions: thumbnails, posters and previews skip `forward_auth` (store-api checks the session itself, so a gallery of hundreds of thumbnails doesn't pay two round trips each). Web apps are served by Caddy itself: `/assets/*` cached for a year, everything else `no-store`. Security headers on everything (HSTS, nosniff, COOP, Referrer-Policy, Permissions-Policy). The client's IP comes from `CF-Connecting-IP`/`X-Forwarded-For` of trusted private proxies, passed to auth as `X-Real-IP`.
+On the local names, plain `http://` is its own small site (the `(trust)` snippet): the trust page, the network card, the CA as a certificate and as an Apple profile, and `/firmware`. Their `https://` sites also import `(home_route)` ([§6](#6-being-reachable-addresses-certificates-discovery)).
+
+A protected route runs `forward_auth` to auth's `/auth/passkey/validate` **before** stripping the prefix, so the backends still see the `/api/...` paths they always had. Exceptions: thumbnails, posters and previews skip `forward_auth` (store-api checks the session itself, so a gallery of hundreds of thumbnails doesn't pay two round trips each). Web apps are served by Caddy itself: `/assets/*` cached for a year, everything else `no-store`. Security headers on everything (HSTS except on `*.local`, nosniff, COOP, Referrer-Policy, Permissions-Policy, and a strict CSP whose `connect-src` is the page's own address). The client's IP comes from `CF-Connecting-IP`/`X-Forwarded-For` of trusted private proxies, passed to auth as `X-Real-IP`.
 
 A second listener (the OTA site) answers only `/firmware`, so the house's switches can download updates without a session; it's never reachable through the tunnel.
 
 ### Sessions: one session, two ways to carry it
 
 - **Browsers** get a host-only cookie, `__Host-tpcloud_session` (Secure, HttpOnly). Host-only means it belongs to exactly one address.
-- **Native clients** (apps, the command) send `Authorization: Bearer <token>`. They get the token in the `X-TP-Session` header of their sign-in and say who they are with `X-TP-Client` (`ios`, `macos`, `linux`, `cli`). A bearer token works on **every address of the network**, so a client can switch from `tpcloud.local` at home to the public address outside without signing in again.
+- **Native clients** (apps, the command) send `Authorization: Bearer <token>`. They get the token in the `X-TP-Session` header of their sign-in and say who they are with `X-TP-Client` (`ios`, `macos`, `linux`, `cli`). A bearer token works on **every address of the network**, so a client can switch from `cloud.local` at home to the public address outside without signing in again.
 
 Auth reads either (`security.session_token`), and store-api and home-api pass both on when they check a session. Sessions slide (renewed as they're used): web 30 days with «Keep me signed in», 12 h without; native 90 days. Expired sessions are deleted hourly; the sign-in history (`login_events`) is kept 180 days.
+
+Each session is one **device** to its owner: in Account → Devices it can be given a name («Desk at home») and a kind (laptop, desktop computer, phone, tablet, over the detected one), kept on the session (`name`, `kind`; `PATCH /auth/account/session/{id}`).
+
+### One session per browser, on every address
+
+A browser keeps cookies per name, so `cloud.local` and `cloud.example.com` can't share one. Auth carries **the same session** between them instead (`routes/handoff.py`): the other address's cookie gets the very same token, so it's one row, one entry in Devices, renewed together, and signing out on either ends both. It always travels in top-level visits (which carry that address's own cookie), never in a page's background request:
+
+```
+pull   the login page at A, signed out:  POST A/auth/handoff/begin  → nonce (cookie on A)
+       → B/auth/handoff/start?to=A&nonce   B signed in: one-time code, 60 s → A/auth/handoff/finish
+       → A's cookie = B's session token, on to the page you wanted        B signed out → A/login?handoff=none
+push   right after signing in at a local address: → public/auth/handoff/pull?back=<page on A>
+       (the public address asks A the same way and goes back to that page)
+```
+
+- Addresses named must be the network's own (no open redirect); a code works once, only on its address and only in the browser that started (the nonce), so nobody can sign a browser in as someone else with a link.
+- The pages' CSP only lets them talk to their own address, so they never probe another one: the server says what's possible. On a local address, `begin` says whether the home has internet (`home_ip.online`: Cloudflare's trace answered in the last quarter of an hour), so the public address is reachable. On a public address it names a local one only when the browser **is at home** (its IP is the home's: `home_ip.py` learns the home's public IPv4 and IPv6 /64 from Cloudflare's trace every 10 min) **and** has used the local address before (cookie `tpcloud_local_seen`); then the login page goes to `http://<local>/handoff`, the trust page's route, which checks the device trusts the local CA before fetching the session over https. So a session started at `cloud.local` with no internet reaches the public address once it's back.
 
 ### Signing in
 
 | Way | Who | How |
 |---|---|---|
-| Passkey | browsers | WebAuthn, discoverable credentials, `RP_ID` = the main address's domain |
+| Passkey | browsers | WebAuthn, discoverable credentials, one per person and network (below) |
 | Password + TOTP | everyone | bcrypt; a session waiting for its TOTP code lasts 10 min |
 | QR / approve elsewhere | browsers, the command | the new device shows a QR or a link (`/accounts/approve/<id>`); a signed-in device approves it; the new device's poll gets the session |
+
+**Passkeys: one per network.** A passkey is bound to one name (its RP ID) by the device itself, and Safari won't take a `.local` host as a related origin, so `cloud.local` and a domain can never share one. TPCloud keeps a single passkey per person and network (`config.rp_id_for` is always `RP_ID`):
+
+- **With a domain**, passkeys are the domain's. At `cloud.local` (`config.passkey_address_for`: an address not under `RP_ID`), «Continue with passkey» goes straight to the main address's login with `?then=<local login>`, signs in there and comes back, picking the session up through the handoff; a note under the buttons says so (only there), and with no internet it says to use email and password. Security there sends «Add a passkey» to the main address. Browsers that take the related origins list (`/.well-known/webauthn` on the RP ID's host, listing every address) could use it in place; the domain's own host must serve that list without redirecting.
+- **Without a domain**, the main address is the local name, so passkeys are `cloud.local`'s and work with no internet.
 
 Limits are in memory (wrong passwords per account and per IP, wrong TOTP codes per user), no answer reveals whether an account exists, TOTP codes are single-use, a password change ends every other session, and there's no `/docs` or OpenAPI.
 
@@ -223,7 +251,7 @@ Limits are in memory (wrong passwords per account and per IP, wrong TOTP codes p
 
 ### Auth (`services/auth`)
 
-FastAPI + SQLModel on SQLite. Routes: passkeys (`passkey.py`, including `/validate` for the gateway and `/me`), password and TOTP, QR sign-in, account (profile, sessions, activity, language), admin (users, all sessions, the host's version and updates), sign-in flow redirects, and the network card. Small scripts (`bootstrap.py`, `manage.py`) let the `tpcloud` program create the owner and manage users locally, run with the bundled Python on the same database.
+FastAPI + SQLModel on SQLite. Routes: passkeys (`passkey.py`, including `/validate` for the gateway and `/me`), password and TOTP, QR sign-in, account (profile, devices with their names and kinds, activity, language), admin (users, all sessions, the host: version, updates, overview, settings, backups, certificate, through the control socket), sign-in flow redirects, the session handoff and the home route's tokens (`handoff.py`), the network card, its CA as a certificate and as an Apple configuration profile (`/auth/network/ca.mobileconfig`), and WebAuthn's related origins (`/auth/webauthn`). Small scripts (`bootstrap.py`, `manage.py`) let the `tpcloud` program create the owner and manage users locally, run with the bundled Python on the same database.
 
 ### Store (`services/store`)
 
@@ -241,7 +269,7 @@ The house's API lives in the [tphome](https://github.com/mtaibo/tphome) repo; ea
 
 ### The web apps (`web/`)
 
-Vue 3 apps built with Vite, all importing the shared design system `web/ui` (iOS-style components, light and dark, English/Spanish per account through `i18n.js` pairs). They're plain static files served by the gateway and talk to the same APIs as the native apps. `web/setup` is the page a host serves while it isn't set up yet.
+Vue 3 apps built with Vite, all importing the shared design system `web/ui` (iOS-style components, light and dark, English/Spanish per account through `i18n.js` pairs; every password field is `PasswordInput.vue`, with an eye to show what's typed). They're plain static files served by the gateway and talk to the same APIs as the native apps. `web/setup` is the page a host serves while it isn't set up yet; `web/trust` is what a local name serves over plain http ([§6](#6-being-reachable-addresses-certificates-discovery)).
 
 ## 6. Being reachable: addresses, certificates, discovery
 
@@ -249,15 +277,42 @@ A network can have **several addresses at once**, and clients pick the fastest o
 
 | Address | How | Certificate |
 |---|---|---|
-| `tpcloud.local` (or another `.local` / router name) | the host answers on 443 on the local network; announced over mDNS | the host's own CA (Caddy `tls internal`), pinned by the apps |
+| `cloud.local` (the «name at home»: `TPCLOUD_LOCAL_HOST`, `cloud` for new hosts; other `.local` or router names besides) | the host answers on 443 on the local network; announced over mDNS | the host's own authority, limited to local names |
 | `<machine>.<tailnet>.ts.net` | Tailscale; Caddy takes the certificate from tailscaled | public (Tailscale's) |
 | your own domain | a Cloudflare Tunnel: either a token (tunnel managed in Cloudflare's dashboard) or one the setup creates with `cloudflared tunnel login` (locally managed ingress); or port 443 open | Cloudflare's |
 
-- The gateway's main site is plain HTTP on `127.0.0.1:8080` when something in front terminates TLS (the tunnel), or HTTPS on 80/443 itself. Extra sites (local names, Tailscale) are generated into `run/caddy-sites/` before each start (`network::extra_sites`), all importing the same routes.
-- **The local CA:** no public CA signs `.local` names, so the host signs them with its own root. Apps never show a warning: when they add a network they download `/auth/network/ca.crt`, check its SHA-256 against the card's `ca_sha256`, and from then on trust that root only for that network's local addresses (trust on first use, then pinned). Browsers show the warning once.
-- **Discovery:** the host announces `_tpcloud._tcp` (port 443, TXT `id`, `v`, `path=/.well-known/tpcloud`) and the name `tpcloud.local` with a responder built into the binary (`mdns-sd`), so it needs no avahi. A host waiting to be set up announces `_tpcloud-setup._tcp` instead. The static musl client has no NSS, so it resolves `*.local` itself over mDNS.
+- The gateway's main site is plain HTTP on `127.0.0.1:8080` when something in front terminates TLS (the tunnel), or HTTPS on 80/443 itself. Extra sites (local names over https and over http, Tailscale) are generated into `run/caddy-sites/` before each start (`network::extra_sites`).
+- **Renaming the name at home** (from the web, [§7](#7-setting-up-a-host-and-managing-it-from-the-web)) keeps the old one as an alias in `TPCLOUD_LOCAL_NAMES`, announced too, so nothing that saved it breaks.
+- **Discovery:** the host announces `_tpcloud._tcp` (port 443, TXT `id`, `v`, `path=/.well-known/tpcloud`) and its name at home with a responder built into the binary (`mdns-sd`), so it needs no avahi; aliases go out as `_tpcloud-alias._tcp` hosts. A host waiting to be set up announces `_tpcloud-setup._tcp` instead. The static musl client has no NSS, so it resolves `*.local` itself over mDNS.
 
-## 7. Setting up a host
+### The certificate at home
+
+No public authority signs `.local` names, so the host signs them with an authority of its own (`cli/src/localca.rs`), which every device must trust once:
+
+- **Limited to local names.** It carries X.509 name constraints: valid only for `.local`, `.lan`, `.home`, `.internal`, `.home.arpa`, `localhost`, the network's names at home when it was made, and private addresses. A device that trusts it can't be fooled about any other website with it. It's written where Caddy keeps its local authority, before Caddy's first start, and Caddy issues the local sites' certificates under it. Hosts set up before it existed had Caddy's own, unlimited; **Server → Certificate at home → Limit it to your network** (`control` op `renew_ca`) replaces it (the old one kept aside, the issued certificates dropped) and restarts. Names at home outside the constraints are refused in the settings.
+- **Apps never ask.** When they add a network they download `/auth/network/ca.crt`, check its SHA-256 against the card's `ca_sha256` and trust it only for that network's local addresses. If home stops answering but a public address does, the command and the Linux app read the card again there (`net::relearn`, system-trusted) and take a renewed authority or new local names by themselves.
+- **Browsers: the trust page.** A typed `cloud.local` opens plain http, so the gateway serves `web/trust` there instead of redirecting to https (where the browser would warn). It checks whether the device already trusts the authority (a 4-second `no-cors` request to the same name over https) and goes on to https if so; if not, it shows that system's steps: a configuration profile (`/auth/network/ca.mobileconfig`) on iPhone, iPad and Mac, the certificate and where to import it on Android, Windows and in Firefox or Chrome on Linux, and checks again every 3 seconds. `*.local` gets no HSTS, so a device can always come back to this page after a renewal.
+
+### The home route
+
+On the public address at home, the heavy reads of Files and Photos come straight from the local address, same paths and answers, without leaving the house:
+
+```
+page (Files, Photos) ── POST /auth/handoff/local-route ──▶ {local, token}   (only when the browser's IP is the home's)
+     │ postMessage
+     ▼
+/sw-local.js (service worker)  GET /store/api/files/{list,search,tree,thumbnail,poster,preview,view,download,…}, photos/*, albums
+     ── https://cloud.local/<same path>?ht=<token> ──▶ local site: (home_route) turns ht into Authorization: Bearer,
+     ◀── re-wrapped as this address's own answer        CORS for the public origin only (TPCLOUD_PUBLIC_ORIGIN)
+     no answer in 2.5 s (away, or the device doesn't trust home's certificate) → the tunnel, and again in a minute
+```
+
+- The token stands in for the browser's session for an hour (`security.issue_home_token`, in memory; the cookie can't travel to another site and stays unreadable to scripts); the page renews it, and asks again when the worker finds it over.
+- Only reads go there; anything that changes something goes through the public address.
+- The worker's script has its own CSP (`connect-src 'self' https:`), and it hands answers to the page as same-origin responses: the page's CSP checks where an answer came from, not only where it was asked.
+- Chrome and Firefox ask once for permission to reach the local network; Safari doesn't.
+
+## 7. Setting up a host, and managing it from the web
 
 One setup engine (`cli/src/engine.rs`: answers → checks → apply) with three front ends, so the steps and checks exist once:
 
@@ -271,6 +326,12 @@ One setup engine (`cli/src/engine.rs`: answers → checks → apply) with three 
 Steps: network name → files (a folder, or disks to format as a pool) → backups → modules → at home (local names) → from outside (Tailscale, Cloudflare, open port) → the owner's account. Nothing is applied until the end; disks to erase are named and must be confirmed.
 
 A fresh host with no terminal runs in **setup mode** (`TPCLOUD_SETUP=pending`): the supervisor serves the setup page and API on the local network only, protected by a **6-digit pairing code** (printed by the install, `sudo tpcloud status` and the journal; 10 wrong codes lock it for 5 min). With no screen and no SSH, the first device on the local network in the first 15 minutes may claim it. When the apply ends, the setup server exits and systemd starts TPCloud.
+
+### Managing a running host from the web
+
+Account → Administration → **Server** shows the host at a glance (its addresses and which one you're on, health of every process, space, backups with «Back up now», version and updates, the certificate at home) and **Change addresses and settings**: name, name at home and other local names, Tailscale, domain (Cloudflare or open port), modules and backups folder, then a review of what changes, then the progress, which carries on across the restart and offers the new address if the page's one changed.
+
+Auth runs unprivileged and can't change the host, so it asks the supervisor over a Unix socket (`cli/src/control.rs`, `run/control.sock`, 0660 root:tpcloud, and every connection's peer checked with `SO_PEERCRED`: root or the `tpcloud` user only). One JSON line in, one out: `overview`, `settings` (the setup's answers and facts), `check`, `apply`, `progress`, `backup`, `renew_ca`. `apply` runs the same `engine::check`/`engine::apply` as the setup (where the files are and the owner account are never changed from here), records its progress in `run/apply.json` and restarts the service from a transient unit (`systemd-run`), so the restart can't cut it.
 
 ## 8. Disks, backups and safety
 
@@ -305,7 +366,7 @@ every request: probe all addresses at once, use the first that answers (local > 
                Authorization: Bearer <token>, X-TP-Client: <platform>
 ```
 
-The saved networks are per computer: `~/.config/tpcloud/networks.json` on Linux (shared by the command and the Linux app, 0600), `~/Library/Application Support/tpcloud/` for the command on a Mac, UserDefaults + Keychain in the Apple app.
+Clients keep what they learned at sign-in, and the command and the Linux app refresh it when home doesn't answer but a public address does (a renewed certificate at home, a renamed local name). The saved networks are per computer: `~/.config/tpcloud/networks.json` on Linux (shared by the command and the Linux app, 0600), `~/Library/Application Support/tpcloud/` for the command on a Mac, UserDefaults + Keychain in the Apple app.
 
 ### The `tpcloud` command (client build)
 
@@ -409,7 +470,7 @@ The download site (`site/`, a Cloudflare Worker deployed on every push to `main`
 |---|---|---|
 | A host | `tpcloud update` (asks for the password itself) | latest release from GitHub → download to `run/` with size and SHA-256 checked → the new file runs `install`: swaps the runtime and binary, restarts the service (a few seconds down) |
 | A host, from an app | Server screen (web, iPhone/Mac, Linux app, client terminal app) or `tpcloud host update` | auth drops `requests/update`; the supervisor runs `tpcloud update` as a separate transient unit (`systemd-run`), so the service's own restart can't kill it; progress in `run/update.json`, shown by the apps |
-| A Mac or Linux computer | `tpcloud update` | downloads the command (and the Linux app if installed), checks both, replaces them (sudo once if needed), restarts the sync service; then, if you're an admin of a host on an older version, offers to update it too (Enter = yes) |
+| A Mac or Linux computer | `tpcloud update` | downloads the command (and the Linux app if installed), checks both, replaces them (sudo once if needed), restarts the sync service; then runs the **new** program (`__offer-host`) to offer, if you're an admin of a host on an older version, updating it too (Enter = yes) |
 
 `tpcloud host update` doesn't trust the host's last daily check (a release from this morning looked like «the latest»): it always asks the host to update, the host asks GitHub itself, and the command follows `update.json` until the host runs the new version or says it already had the newest.
 
@@ -426,4 +487,6 @@ The download site (`site/`, a Cloudflare Worker deployed on every push to `main`
 - **Clients pin, never prompt.** A network's local CA is trusted after checking it against its own card; no client ever asks the person to accept a certificate.
 - **Long or risky work runs outside what it might restart.** Host updates run as their own unit; the sync service lets go of its mounts before exiting.
 - **Every update checks GitHub's checksum and replaces atomically** (download beside, verify, rename), so a failed update leaves the old version running.
+- **Pages stay strict.** Their CSP only lets them talk to their own address; anything between addresses goes through the server (which knows whether home has internet or the browser is at home) or through top-level visits, never by loosening the policy.
+- **One of each per person:** one session per browser across the network's addresses, one passkey per network.
 - **Pinned dependencies everywhere**: `Cargo.lock` with `=` versions, `package-lock.json` per web app, the services' `requirements.txt`, GitHub Actions by commit SHA.
