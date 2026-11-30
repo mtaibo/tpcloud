@@ -58,6 +58,7 @@ export const methodNames = {
   passkey: 'Passkey',
   get password() { return t('Password', 'Contraseña') },
   get qr() { return t('QR code', 'Código QR') },
+  get handoff() { return t('Another address', 'Otra dirección') },
 }
 
 export function methodSentence(session) {
@@ -65,6 +66,11 @@ export function methodSentence(session) {
     return session.approved_by
       ? t(`With a QR code approved from ${session.approved_by}`, `Con un código QR aprobado desde ${session.approved_by}`)
       : t('With a QR code', 'Con un código QR')
+  }
+  if (session.auth_method === 'handoff') {
+    return session.approved_by
+      ? t(`Carried over from your session at ${session.approved_by}`, `Traída de tu sesión en ${session.approved_by}`)
+      : t('Carried over from another address', 'Traída de otra dirección')
   }
   if (session.auth_method === 'passkey') return t('With a passkey', 'Con passkey')
   if (session.auth_method === 'password') return t('With a password', 'Con contraseña')

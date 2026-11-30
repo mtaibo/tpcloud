@@ -234,19 +234,57 @@ onMounted(async () => {
   media.addEventListener('change', onMedia)
   // Old links carry ?next=…: hand it to the server (which keeps it in a cookie) and come back
   // to the plain address.
-  const legacyNext = new URLSearchParams(window.location.search).get('next')
+  const params = new URLSearchParams(window.location.search)
+  const legacyNext = params.get('next')
   if (legacyNext) {
     window.location.replace(`/auth/signin?next=${encodeURIComponent(legacyNext)}`)
     return
   }
-  if (window.location.pathname !== '/login') window.history.replaceState(null, '', '/login')
+  // Back from another address that had no session either: just the login.
+  const handoffTried = params.has('handoff')
+  if (window.location.pathname !== '/login' || window.location.search) window.history.replaceState(null, '', '/login')
 
   try {
     const res = await fetch('/auth/passkey/me')
     if (res.ok) return leave(null)
   } catch { /* stay here */ }
+  if (!handoffTried && (await handOff())) return
   ready.value = true
 })
+
+// Signed in at another of the network's addresses (cloud.example.com while this is cloud.local)?
+// Browsers keep sessions per name, so ask it: a quick visit there comes back signed in here, or
+// back to this login if it has no session either (see auth's routes/handoff.py). Only public
+// addresses are asked: from a public page, touching a local one makes browsers ask for
+// permission to reach the local network.
+async function reachable(origin) {
+  const stop = new AbortController()
+  const timer = setTimeout(() => stop.abort(), 1500)
+  try {
+    await fetch(`${origin}/.well-known/tpcloud`, { mode: 'no-cors', cache: 'no-store', signal: stop.signal })
+    return true
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function handOff() {
+  try {
+    const res = await fetch('/auth/handoff/begin', { method: 'POST' })
+    if (!res.ok) return false
+    const { nonce, addresses } = await res.json()
+    const here = window.location.origin.toLowerCase()
+    for (const a of addresses.filter(a => a.origin !== here && a.kind !== 'local')) {
+      if (await reachable(a.origin)) {
+        window.location.replace(`${a.origin}/auth/handoff/start?to=${encodeURIComponent(here)}&nonce=${encodeURIComponent(nonce)}`)
+        return true
+      }
+    }
+  } catch { /* the login it is */ }
+  return false
+}
 onBeforeUnmount(() => { media.removeEventListener('change', onMedia); stopConditional() })
 </script>
 
