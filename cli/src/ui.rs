@@ -32,6 +32,7 @@ pub fn accent(text: &str) -> String {
     paint("38;5;75", text)
 }
 
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
 pub fn step(text: &str) {
     println!("{} {text}", accent("›"));
 }

@@ -575,29 +575,81 @@ pub fn sessions(all: bool, revoke: Option<i64>) -> Result<()> {
 /// `tpcloud host [check|update]` (admins): the host's version, and updating it from here.
 pub fn host(action: Option<&str>) -> Result<()> {
     let (remote, n) = connect()?;
-    match action {
-        Some("check") => {
-            remote.send("POST", "/auth/admin/host/check", None)?;
-            ui::step("Looking for a newer TPCloud");
-            std::thread::sleep(std::time::Duration::from_millis(3000));
-        }
-        Some("update") => return update_host(&remote, &n),
-        _ => {}
+    let name = n["name"].as_str().unwrap_or("Host").to_string();
+    if action == Some("update") {
+        let h = remote.get("/auth/admin/host")?;
+        println!();
+        println!("  {} {}", ui::bold(&name), ui::dim(&format!("the host · TPCloud {}", h["version"].as_str().unwrap_or(""))));
+        println!();
+        update_host(&remote, &n)?;
+        println!();
+        return Ok(());
+    }
+    let mut live = Live::new();
+    if action == Some("check") {
+        remote.send("POST", "/auth/admin/host/check", None)?;
+        live.show(&ui::accent("›"), "Checking", "asking GitHub for the newest TPCloud…");
+        std::thread::sleep(std::time::Duration::from_millis(3000));
+        live.clear();
     }
     let h = remote.get("/auth/admin/host")?;
-    println!("{}  TPCloud {}", ui::bold(n["name"].as_str().unwrap_or("Host")), h["version"].as_str().unwrap_or(""));
+    println!();
+    println!("  {} {}", ui::bold(&name), ui::dim(&format!("the host · TPCloud {}", h["version"].as_str().unwrap_or(""))));
+    println!();
     match h["update"]["state"].as_str() {
-        Some(s @ ("checking" | "downloading" | "installing")) => println!("  {}", ui::accent(&format!("updating ({s})…"))),
-        Some("failed") => println!("  {}", ui::warn_text(&format!("the last update failed: {}", h["update"]["detail"].as_str().unwrap_or("")))),
-        _ if h["available"] == true => println!("  {}", ui::accent(&format!("TPCloud {} is out: `tpcloud host update`", h["latest"].as_str().unwrap_or("")))),
-        _ => println!("  {}", ui::dim("the latest version")),
+        Some(s @ ("checking" | "downloading" | "installing")) => println!("  {} {}", ui::accent("›"), ui::accent(&format!("updating ({s})…"))),
+        Some("failed") => println!("  {} {}", ui::warn_dot(), ui::warn_text(&format!("the last update failed: {}", h["update"]["detail"].as_str().unwrap_or("")))),
+        _ if h["available"] == true => println!("  {} {}  {}", ui::accent("↑"), format!("TPCloud {} is out", h["latest"].as_str().unwrap_or("")), ui::dim("tpcloud host update")),
+        _ => println!("  {} {}", ui::green("✓"), ui::dim("the latest version")),
     }
+    println!();
     Ok(())
 }
 
-/// Updates the network's host and follows it until it runs the new version. It doesn't trust the
-/// host's last look at GitHub (once a day, so a release from this morning looked like «the
-/// latest»): the host asks GitHub itself and says `latest` only if there's really nothing newer.
+/// One line that changes in place on a terminal (`  ↓ Label      detail`), like `tpcloud update`'s
+/// rows; elsewhere each change is its own line.
+struct Live {
+    tty: bool,
+    shown: bool,
+}
+
+impl Live {
+    fn new() -> Live {
+        Live { tty: std::io::IsTerminal::is_terminal(&std::io::stdout()), shown: false }
+    }
+
+    fn show(&mut self, icon: &str, label: &str, detail: &str) {
+        if self.tty {
+            print!("\r\x1b[2K  {icon} {label:<10} {}", ui::dim(detail));
+            let _ = std::io::stdout().flush();
+        } else {
+            println!("  {icon} {label:<10} {}", ui::dim(detail));
+        }
+        self.shown = true;
+    }
+
+    /// The last state, kept on screen.
+    fn finish(&mut self, icon: &str, label: &str, detail: &str) {
+        self.show(icon, label, detail);
+        if self.tty {
+            println!();
+        }
+        self.shown = false;
+    }
+
+    fn clear(&mut self) {
+        if self.tty && self.shown {
+            print!("\r\x1b[2K");
+            let _ = std::io::stdout().flush();
+        }
+        self.shown = false;
+    }
+}
+
+/// Updates the network's host and follows it until it runs the new version, on one line that
+/// changes in place. It doesn't trust the host's last look at GitHub (once a day, so a release
+/// from this morning looked like «the latest»): the host asks GitHub itself and says `latest`
+/// only if there's really nothing newer.
 fn update_host(remote: &Remote, n: &Value) -> Result<()> {
     let name = n["name"].as_str().unwrap_or("the host").to_string();
     let before = remote.get("/auth/admin/host")?;
@@ -606,40 +658,57 @@ fn update_host(remote: &Remote, n: &Value) -> Result<()> {
     // previous update's «latest» or «done».
     let since = before["update"]["at"].as_i64().unwrap_or(0);
     remote.send("POST", "/auth/admin/host/update", None)?;
-    ui::step(&format!("Updating {name} (TPCloud {from})"));
-    let mut last = String::new();
+    let started = std::time::Instant::now();
+    let mut live = Live::new();
+    live.show(&ui::accent("›"), "Host", "asking GitHub for the newest TPCloud…");
+    let mut installing = false;
+    let mut target = String::new();
     for _ in 0..240 {
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        // While it restarts it doesn't answer: keep asking.
-        let Ok(h) = remote.get("/auth/admin/host") else { continue };
+        let Ok(h) = remote.get("/auth/admin/host") else {
+            // While it restarts it doesn't answer: keep asking.
+            if installing {
+                live.show(&ui::accent("⟳"), "Host", &format!("{name} is restarting with TPCloud {target}…"));
+            }
+            continue;
+        };
         let version = h["version"].as_str().unwrap_or("").to_string();
         if version != from && !version.is_empty() {
-            ui::done(&format!("{name} runs TPCloud {version}."));
+            live.finish(&ui::green("✓"), "Host", &format!("{name} runs TPCloud {version} · {} s", started.elapsed().as_secs()));
             return Ok(());
         }
         if h["update"]["at"].as_i64().unwrap_or(0) <= since {
             continue;
         }
-        let state = h["update"]["state"].as_str().unwrap_or("").to_string();
-        if state != last {
-            match state.as_str() {
-                "checking" => ui::step("Asking GitHub for the newest TPCloud"),
-                "downloading" => ui::step(&format!("Downloading TPCloud {}", h["update"]["detail"].as_str().unwrap_or(""))),
-                "installing" => ui::step("Installing and restarting"),
-                "latest" => {
-                    ui::done(&format!("{name} has the latest TPCloud ({version})."));
-                    return Ok(());
-                }
-                "done" => {
-                    ui::done(&format!("{name} runs TPCloud {version}."));
-                    return Ok(());
-                }
-                "failed" => bail!("the update failed: {}", h["update"]["detail"].as_str().unwrap_or("")),
-                _ => {}
+        let detail = h["update"]["detail"].as_str().unwrap_or("").to_string();
+        match h["update"]["state"].as_str().unwrap_or("") {
+            "downloading" => {
+                target = detail.clone();
+                live.show(&ui::accent("↓"), "Host", &format!("downloading TPCloud {detail}…"));
             }
-            last = state;
+            "installing" => {
+                installing = true;
+                if !detail.is_empty() {
+                    target = detail.clone();
+                }
+                live.show(&ui::accent("⟳"), "Host", &format!("installing TPCloud {target} and restarting…"));
+            }
+            "latest" => {
+                live.finish(&ui::green("✓"), "Host", &format!("{name} has the latest TPCloud ({version})"));
+                return Ok(());
+            }
+            "done" => {
+                live.finish(&ui::green("✓"), "Host", &format!("{name} runs TPCloud {version} · {} s", started.elapsed().as_secs()));
+                return Ok(());
+            }
+            "failed" => {
+                live.finish(&ui::warn_dot(), "Host", &format!("the update failed: {detail}"));
+                bail!("{name} is still on TPCloud {from}");
+            }
+            _ => {}
         }
     }
+    live.clear();
     bail!("it's taking long: `tpcloud host` shows how it's going")
 }
 
@@ -658,10 +727,12 @@ fn offer_host_update(newest: &str) {
         return;
     }
     let name = n["name"].as_str().unwrap_or("The host");
-    println!("  {} {}", ui::bold(name), ui::dim(&format!("runs TPCloud {running}; {newest} is out")));
+    println!("  {} {}", ui::bold(name), ui::dim(&format!("the host runs TPCloud {running}; {newest} is out")));
+    println!();
     println!("    {}  {}", ui::accent("1"), "Update it too");
     println!("    {}  {}", ui::accent("2"), "Not now");
-    let pick = ui::key("  ", 2, 0).unwrap_or(1);
+    println!();
+    let pick = ui::key("  Choose", 2, 0).unwrap_or(1);
     println!();
     if pick == 0 {
         if let Err(e) = update_host(&remote, &n) {
