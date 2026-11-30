@@ -108,6 +108,7 @@ def session_json(s: SessionModel, current_session_id: str | None = None) -> dict
         "client_type": s.client_type,
         "remember": s.remember or s.client_type == "native",
         "approved_by": s.approved_by,
+        "name": s.name,
         "current": current_session_id is not None and s.session_id == current_session_id,
     }
 

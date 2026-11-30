@@ -55,6 +55,8 @@ class Session(SQLModel, table=True):
     last_ip: Optional[str] = Field(default=None)
     # For a session approved by scanning a QR code: the device that approved it.
     approved_by: Optional[str] = Field(default=None)
+    # A name its owner gave it («Work laptop»), shown instead of the device's description.
+    name: Optional[str] = Field(default=None)
 
 
 class LoginEvent(SQLModel, table=True):

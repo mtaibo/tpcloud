@@ -29,9 +29,12 @@ const location = computed(() => (s.value.location && s.value.location !== s.valu
       <span class="device" :class="{ app: s.client_type === 'native' }">
         <Icon :name="deviceIcon(s.device?.kind)" :size="40" :weight="1.5" />
       </span>
-      <h2 class="title-2">{{ s.device?.label || s.device_info }}</h2>
+      <h2 class="title-2">{{ s.name || s.device?.label || s.device_info }}</h2>
+      <p v-if="s.name" class="subheadline secondary device-label">{{ s.device?.label || s.device_info }}</p>
       <span v-if="s.current" class="badge green">{{ t('This device', 'Este dispositivo') }}</span>
     </div>
+
+    <slot name="top" />
 
     <ListSection :header="t('Where', 'Dónde')" :footer="t('The location is worked out from the IP address and may not be exact, especially on mobile data or a VPN.', 'La ubicación se calcula a partir de la dirección IP y puede no ser exacta, sobre todo con datos móviles o VPN.')">
       <ListRow icon="location" tint="red" :title="t('Location', 'Ubicación')" :value="location" wrap-value />
@@ -73,4 +76,5 @@ const location = computed(() => (s.value.location && s.value.location !== s.valu
 }
 .device.app { color: var(--accent); }
 .ua { user-select: all; }
+.device-label { margin: -4px 0 0; }
 </style>

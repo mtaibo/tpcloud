@@ -12,6 +12,7 @@ const props = defineProps({
 })
 defineEmits(['click'])
 
+const device = computed(() => props.session.device?.label || props.session.device_info || t('Unknown device', 'Dispositivo desconocido'))
 const active = computed(() => props.session.current || Date.now() - new Date(props.session.last_seen_at) < 5 * 60000)
 const lastSeen = computed(() => (props.session.current ? t('This device', 'Este dispositivo') : active.value ? t('Active now', 'Activa ahora') : t(`Active ${ago(props.session.last_seen_at)}`, `Activa ${ago(props.session.last_seen_at)}`)))
 </script>
@@ -24,8 +25,8 @@ const lastSeen = computed(() => (props.session.current ? t('This device', 'Este 
         <i v-if="active" class="dot" />
       </span>
     </template>
-    <span class="row-title">{{ session.device?.label || session.device_info || t('Unknown device', 'Dispositivo desconocido') }}</span>
-    <span class="row-subtitle">{{ where(session) }}</span>
+    <span class="row-title">{{ session.name || device }}</span>
+    <span class="row-subtitle">{{ session.name ? `${device} · ${where(session)}` : where(session) }}</span>
     <span class="row-subtitle small" :class="{ live: session.current }">{{ lastSeen }} · {{ methodNames[session.auth_method] || session.auth_method }}</span>
   </ListRow>
 </template>

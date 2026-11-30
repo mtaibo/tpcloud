@@ -255,6 +255,26 @@ def add_passkey_complete(
     return {"status": "passkey añadida"}
 
 
+@router.patch("/session/{session_row_id}")
+def rename_session(
+    session_row_id: int,
+    body: dict,
+    user: User = Depends(require_login),
+    session: DBSession = Depends(get_session),
+):
+    """Gives one of your sessions a name of your own («Work laptop»), or takes it away (empty)."""
+    db_session = session.exec(
+        select(SessionModel).where(SessionModel.id == session_row_id, SessionModel.user_id == user.id)
+    ).first()
+    if not db_session:
+        raise HTTPException(status_code=404, detail=say(user, "Session not found", "Sesión no encontrada"))
+    name = " ".join(str(body.get("name") or "").split())[:60]
+    db_session.name = name or None
+    session.add(db_session)
+    session.commit()
+    return {"name": db_session.name}
+
+
 @router.delete("/session/{session_row_id}")
 def revoke_session(
     session_row_id: int,
