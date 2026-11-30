@@ -7,6 +7,7 @@ import Toggle from '@ui/Toggle.vue'
 import Segmented from '@ui/Segmented.vue'
 import ListSection from '@ui/ListSection.vue'
 import ListRow from '@ui/ListRow.vue'
+import PasswordInput from '@ui/PasswordInput.vue'
 import { confirmDestructive, toast } from '@ui/dialog.js'
 import FileIcon from './FileIcon.vue'
 import { t } from '@ui/i18n.js'
@@ -188,10 +189,9 @@ async function shareNative() {
           <template #trailing><Toggle v-model="usePassword" :label="t('Protect with a password', 'Proteger con contraseña')" /></template>
         </ListRow>
         <ListRow v-if="usePassword">
-          <input
+          <PasswordInput
             v-model="password"
             class="row-input"
-            type="password"
             :placeholder="existing?.has_password ? t('New password (optional)', 'Nueva contraseña (opcional)') : t('Password', 'Contraseña')"
             autocomplete="new-password"
             :aria-label="t('Password', 'Contraseña')"

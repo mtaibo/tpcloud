@@ -5,6 +5,7 @@ import Icon from '@ui/Icon.vue'
 import ListSection from '@ui/ListSection.vue'
 import ListRow from '@ui/ListRow.vue'
 import Sheet from '@ui/Sheet.vue'
+import PasswordInput from '@ui/PasswordInput.vue'
 import { api } from '@ui/api.js'
 import { confirmDestructive, toast } from '@ui/dialog.js'
 import { ago, formatDate } from '@ui/format.js'
@@ -250,15 +251,15 @@ function copySecret() {
         <input type="email" autocomplete="username" :value="profile.email" hidden />
         <ListSection v-if="profile.has_password">
           <ListRow>
-            <input v-model="current" class="row-input" type="password" :placeholder="t('Current password', 'Contraseña actual')" autocomplete="current-password" :aria-label="t('Current password', 'Contraseña actual')" />
+            <PasswordInput v-model="current" class="row-input" :placeholder="t('Current password', 'Contraseña actual')" autocomplete="current-password" :aria-label="t('Current password', 'Contraseña actual')" />
           </ListRow>
         </ListSection>
         <ListSection :footer="t('At least 12 characters. A phrase of a few words is easier to remember and harder to guess.', 'Al menos 12 caracteres. Una frase de varias palabras es más fácil de recordar y más difícil de adivinar.')">
           <ListRow>
-            <input v-model="next" class="row-input" type="password" :placeholder="t('New password', 'Nueva contraseña')" autocomplete="new-password" :aria-label="t('New password', 'Nueva contraseña')" />
+            <PasswordInput v-model="next" class="row-input" :placeholder="t('New password', 'Nueva contraseña')" autocomplete="new-password" :aria-label="t('New password', 'Nueva contraseña')" />
           </ListRow>
           <ListRow>
-            <input v-model="repeat" class="row-input" type="password" :placeholder="t('Repeat it', 'Repítela')" autocomplete="new-password" :aria-label="t('Repeat the password', 'Repite la contraseña')" />
+            <PasswordInput v-model="repeat" class="row-input" :placeholder="t('Repeat it', 'Repítela')" autocomplete="new-password" :aria-label="t('Repeat the password', 'Repite la contraseña')" />
           </ListRow>
         </ListSection>
         <button type="submit" hidden />

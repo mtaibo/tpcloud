@@ -6,6 +6,7 @@ import ListRow from '@ui/ListRow.vue'
 import Sheet from '@ui/Sheet.vue'
 import Spinner from '@ui/Spinner.vue'
 import Toggle from '@ui/Toggle.vue'
+import PasswordInput from '@ui/PasswordInput.vue'
 import { api } from '@ui/api.js'
 import { confirmDestructive, toast } from '@ui/dialog.js'
 import { formatDate, initials } from '@ui/format.js'
@@ -140,7 +141,7 @@ async function create() {
         <ListSection :footer="t('With this password they can sign in and, from their account, add passkeys or change it. At least 12 characters.', 'Con esta contraseña podrá entrar y, desde su cuenta, añadir passkeys o cambiarla. Al menos 12 caracteres.')">
           <ListRow><input v-model.trim="form.email" class="row-input" type="email" :placeholder="t('Email', 'Correo')" autocomplete="off" :aria-label="t('Email', 'Correo')" /></ListRow>
           <ListRow><input v-model="form.display_name" class="row-input" :placeholder="t('Name (optional)', 'Nombre (opcional)')" autocomplete="off" :aria-label="t('Name', 'Nombre')" /></ListRow>
-          <ListRow><input v-model="form.password" class="row-input" type="password" :placeholder="t('Initial password', 'Contraseña inicial')" autocomplete="new-password" :aria-label="t('Initial password', 'Contraseña inicial')" /></ListRow>
+          <ListRow><PasswordInput v-model="form.password" class="row-input" :placeholder="t('Initial password', 'Contraseña inicial')" autocomplete="new-password" :aria-label="t('Initial password', 'Contraseña inicial')" /></ListRow>
         </ListSection>
         <button type="submit" hidden />
       </form>

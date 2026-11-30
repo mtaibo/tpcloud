@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { Lock } from 'lucide-vue-next'
 import Spinner from '@ui/Spinner.vue'
+import PasswordInput from '@ui/PasswordInput.vue'
 
 const props = defineProps({ token: String, label: String })
 const emit = defineEmits(['authenticated'])
@@ -46,10 +47,9 @@ function onKeydown(e) {
       <h1 class="title-1">{{ label || 'Protected Folder' }}</h1>
       <p class="subheadline secondary">Whoever shared this protected it with a password. Enter it to continue.</p>
       <div class="card field">
-        <input
+        <PasswordInput
           v-model="password"
           class="row-input"
-          type="password"
           placeholder="Password"
           autocomplete="current-password"
           autofocus

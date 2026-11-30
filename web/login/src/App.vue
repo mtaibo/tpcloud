@@ -7,6 +7,7 @@ import ListRow from '@ui/ListRow.vue'
 import Spinner from '@ui/Spinner.vue'
 import Toggle from '@ui/Toggle.vue'
 import { conditionalSupported, getCredential, passkeysSupported } from '@ui/webauthn.js'
+import PasswordInput from '@ui/PasswordInput.vue'
 import QrPanel from './QrPanel.vue'
 
 const step = ref('start') // start | email | password | totp | qr | done | leaving
@@ -56,6 +57,11 @@ function fail(e) {
   if (e?.name === 'NotAllowedError' || e?.name === 'AbortError') {
     error.value = ''
     return
+  }
+  // The browser won't use this network's passkeys at this address (they belong to its main
+  // domain, and this browser doesn't take the domain's list of related addresses).
+  if (e?.name === 'SecurityError') {
+    e = new Error('Passkeys don\'t work at this address in this browser. Use your email and password, or sign in at your main address: this one picks the session up.')
   }
   error.value = e?.message || 'Something went wrong. Please try again.'
   shaking.value = false
@@ -139,7 +145,8 @@ async function startConditional() {
     await post(`/auth/passkey/login/complete?remember=false`, credential)
     await finish()
   } catch (e) {
-    if (conditional === controller) fail(e)
+    // Autofill is only a shortcut: a browser that won't offer passkeys here says nothing.
+    if (conditional === controller && e?.name !== 'SecurityError') fail(e)
   } finally {
     if (conditional === controller) conditional = null
     busy.value = ''
@@ -369,11 +376,10 @@ async function handOff() {
                   <div class="reveal" :class="{ open: step === 'password' }" :inert="step !== 'password'">
                     <div class="reveal-inner">
                       <ListRow>
-                        <input
+                        <PasswordInput
                           ref="passwordInput"
                           v-model="password"
                           class="row-input"
-                          type="password"
                           name="password"
                           placeholder="Password"
                           autocomplete="current-password"

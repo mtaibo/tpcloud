@@ -7,6 +7,7 @@ import Segmented from '@ui/Segmented.vue'
 import Spinner from '@ui/Spinner.vue'
 import Logo from '@ui/Logo.vue'
 import Icon from '@ui/Icon.vue'
+import PasswordInput from '@ui/PasswordInput.vue'
 import * as api from './api.js'
 
 // The same questions as `sudo tpcloud setup` in a terminal, asked one screen at a time, and
@@ -341,8 +342,8 @@ onBeforeUnmount(() => clearTimeout(timer))
       <form v-else-if="step === 'account'" class="stack" @submit.prevent="next">
         <ListSection footer="The first account, and the admin. At least 12 characters: a phrase of a few words is easy to remember and hard to guess.">
           <ListRow><input v-model="answers.owner.email" class="row-input" type="email" autocomplete="username" placeholder="Email" aria-label="Email" /></ListRow>
-          <ListRow><input v-model="answers.owner.password" class="row-input" type="password" autocomplete="new-password" placeholder="Password" aria-label="Password" /></ListRow>
-          <ListRow><input v-model="password2" class="row-input" type="password" autocomplete="new-password" placeholder="Same password again" aria-label="Same password again" /></ListRow>
+          <ListRow><PasswordInput v-model="answers.owner.password" class="row-input" autocomplete="new-password" placeholder="Password" aria-label="Password" /></ListRow>
+          <ListRow><PasswordInput v-model="password2" class="row-input" autocomplete="new-password" placeholder="Same password again" aria-label="Same password again" /></ListRow>
         </ListSection>
         <button type="submit" hidden />
       </form>
