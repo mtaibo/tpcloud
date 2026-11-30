@@ -32,16 +32,21 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlmodel import Session as DBSession, select
 
+import home_ip
 from config import ADDRESSES, NEXT_COOKIE
 from database import get_session
 from dependencies import _get_db_session_and_user
 from models import Session as SessionModel
 from security import clear_cookie, safe_path, set_session_cookie, set_short_cookie
-from utils import cookie_lifetime
+from utils import cookie_lifetime, get_client_ip
 
 router = APIRouter(prefix="/auth/handoff")
 
 NONCE_COOKIE = "tpcloud_handoff"
+# On a public address: this browser has been signed in at a local one before (set whenever a
+# session goes between them), so the public login page may look for its session there.
+LOCAL_SEEN_COOKIE = "tpcloud_local_seen"
+LOCAL_SEEN_AGE = 365 * 24 * 3600
 CODE_LIFETIME = 60
 
 _codes: dict[str, dict] = {}
@@ -68,14 +73,32 @@ def _sweep(now: float) -> None:
         _codes.pop(code, None)
 
 
-@router.post("/begin")
-def begin():
-    """The login page, about to ask another address: a nonce for this browser."""
+def _is_local(origin: str) -> bool:
     from routes.network import address_kind
 
+    return any(_origin_of(a) == origin and address_kind(a) == "local" for a in ADDRESSES)
+
+
+def _mark_local_seen(response) -> None:
+    set_short_cookie(response, LOCAL_SEEN_COOKIE, "1", LOCAL_SEEN_AGE)
+
+
+@router.post("/begin")
+def begin(request: Request):
+    """The login page, about to ask another address: a nonce for this browser, the network's
+    addresses and, on a public address, a local one to ask when this browser is at home (its
+    address is the home network's) and has been signed in there before: then that local address
+    is reachable and may hold its session (signed in there with no internet, say)."""
+    from routes.network import address_kind
+
+    home_ip.start()
     nonce = secrets.token_urlsafe(24)
-    addresses = [{"origin": f"{urlsplit(a).scheme}://{urlsplit(a).netloc}".lower(), "kind": address_kind(a)} for a in ADDRESSES]
-    response = JSONResponse({"nonce": nonce, "addresses": addresses})
+    addresses = [{"origin": _origin_of(a), "kind": address_kind(a)} for a in ADDRESSES]
+    here = _here(request)
+    local = None
+    if not _is_local(here) and request.cookies.get(LOCAL_SEEN_COOKIE) and home_ip.at_home(get_client_ip(request)):
+        local = next((a["origin"] for a in addresses if a["kind"] == "local"), None)
+    response = JSONResponse({"nonce": nonce, "addresses": addresses, "local": local})
     set_short_cookie(response, NONCE_COOKIE, nonce, 5 * 60)
     return response
 
@@ -107,7 +130,10 @@ def start(request: Request, to: str, nonce: str, back: str | None = None, sessio
             "nonce": nonce,
             "expires": now + CODE_LIFETIME,
         }
-    return RedirectResponse(f"{target}/auth/handoff/finish?code={quote(code)}", status_code=302)
+    response = RedirectResponse(f"{target}/auth/handoff/finish?code={quote(code)}", status_code=302)
+    if _is_local(target):
+        _mark_local_seen(response)
+    return response
 
 
 @router.get("/finish")
@@ -135,6 +161,8 @@ def finish(request: Request, code: str, session: DBSession = Depends(get_session
     set_session_cookie(response, db_session.session_id, cookie_lifetime(db_session))
     clear_cookie(response, NONCE_COOKIE)
     clear_cookie(response, NEXT_COOKIE)
+    if _is_local(_origin_of(f"https://{entry['source']}")):
+        _mark_local_seen(response)
     return response
 
 

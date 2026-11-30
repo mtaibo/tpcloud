@@ -13,6 +13,8 @@ from routes.flow import router as flow_router
 from routes.qr import router as qr_router
 from routes.network import router as network_router
 from routes.handoff import router as handoff_router
+import home_ip
+from config import LOCAL_ADDRESSES
 
 # Expired sessions are deleted at startup and then every hour.
 EXPIRED_SESSIONS_SWEEP_SECONDS = 3600
@@ -38,6 +40,9 @@ async def _sweep_forever() -> None:
 async def lifespan(app: FastAPI):
     init_db()
     _sweep_expired_sessions()
+    # Only a network that answers at home needs to know its public address (see home_ip.py).
+    if LOCAL_ADDRESSES:
+        home_ip.start()
     sweeper = asyncio.create_task(_sweep_forever())
     yield
     sweeper.cancel()

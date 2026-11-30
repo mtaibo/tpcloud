@@ -292,8 +292,15 @@ async function handOff() {
   try {
     const res = await fetch('/auth/handoff/begin', { method: 'POST' })
     if (!res.ok) return false
-    const { nonce, addresses } = await res.json()
+    const { nonce, addresses, local } = await res.json()
     const here = window.location.origin.toLowerCase()
+    // At home and signed in at the local address before (the server knows both): its session may
+    // be there, e.g. from signing in with no internet. Through its http page, so no warning.
+    if (local) {
+      const host = new URL(local).host
+      window.location.replace(`http://${host}/handoff?to=${encodeURIComponent(here)}&nonce=${encodeURIComponent(nonce)}`)
+      return true
+    }
     for (const a of addresses.filter(a => a.origin !== here && a.kind !== 'local')) {
       if (await reachable(a.origin)) {
         window.location.replace(`${a.origin}/auth/handoff/start?to=${encodeURIComponent(here)}&nonce=${encodeURIComponent(nonce)}`)

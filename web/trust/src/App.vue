@@ -100,7 +100,23 @@ const steps = computed(() => {
   ]
 })
 
+// http://<name>.local/handoff?to=<public>&nonce=…: the public address's login page, finding this
+// browser at home and once signed in here, asks for its session. Over plain http so there's no
+// certificate warning on the way: if this device trusts the host, on to https to fetch the session
+// (auth's routes/handoff.py); if not, it can't have a session here, so back to that login.
+const handoff = location.pathname === '/handoff' ? new URLSearchParams(location.search) : null
+
 onMounted(async () => {
+  if (handoff) {
+    const to = handoff.get('to') || ''
+    const nonce = handoff.get('nonce') || ''
+    if (await trusted()) {
+      location.replace(`https://${location.host}/auth/handoff/start?to=${encodeURIComponent(to)}&nonce=${encodeURIComponent(nonce)}`)
+    } else if (/^https:\/\/[^/]+$/.test(to)) {
+      location.replace(`${to}/login?handoff=none`)
+    }
+    return
+  }
   fetch('/auth/network', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)).then(n => { network.value = n }).catch(() => {})
   await check()
   document.addEventListener('visibilitychange', onVisible)
