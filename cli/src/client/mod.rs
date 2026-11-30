@@ -770,10 +770,13 @@ fn update_host(remote: &Remote, n: &Value) -> Result<()> {
     bail!("it's taking long: `tpcloud host` shows how it's going")
 }
 
+/// The hidden argument `tpcloud update` runs its replacement with to offer the host's update.
+pub const OFFER_HOST: &str = "__offer-host";
+
 /// After this computer is up to date: if it's signed in as an admin to a host that runs an older
 /// TPCloud than `newest`, offers to bring the host along (Enter = yes), so one `tpcloud update`
 /// leaves everything on the same version.
-fn offer_host_update(newest: &str) {
+pub fn offer_host_update(newest: &str) {
     if !signed_in() || !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         return;
     }
@@ -793,6 +796,8 @@ fn offer_host_update(newest: &str) {
     let pick = ui::key("  Choose", 2, 0).unwrap_or(1);
     println!();
     if pick == 0 {
+        println!("  {} {}", ui::bold(name), ui::dim(&format!("the host · TPCloud {running}")));
+        println!();
         if let Err(e) = update_host(&remote, &n) {
             ui::warn(&format!("{e:#}"));
         }
@@ -892,7 +897,11 @@ pub fn self_update() -> Result<()> {
     println!();
     println!("  {} {}", ui::bold("Up to date."), ui::dim("An open TPCloud app picks it up the next time it starts."));
     println!();
-    offer_host_update(&version);
+    // The host's part by the new program, which has the newest way of showing it.
+    let ran = std::process::Command::new(&me).args([OFFER_HOST, &version]).status().is_ok_and(|s| s.success());
+    if !ran {
+        offer_host_update(&version);
+    }
     Ok(())
 }
 

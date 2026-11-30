@@ -306,6 +306,13 @@ enum UsersAction {
 fn main() {
     // A closed pipe (`tpcloud status | head`) ends the program quietly, like any other command.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    // Run by `tpcloud update` right after it replaced itself, so the host's part is this new
+    // version's (the process that did the update is still the old program).
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(client::OFFER_HOST) {
+        client::offer_host_update(args.get(2).map(String::as_str).unwrap_or(""));
+        return;
+    }
     if let Err(err) = run() {
         ui::warn(&format!("{err:#}"));
         std::process::exit(1);
