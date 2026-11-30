@@ -19,12 +19,18 @@ const secure = `https://${location.host}${location.pathname}${location.search}${
 
 // A request to the same name over https only gets through when this device trusts the host's
 // authority: `no-cors` because only whether it connects matters, not what it says.
+// Some browsers (Safari) never settle that request while the certificate isn't trusted, so it
+// gets a few seconds and counts as «not trusted» after that.
 async function trusted() {
+  const stop = new AbortController()
+  const timer = setTimeout(() => stop.abort(), 4000)
   try {
-    await fetch(`https://${location.host}/.well-known/tpcloud`, { mode: 'no-cors', cache: 'no-store' })
+    await fetch(`https://${location.host}/.well-known/tpcloud`, { mode: 'no-cors', cache: 'no-store', signal: stop.signal })
     return true
   } catch {
     return false
+  } finally {
+    clearTimeout(timer)
   }
 }
 
