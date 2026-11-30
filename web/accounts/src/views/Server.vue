@@ -75,6 +75,29 @@ async function update() {
   }
 }
 
+async function renewCa() {
+  const limited = overview.value?.local_ca?.limited
+  const ok = await ask({
+    title: limited ? t('Renew the certificate at home?', '¿Renovar el certificado de casa?') : t('Limit the certificate at home to your network?', '¿Limitar el certificado de casa a tu red?'),
+    message: t(
+      'The server makes a new certificate that can only vouch for names at home (.local and the like), and restarts with it for a few seconds. Devices that trusted the old one show the trust page again once; the TPCloud apps take the new one by themselves.',
+      'El servidor crea un certificado nuevo que solo sirve para nombres de casa (.local y parecidos) y se reinicia con él unos segundos. Los dispositivos que confiaban en el anterior verán la página de confianza otra vez; las apps de TPCloud cogen el nuevo solas.',
+    ),
+    actions: [
+      { label: t('Cancel', 'Cancelar'), role: 'cancel', value: false },
+      { label: limited ? t('Renew', 'Renovar') : t('Limit it', 'Limitarlo'), value: true },
+    ],
+  })
+  if (!ok) return
+  try {
+    await api('/auth/admin/host/renew-ca', { method: 'POST' })
+    toast(t('Restarting with the new certificate…', 'Reiniciando con el certificado nuevo…'))
+    setTimeout(load, 6000)
+  } catch (e) {
+    toast(e.message, 'warning')
+  }
+}
+
 async function backupNow() {
   try {
     await api('/auth/admin/host/backup', { method: 'POST' })
@@ -163,6 +186,11 @@ onBeforeUnmount(() => clearTimeout(timer))
           :chevron="false"
         />
         <ListRow to="/server/settings" icon="pencil" tint="gray" :title="t('Change addresses and settings', 'Cambiar direcciones y ajustes')" />
+      </ListSection>
+
+      <ListSection v-if="overview?.local_ca" :header="t('Certificate at home', 'Certificado de casa')" :footer="overview.local_ca.limited ? t('Only valid for names at home: trusting it on a device can\'t affect any other website. Devices trust it once from the page at http://' + overview.local_host + '.', 'Solo vale para nombres de casa: confiar en él en un dispositivo no afecta a ninguna otra web. Los dispositivos confían en él una vez desde la página de http://' + overview.local_host + '.') : t('This server\'s certificate at home was made before it could be limited to local names: a device that trusts it would accept it for any website. Limit it before trusting it on your devices.', 'El certificado de casa de este servidor se creó antes de poder limitarlo a nombres locales: un dispositivo que confíe en él lo aceptaría para cualquier web. Limítalo antes de confiar en él en tus dispositivos.')">
+        <ListRow :title="t('Limited to your network', 'Limitado a tu red')" :value="overview.local_ca.limited ? t('Yes', 'Sí') : t('No', 'No')" />
+        <ListRow :title="overview.local_ca.limited ? t('Renew it', 'Renovarlo') : t('Limit it to your network', 'Limitarlo a tu red')" clickable accent @click="renewCa" />
       </ListSection>
 
       <ListSection :header="t('Updates', 'Actualizaciones')" :footer="updateStatus">

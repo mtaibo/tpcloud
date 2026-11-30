@@ -71,6 +71,22 @@ pub fn make(network_name: &str, extra: &[String]) -> Result<(String, String)> {
     Ok((cert.pem(), key.serialize_pem()))
 }
 
+/// Replaces whatever authority there is (Caddy's own, unlimited, or an older one of ours) with a
+/// new limited one: the old files are kept aside, and the certificates Caddy issued under them are
+/// removed so it issues new ones at its next start. Devices that trusted the old one trust this one
+/// through the trust page again; the apps take it from the card by themselves.
+pub fn renew(state: &Path, network_name: &str, extra: &[String]) -> Result<()> {
+    let dir = dir(state);
+    if dir.exists() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let aside = state.join(format!("caddy/old-authority-{stamp}"));
+        std::fs::rename(&dir, &aside).with_context(|| format!("keeping the old authority in {}", aside.display()))?;
+    }
+    let _ = std::fs::remove_dir_all(state.join("caddy/data/caddy/certificates/local"));
+    ensure(state, network_name, extra)?;
+    Ok(())
+}
+
 /// Before Caddy's first start with a local site: our limited authority, if there's none yet.
 /// Returns whether it made one.
 pub fn ensure(state: &Path, network_name: &str, extra: &[String]) -> Result<bool> {
@@ -122,6 +138,11 @@ mod tests {
         // A second start leaves it as it is.
         assert!(!ensure(&state, "Casa", &[]).unwrap());
         assert_eq!(std::fs::read_to_string(dir(&state).join("root.crt")).unwrap(), pem);
+        // Renewing makes a new one and keeps the old aside.
+        renew(&state, "Casa", &["cloud.local".into()]).unwrap();
+        assert_ne!(std::fs::read_to_string(dir(&state).join("root.crt")).unwrap(), pem);
+        assert_eq!(constrained_names(&state), Some(vec![]));
+        assert!(std::fs::read_dir(state.join("caddy")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("old-authority-")));
         let _ = std::fs::remove_dir_all(&state);
     }
 

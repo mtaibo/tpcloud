@@ -111,7 +111,8 @@ fn dispatch(r: &Value) -> Result<Value> {
         "apply" => start_apply(&r["answers"]),
         "progress" => Ok(progress()),
         "backup" => start_backup(),
-        other => bail!("{other}? overview, settings, check, apply, progress or backup"),
+        "renew_ca" => renew_ca(),
+        other => bail!("{other}? overview, settings, check, apply, progress, backup or renew_ca"),
     }
 }
 
@@ -170,6 +171,7 @@ fn overview() -> Value {
         },
         "latest": update::available(),
         "applying": APPLYING.load(Ordering::Relaxed),
+        "local_ca": local_ca(&locals),
     })
 }
 
@@ -266,6 +268,44 @@ fn start_apply(v: &Value) -> Result<Value> {
         APPLYING.store(false, Ordering::SeqCst);
     });
     Ok(json!({ "state": "running" }))
+}
+
+/// The authority for the names at home: whether there is one, whether it's limited to local names
+/// (our own) or can vouch for anything (Caddy's, on hosts set up before 0.6.3), and its fingerprint.
+fn local_ca(locals: &[String]) -> Value {
+    let state = paths::state_dir();
+    if locals.is_empty() {
+        return Value::Null;
+    }
+    let pem = std::fs::read_to_string(crate::localca::dir(&state).join("root.crt")).unwrap_or_default();
+    json!({ "present": pem.contains("BEGIN CERTIFICATE"), "limited": crate::localca::constrained_names(&state).is_some() })
+}
+
+/// A new authority limited to local names in place of the current one, then a restart so Caddy
+/// issues the local sites' certificates under it.
+fn renew_ca() -> Result<Value> {
+    if APPLYING.swap(true, Ordering::SeqCst) {
+        bail!("It's applying other changes already.");
+    }
+    let settings = crate::services::Settings::load();
+    let locals = network::local_names(&settings);
+    let result = (|| -> Result<Value> {
+        if locals.is_empty() {
+            bail!("The server doesn't answer at home, so it has no certificate of its own to renew.");
+        }
+        crate::localca::renew(&paths::state_dir(), settings.get(network::NAME).unwrap_or(""), &locals)?;
+        write_apply(&json!({ "state": "restarting", "log": [["done", "New certificate made; restarting with it."]], "at": backup::now_secs() }));
+        let bin = paths::bin_dir().join("tpcloud");
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if let Err(err) = crate::platform::service::run_detached("tpcloud-restart", &bin, &["restart"]) {
+                write_apply(&json!({ "state": "failed", "error": format!("made, but the restart didn't start: {err:#}"), "at": backup::now_secs() }));
+            }
+        });
+        Ok(json!({ "state": "restarting" }))
+    })();
+    APPLYING.store(false, Ordering::SeqCst);
+    result
 }
 
 fn start_backup() -> Result<Value> {

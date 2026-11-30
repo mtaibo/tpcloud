@@ -40,8 +40,11 @@
 # and frame policy are only defaults: store-api sends its own sandbox CSP for users' files, and
 # overwriting it would let an uploaded HTML file run scripts on this origin.
 (security_headers) {
+	# Not on .local names: a browser that kept it could never reach the trust page over http again
+	# once the host's own authority is renewed (it would refuse the new certificate with no way past).
+	@not_local not host *.local
+	header @not_local Strict-Transport-Security "max-age=31536000"
 	header {
-		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options nosniff
 		?X-Frame-Options SAMEORIGIN
 		Referrer-Policy same-origin

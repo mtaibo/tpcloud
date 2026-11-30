@@ -308,3 +308,10 @@ def host_settings_progress(admin: User = Depends(require_admin)):
 def host_backup(admin: User = Depends(require_admin)):
     """A backup of TPCloud's own data now (into the backups folder)."""
     return _control("backup")
+
+
+@router.post("/host/renew-ca")
+def host_renew_ca(admin: User = Depends(require_admin)):
+    """A new certificate authority for the names at home, limited to local names; the host
+    restarts with it (follow /settings/progress)."""
+    return _control("renew_ca")
