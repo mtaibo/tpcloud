@@ -88,12 +88,26 @@ function finish() {
 
 // Let in from a phone: the phone already decided how long this stays signed in, so go straight on
 // while the QR panel shows "Approved".
+// Sent here by another of the network's addresses to sign in with a passkey (cloud.local, where the
+// browser won't use the passkeys of the main domain): back there once signed in, and that address
+// picks the session up. Only ever an address of this network.
+let returnTo = null
+async function returnAddress() {
+  if (!returnTo) return null
+  try {
+    const card = await (await fetch('/auth/network', { cache: 'no-store' })).json()
+    const target = new URL(returnTo)
+    if (card.addresses.some(a => new URL(a.url).origin === target.origin)) return target.href
+  } catch { /* not a valid address */ }
+  return null
+}
+
 async function finishFromQr() {
   stopConditional()
   error.value = ''
   let next = '/'
   try { next = (await post('/auth/login/continue')).next || '/' } catch { /* home it is */ }
-  window.location.replace(await alsoThere(next))
+  window.location.replace((await returnAddress()) || (await alsoThere(next)))
 }
 
 async function leave(rememberChoice) {
@@ -105,7 +119,7 @@ async function leave(rememberChoice) {
   let next = '/'
   try { next = (await post('/auth/login/continue')).next || '/' } catch { /* home it is */ }
   step.value = 'leaving'
-  const target = await alsoThere(next)
+  const target = (await returnAddress()) || (await alsoThere(next))
   setTimeout(() => window.location.replace(target), 350)
 }
 
@@ -165,9 +179,26 @@ async function signInWithPasskey(forEmail = '') {
     await post(`/auth/passkey/login/complete?remember=false`, credential)
     await finish()
   } catch (e) {
+    // This browser won't use the main domain's passkeys at this address (Safari at cloud.local):
+    // sign in with it at the main address, which sends this browser back here signed in.
+    if (e?.name === 'SecurityError' && (await passkeyAtMainAddress())) return
     fail(e)
   } finally {
     busy.value = ''
+  }
+}
+
+async function passkeyAtMainAddress() {
+  try {
+    const info = await begin()
+    const here = window.location.origin.toLowerCase()
+    const pub = info?.online && info.addresses.find(a => a.kind === 'public' && a.origin !== here)
+    if (!pub) return false
+    step.value = 'leaving'
+    window.location.replace(`${pub.origin}/login?then=${encodeURIComponent(`${here}/login`)}`)
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -262,13 +293,16 @@ onMounted(async () => {
   }
   // Back from another address that had no session either: just the login.
   const handoffTried = params.has('handoff')
+  returnTo = params.get('then')
   if (window.location.pathname !== '/login' || window.location.search) window.history.replaceState(null, '', '/login')
 
   try {
     const res = await fetch('/auth/passkey/me')
     if (res.ok) return leave(null)
+    // Here only to sign in for another address: straight to the passkey.
+    if (returnTo) nextTick(() => signInWithPasskey())
   } catch { /* stay here */ }
-  if (!handoffTried && (await handOff())) return
+  if (!handoffTried && !returnTo && (await handOff())) return
   ready.value = true
 })
 
