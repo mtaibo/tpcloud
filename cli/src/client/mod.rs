@@ -149,13 +149,71 @@ fn connect_to(n: Value) -> Result<(Remote, Value)> {
     let anchor = anchor_of(&n);
     let hosts = local_hosts(&n);
     let id = n["id"].as_str().unwrap_or("").to_string();
+    let mut home_failed = false;
     for url in candidates(&n) {
         let remote = Remote::new(&url, anchor.as_deref(), &hosts, token.clone());
         if remote.answers_as(&id) {
+            if home_failed && !hosts.contains(&net::host_of(&url).to_string()) {
+                if let Some(fresh) = relearn_home(&n, &url) {
+                    // Home answers now with what the host says today: take the fast way.
+                    let fresh_hosts = local_hosts(&fresh);
+                    let fresh_anchor = anchor_of(&fresh);
+                    for home in candidates(&fresh).into_iter().filter(|u| fresh_hosts.contains(&net::host_of(u).to_string())) {
+                        let r = Remote::new(&home, fresh_anchor.as_deref(), &fresh_hosts, token.clone());
+                        if r.answers_as(&id) {
+                            return Ok((r, fresh));
+                        }
+                    }
+                    return Ok((Remote::new(&url, fresh_anchor.as_deref(), &fresh_hosts, token.clone()), fresh));
+                }
+            }
             return Ok((remote, n));
+        }
+        if hosts.contains(&net::host_of(&url).to_string()) {
+            home_failed = true;
         }
     }
     bail!("none of {}'s addresses answer right now", n["name"].as_str().unwrap_or("the network's"))
+}
+
+/// Home didn't answer but an address with a public certificate did: maybe the host renewed its
+/// authority or renamed its local name (the card at sign-in is what was saved). The card read
+/// there is the host's own word, so its addresses and authority replace the saved ones. At most
+/// once an hour per network (away from home, home never answers).
+fn relearn_home(n: &Value, public: &str) -> Option<Value> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    if n["home_checked"].as_u64().is_some_and(|t| now.saturating_sub(t) < 3600) {
+        return None;
+    }
+    let id = n["id"].as_str()?.to_string();
+    let mut store = Store::load();
+    let current = store.current_id();
+    let (card, anchor) = match net::relearn(public) {
+        Ok(found) if found.0.id == id => found,
+        _ => {
+            store.put(json!({ "id": id, "home_checked": now }));
+            store.0["current"] = json!(current);
+            let _ = store.save();
+            return None;
+        }
+    };
+    let saved_anchor = anchor_of(n).map(|d| net::fingerprint(&d));
+    let new_anchor = anchor.as_ref().map(|d| net::fingerprint(d));
+    let addresses: Vec<Value> = card.addresses.iter().map(|(url, kind)| json!({ "url": url, "kind": kind })).collect();
+    let changed = saved_anchor != new_anchor || n["addresses"] != json!(addresses);
+    let mut update = json!({ "id": id, "home_checked": now });
+    if changed {
+        update["addresses"] = json!(addresses);
+        update["anchor"] = json!(anchor.map(|d| net::base64_encode(&d)));
+    }
+    store.put(update);
+    // `put` makes it the network in use: keep whichever was.
+    store.0["current"] = json!(current);
+    let _ = store.save();
+    if !changed {
+        return None;
+    }
+    store.networks().into_iter().find(|x| x["id"].as_str() == Some(&id))
 }
 
 /// `tpcloud` alone, signed in: the network in a terminal app.

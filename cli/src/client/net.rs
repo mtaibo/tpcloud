@@ -290,6 +290,24 @@ pub fn load_card(address: &str) -> Result<(Card, Option<Vec<u8>>)> {
     Ok((card, Some(der)))
 }
 
+/// The network's card and its authority for the local addresses, read through an address whose
+/// certificate the system trusts (its domain, Tailscale): what the card says there is the host's
+/// own word, so a changed authority (renewed on the host) can be taken without asking. None for
+/// the authority when the network has none.
+pub fn relearn(public: &str) -> Result<(Card, Option<Vec<u8>>)> {
+    let base = normalize(public).context("that isn't an address")?;
+    let strict = agent_with(Verifier { roots: webpki(system_roots()), anchored: HashMap::new(), seen: None }, Duration::from_secs(8));
+    let body: Value = strict.get(&format!("{base}/.well-known/tpcloud")).call().map_err(|e| anyhow!(short(e))).and_then(|r| json_of(r))?;
+    let card = parse_card(&body)?;
+    let Some(expected) = body["ca_sha256"].as_str() else { return Ok((card, None)) };
+    let pem = strict.get(&format!("{base}/auth/network/ca.crt")).call().map_err(|e| anyhow!(short(e)))?.into_string()?;
+    let der = der_from_pem(&pem).context("its certificate authority couldn't be read")?;
+    if fingerprint(&der) != expected.to_lowercase() {
+        bail!("its certificate authority isn't the one its card names");
+    }
+    Ok((card, Some(der)))
+}
+
 /// A response's body as JSON (ureq is built without its json feature here).
 /// A value for a query string: everything but unreserved characters percent-encoded.
 pub fn query_value(text: &str) -> String {

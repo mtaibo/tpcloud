@@ -226,7 +226,9 @@ struct App {
 
 #[derive(Debug, Clone)]
 enum Message {
-    Connected(Result<(Api, Option<Me>), String>),
+    /// The connection, who's signed in, and the card read again when home didn't answer but a
+    /// public address did and it says something new (a renewed authority, a renamed local name).
+    Connected(Result<(Api, Option<Me>, Option<(net::Card, Option<Vec<u8>>)>), String>),
     Address(String),
     Add,
     Added(Result<(net::Card, Option<Vec<u8>>, String), String>),
@@ -453,7 +455,19 @@ impl App {
                 }
                 let api = api.ok_or("None of its addresses answer right now.".to_string())?;
                 let me = if api.token.is_some() { api.me().await.ok() } else { None };
-                Ok((api, me))
+                // Reached through a public address while home has addresses: maybe home has a new
+                // authority or name the saved card doesn't know.
+                let mut fresh = None;
+                if !locals.is_empty() && !locals.contains(&net::host_of(&api.base)) {
+                    if let Ok((card, ca)) = net::relearn(&api.base).await {
+                        let same_ca = ca.is_none() || ca.as_ref().map(|d| net::fingerprint(d)) == anchor.as_ref().map(|d| net::fingerprint(d));
+                        let same_addresses = card.addresses.iter().map(|a| (&a.url, &a.kind)).eq(net.addresses.iter().map(|a| (&a.url, &a.kind)));
+                        if card.id == net.id && !(same_ca && same_addresses) {
+                            fresh = Some((card, ca));
+                        }
+                    }
+                }
+                Ok((api, me, fresh))
             },
             Message::Connected,
         )
@@ -758,10 +772,16 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Connected(Ok((api, me))) => {
+            Message::Connected(Ok((api, me, fresh))) => {
                 self.error = None;
                 if let Some(n) = self.store.current_mut() {
                     n.last_address = Some(api.base.clone());
+                }
+                if let Some((card, ca)) = fresh {
+                    // Saved, then connected again: home answers with what the host says now.
+                    self.store.upsert(&card, ca, &api.base);
+                    self.store.save();
+                    return self.connect();
                 }
                 self.store.save();
                 self.api = Some(api);

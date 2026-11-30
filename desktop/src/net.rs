@@ -236,6 +236,22 @@ pub async fn load_card(address: &str) -> Result<(Card, Option<Vec<u8>>)> {
     Ok((card, Some(der)))
 }
 
+/// The card and the authority for the local addresses, read through an address whose certificate
+/// this computer trusts by itself (the domain, Tailscale): the host's own word, so a renewed
+/// authority or a renamed local name can be taken without asking.
+pub async fn relearn(public: &str) -> Result<(Card, Option<Vec<u8>>)> {
+    let base = normalize(public).ok_or("That isn't an address.")?;
+    let strict = client_with(Verifier { roots: webpki(system_roots()), anchored: HashMap::new(), seen: None }, Duration::from_secs(8));
+    let card: Card = strict.get(format!("{base}/.well-known/tpcloud")).send().await.map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
+    let Some(expected) = card.ca_sha256.clone() else { return Ok((card, None)) };
+    let pem = strict.get(format!("{base}/auth/network/ca.crt")).send().await.map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())?;
+    let der = der_from_pem(&pem).ok_or("Its certificate authority couldn't be read.")?;
+    if fingerprint(&der) != expected.to_lowercase() {
+        return Err("Its certificate authority isn't the one its card names.".into());
+    }
+    Ok((card, Some(der)))
+}
+
 /// A signed-in (or signing-in) connection to one address of a network.
 #[derive(Clone, Debug)]
 pub struct Api {
