@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import Icon from '@ui/Icon.vue'
 import ListSection from '@ui/ListSection.vue'
 import ListRow from '@ui/ListRow.vue'
@@ -8,8 +8,29 @@ import { t } from '@ui/i18n.js'
 
 // Everything known about one session: where it is, how and when it signed in, until when it
 // lasts and what it runs on.
-const props = defineProps({ session: { type: Object, required: true } })
+// With `editable` (your own devices), its name and kind can be changed here: each device is one
+// session, so what it's called and what it is are the session's.
+const props = defineProps({ session: { type: Object, required: true }, editable: { type: Boolean, default: false } })
+const emit = defineEmits(['update'])
 const s = computed(() => props.session)
+
+const KINDS = [
+  { value: '', label: t('As detected', 'Según se detecta') },
+  { value: 'laptop', label: t('Laptop', 'Portátil') },
+  { value: 'computer', label: t('Desktop computer', 'Ordenador de sobremesa') },
+  { value: 'phone', label: t('Phone', 'Móvil') },
+  { value: 'tablet', label: t('Tablet', 'Tablet') },
+]
+const detected = computed(() => s.value.device?.label || s.value.device_info || '')
+const name = ref('')
+const kind = ref('')
+watch(s, v => {
+  name.value = v?.name || ''
+  kind.value = v?.device?.detected_kind ? v.device.kind : ''
+}, { immediate: true })
+function saveName() {
+  if (name.value.trim() !== (s.value.name || '')) emit('update', { name: name.value })
+}
 
 const lastSeen = computed(() => {
   if (s.value.current) return t('Now, on this device', 'Ahora, en este dispositivo')
@@ -34,7 +55,39 @@ const location = computed(() => (s.value.location && s.value.location !== s.valu
       <span v-if="s.current" class="badge green">{{ t('This device', 'Este dispositivo') }}</span>
     </div>
 
-    <slot name="top" />
+    <ListSection :header="t('Device', 'Dispositivo')" :footer="editable ? t('The name and kind are only for you, to tell your devices apart.', 'El nombre y el tipo son solo para ti, para distinguir tus dispositivos.') : ''">
+      <template v-if="editable">
+        <ListRow>
+          <span class="row-title edit-label">{{ t('Name', 'Nombre') }}</span>
+          <template #trailing>
+            <input
+              v-model="name"
+              class="row-input trailing"
+              maxlength="60"
+              :placeholder="detected"
+              :aria-label="t('Device name', 'Nombre del dispositivo')"
+              @keydown.enter="$event.target.blur()"
+              @blur="saveName"
+            />
+          </template>
+        </ListRow>
+        <ListRow>
+          <span class="row-title edit-label">{{ t('Kind', 'Tipo') }}</span>
+          <template #trailing>
+            <select v-model="kind" class="row-input trailing kind-select" :aria-label="t('Kind of device', 'Tipo de dispositivo')" @change="emit('update', { kind })">
+              <option v-for="k in KINDS" :key="k.value" :value="k.value">{{ k.label }}</option>
+            </select>
+          </template>
+        </ListRow>
+      </template>
+      <ListRow :title="t('Signed in with', 'Inicia sesión con')" :value="s.client_type === 'native' ? t('TPCloud app', 'App TPCloud') : t('Browser', 'Navegador')" />
+      <ListRow v-if="s.device?.browser && s.client_type !== 'native'" :title="t('Browser', 'Navegador')" :value="s.device.browser" />
+      <ListRow v-if="s.device?.os" :title="t('System', 'Sistema')" :value="s.device.os" />
+      <ListRow v-if="s.user_agent">
+        <span class="row-title">{{ t('User agent', 'Identificación del navegador') }}</span>
+        <span class="row-subtitle small mono ua">{{ s.user_agent }}</span>
+      </ListRow>
+    </ListSection>
 
     <ListSection :header="t('Where', 'Dónde')" :footer="t('The location is worked out from the IP address and may not be exact, especially on mobile data or a VPN.', 'La ubicación se calcula a partir de la dirección IP y puede no ser exacta, sobre todo con datos móviles o VPN.')">
       <ListRow icon="location" tint="red" :title="t('Location', 'Ubicación')" :value="location" wrap-value />
@@ -48,15 +101,6 @@ const location = computed(() => (s.value.location && s.value.location !== s.valu
       <ListRow icon="history" tint="indigo" :title="t('Expires', 'Caduca')" :subtitle="`${formatDateTime(s.expires_at)} · ${lifetime}`" />
     </ListSection>
 
-    <ListSection :header="t('Device', 'Dispositivo')">
-      <ListRow :title="t('Type', 'Tipo')" :value="s.client_type === 'native' ? t('TPCloud app', 'App TPCloud') : t('Browser', 'Navegador')" />
-      <ListRow v-if="s.device?.browser && s.client_type !== 'native'" :title="t('Browser', 'Navegador')" :value="s.device.browser" />
-      <ListRow v-if="s.device?.os" :title="t('System', 'Sistema')" :value="s.device.os" />
-      <ListRow v-if="s.user_agent">
-        <span class="row-title">{{ t('User agent', 'Identificación del navegador') }}</span>
-        <span class="row-subtitle small mono ua">{{ s.user_agent }}</span>
-      </ListRow>
-    </ListSection>
 
     <slot />
   </div>
@@ -77,4 +121,6 @@ const location = computed(() => (s.value.location && s.value.location !== s.valu
 .device.app { color: var(--accent); }
 .ua { user-select: all; }
 .device-label { margin: -4px 0 0; }
+.edit-label { flex: 0 0 auto; width: auto; margin-right: 12px; }
+.kind-select { color: var(--label-2); appearance: none; -webkit-appearance: none; background: transparent; border: 0; text-align: right; text-align-last: right; cursor: pointer; padding-right: 2px; }
 </style>

@@ -93,6 +93,8 @@ def complete_totp(
 def session_json(s: SessionModel, current_session_id: str | None = None) -> dict:
     """Everything worth knowing about a session, for the person it belongs to (never its token)."""
     device = describe_device(s.user_agent, s.client_type, _platform_of(s))
+    if s.kind:
+        device = {**device, "detected_kind": device.get("kind"), "kind": s.kind}
     return {
         "id": s.id,
         "created_at": iso(s.created_at),

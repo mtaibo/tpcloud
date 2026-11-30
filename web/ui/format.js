@@ -51,7 +51,7 @@ export function dayHeading(value) {
 }
 
 export function deviceIcon(kind) {
-  return { phone: 'iphone', tablet: 'ipad', desktop: 'laptop' }[kind] || 'globe'
+  return { phone: 'iphone', tablet: 'ipad', desktop: 'laptop', laptop: 'laptop', computer: 'desktop' }[kind] || 'globe'
 }
 
 export const methodNames = {

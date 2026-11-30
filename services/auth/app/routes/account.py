@@ -255,6 +255,9 @@ def add_passkey_complete(
     return {"status": "passkey añadida"}
 
 
+DEVICE_KINDS = {"laptop", "computer", "phone", "tablet"}
+
+
 @router.patch("/session/{session_row_id}")
 def rename_session(
     session_row_id: int,
@@ -262,17 +265,25 @@ def rename_session(
     user: User = Depends(require_login),
     session: DBSession = Depends(get_session),
 ):
-    """Gives one of your sessions a name of your own («Work laptop»), or takes it away (empty)."""
+    """Your name for one of your devices («Work laptop»; empty takes it away) and what kind of
+    device it is (laptop, computer, phone, tablet; empty goes back to the detected one). Each
+    device is one session, so this is the session's."""
     db_session = session.exec(
         select(SessionModel).where(SessionModel.id == session_row_id, SessionModel.user_id == user.id)
     ).first()
     if not db_session:
         raise HTTPException(status_code=404, detail=say(user, "Session not found", "Sesión no encontrada"))
-    name = " ".join(str(body.get("name") or "").split())[:60]
-    db_session.name = name or None
+    if "name" in body:
+        name = " ".join(str(body.get("name") or "").split())[:60]
+        db_session.name = name or None
+    if "kind" in body:
+        kind = str(body.get("kind") or "")
+        if kind and kind not in DEVICE_KINDS:
+            raise HTTPException(status_code=400, detail=say(user, "Unknown kind of device", "Tipo de dispositivo desconocido"))
+        db_session.kind = kind or None
     session.add(db_session)
     session.commit()
-    return {"name": db_session.name}
+    return {"name": db_session.name, "kind": db_session.kind}
 
 
 @router.delete("/session/{session_row_id}")

@@ -31,6 +31,7 @@ def init_db():
             "ALTER TABLE users ADD COLUMN failures_reviewed_at DATETIME",
             "ALTER TABLE users ADD COLUMN language TEXT",
             "ALTER TABLE sessions ADD COLUMN name TEXT",
+            "ALTER TABLE sessions ADD COLUMN kind TEXT",
         ]:
             try:
                 conn.execute(text(sql))

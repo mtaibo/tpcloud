@@ -57,6 +57,8 @@ class Session(SQLModel, table=True):
     approved_by: Optional[str] = Field(default=None)
     # A name its owner gave it («Work laptop»), shown instead of the device's description.
     name: Optional[str] = Field(default=None)
+    # The kind of device its owner says it is (laptop, computer, phone, tablet), over the detected one.
+    kind: Optional[str] = Field(default=None)
 
 
 class LoginEvent(SQLModel, table=True):

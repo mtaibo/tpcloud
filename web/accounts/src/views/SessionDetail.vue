@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ListSection from '@ui/ListSection.vue'
 import ListRow from '@ui/ListRow.vue'
@@ -15,16 +15,14 @@ const router = useRouter()
 const session = computed(() => store.profile.sessions.find(s => String(s.id) === route.params.id))
 const label = computed(() => session.value?.name || session.value?.device?.label || t('this device', 'este dispositivo'))
 
-// A name of your own for it («Work laptop»), saved when you leave the field or press Enter.
-const name = ref('')
-watch(session, s => { name.value = s?.name || '' }, { immediate: true })
-async function saveName() {
+// Its name and kind, from the device section (each device is one session).
+async function save(change) {
   const s = session.value
-  if (!s || name.value.trim() === (s.name || '')) return
+  if (!s) return
   try {
-    await api(`/auth/account/session/${s.id}`, { method: 'PATCH', body: { name: name.value } })
+    await api(`/auth/account/session/${s.id}`, { method: 'PATCH', body: change })
     await store.reload()
-    toast(name.value.trim() ? t('Name saved', 'Nombre guardado') : t('Name removed', 'Nombre quitado'))
+    if ('name' in change) toast(change.name.trim() ? t('Name saved', 'Nombre guardado') : t('Name removed', 'Nombre quitado'))
   } catch (e) {
     toast(e.message, 'warning')
   }
@@ -55,30 +53,12 @@ async function revoke() {
 </script>
 
 <template>
-  <Page :title="t('Session', 'Sesión')">
+  <Page :title="t('Device', 'Dispositivo')">
     <template #header><span /></template>
-    <SessionInfo v-if="session" :session="session">
-      <template #top>
-        <ListSection :footer="t('Only for you, to tell your devices apart. Empty: the device\'s own description.', 'Solo para ti, para distinguir tus dispositivos. Vacío: la descripción del propio dispositivo.')">
-          <ListRow>
-            <span class="row-title name-label">{{ t('Name', 'Nombre') }}</span>
-            <template #trailing>
-              <input
-                v-model="name"
-                class="row-input trailing"
-                maxlength="60"
-                :placeholder="session.device?.label || session.device_info || ''"
-                :aria-label="t('Session name', 'Nombre de la sesión')"
-                @keydown.enter="$event.target.blur()"
-                @blur="saveName"
-              />
-            </template>
-          </ListRow>
-        </ListSection>
-      </template>
+    <SessionInfo v-if="session" :session="session" editable @update="save">
       <ListSection>
         <ListRow
-          :title="session.current ? t('Log out on this device', 'Cerrar sesión en este dispositivo') : t('Log out this session', 'Cerrar esta sesión')"
+          :title="session.current ? t('Log out on this device', 'Cerrar sesión en este dispositivo') : t('Log out this device', 'Cerrar sesión en este dispositivo')"
           clickable
           destructive
           centered
@@ -87,13 +67,9 @@ async function revoke() {
       </ListSection>
     </SessionInfo>
     <div v-else class="empty">
-      <h3>{{ t('This session no longer exists', 'Esta sesión ya no existe') }}</h3>
+      <h3>{{ t('This device is no longer signed in', 'Este dispositivo ya no tiene la sesión iniciada') }}</h3>
       <p class="subheadline">{{ t('It was logged out or expired.', 'Se cerró o caducó.') }}</p>
       <router-link to="/sessions" class="btn btn-bordered small" style="margin-top: 12px">{{ t('See devices', 'Ver dispositivos') }}</router-link>
     </div>
   </Page>
 </template>
-
-<style scoped>
-.name-label { flex: 0 0 auto; width: auto; margin-right: 12px; }
-</style>
