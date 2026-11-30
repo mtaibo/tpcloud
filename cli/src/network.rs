@@ -134,6 +134,18 @@ pub fn extra_sites(s: &Settings) -> String {
     if !local.is_empty() {
         out.push_str(&format!("\n{} {{\n\tbind 0.0.0.0\n\ttls internal\n\timport tpcloud\n}}\n", local.join(", ")));
     }
+    // The same names over plain http: the trust page, not Caddy's redirect to https (which warns
+    // until the device trusts the host's authority). Also for a main site that is a local name.
+    let plain: Vec<String> = local_names(s).into_iter().map(|n| format!("http://{n}")).collect();
+    if !plain.is_empty() {
+        // Port 80 may be the switches' OTA listener's too: same address, or Caddy can't bind both.
+        let ota = s.get("TPCLOUD_OTA_PUBLISH").unwrap_or("").trim();
+        let bind = match ota.rsplit_once(':') {
+            Some((host, "80")) if !host.is_empty() => host.to_string(),
+            _ => "0.0.0.0".to_string(),
+        };
+        out.push_str(&format!("\n{} {{\n\tbind {bind}\n\timport trust\n}}\n", plain.join(", ")));
+    }
     if let Some(host) = s.get(TAILSCALE).filter(|h| !taken(h)) {
         out.push_str(&format!("\nhttps://{host} {{\n\tbind 0.0.0.0\n\timport tpcloud\n}}\n"));
     }
@@ -248,6 +260,7 @@ mod tests {
         assert_eq!(addresses(&s), vec!["https://cloud.example.com".to_string(), "https://box.tail1.ts.net".into(), local.clone(), "https://cloud.casa".into()]);
         let sites = extra_sites(&s);
         assert!(sites.contains(&format!("{local}, https://cloud.casa {{\n\tbind 0.0.0.0\n\ttls internal")), "{sites}");
+        assert!(sites.contains("http://cloud.local, http://cloud.casa {\n\tbind 0.0.0.0\n\timport trust"), "{sites}");
         assert!(sites.contains("https://box.tail1.ts.net {\n\tbind 0.0.0.0\n\timport tpcloud"), "{sites}");
     }
 
@@ -265,6 +278,8 @@ mod tests {
         let s = settings(&[("TPCLOUD_URL", &format!("https://{local}")), ("TPCLOUD_SITE", &format!("https://{local}")), ("TPCLOUD_TLS", "internal"), (LOCAL, "on")]);
         assert_eq!(addresses(&s), vec![format!("https://{local}")]);
         assert!(!extra_sites(&s).contains("import tpcloud"));
+        // Its plain-http twin is the trust page.
+        assert!(extra_sites(&s).contains("http://cloud.local {\n\tbind 0.0.0.0\n\timport trust"));
     }
 
     #[test]

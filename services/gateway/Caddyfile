@@ -186,6 +186,31 @@
 	}
 }
 
+# A local name over plain http, which is what a browser opens when «cloud.local» is typed. Instead
+# of sending it on to https (where the browser warns until the device trusts the host's own
+# authority), the trust page: it moves on to https by itself once the device trusts it, and shows
+# how to otherwise. The network card and the authority (as a certificate and as an Apple profile)
+# come from auth; the switches' firmware still downloads here.
+(trust) {
+	encode zstd gzip
+	header -Server
+	handle /auth/network* {
+		header Cache-Control "no-store"
+		reverse_proxy {$TPCLOUD_AUTH_UPSTREAM:auth:8000}
+	}
+	handle /.well-known/tpcloud {
+		header Cache-Control "no-store"
+		rewrite * /auth/network
+		reverse_proxy {$TPCLOUD_AUTH_UPSTREAM:auth:8000}
+	}
+	handle /firmware {
+		reverse_proxy {$TPCLOUD_HOME_UPSTREAM:home-api:8000}
+	}
+	handle {
+		import app trust
+	}
+}
+
 {$TPCLOUD_SITE} {
 	bind {$TPCLOUD_BIND:0.0.0.0}
 	import tls_{$TPCLOUD_TLS}

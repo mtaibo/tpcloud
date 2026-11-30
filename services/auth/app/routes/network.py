@@ -2,6 +2,8 @@ import base64
 import hashlib
 import ipaddress
 import os
+import uuid
+from xml.sax.saxutils import escape
 from functools import lru_cache
 from urllib.parse import urlsplit
 
@@ -91,4 +93,84 @@ def network_ca():
         pem,
         media_type="application/x-x509-ca-cert",
         headers={"Content-Disposition": 'attachment; filename="tpcloud-ca.crt"'},
+    )
+
+
+def _ca_der() -> bytes | None:
+    try:
+        pem = open(CA_CERT).read() if CA_CERT else ""
+    except OSError:
+        return None
+    if "BEGIN CERTIFICATE" not in pem:
+        return None
+    body = pem.split("-----BEGIN CERTIFICATE-----", 1)[1].split("-----END CERTIFICATE-----", 1)[0]
+    try:
+        return base64.b64decode("".join(body.split()), validate=True)
+    except ValueError:
+        return None
+
+
+@router.get("/network/ca.mobileconfig")
+def network_profile():
+    """The same certificate as an Apple configuration profile: on an iPhone, iPad or Mac, one
+    download and «Install» makes the browser trust this network's local addresses (the trust
+    page at http://<name>.local offers it). Its ids come from the network and the certificate, so
+    installing it again replaces the old one instead of piling up."""
+    der = _ca_der()
+    if not der:
+        raise HTTPException(status_code=404, detail="This network has no certificate of its own.")
+    fingerprint = hashlib.sha256(der).hexdigest()
+    base = f"tpcloud:{NETWORK_ID or 'network'}"
+    outer = uuid.uuid5(uuid.NAMESPACE_URL, base)
+    inner = uuid.uuid5(uuid.NAMESPACE_URL, f"{base}:ca:{fingerprint}")
+    name = escape(NETWORK_NAME or "TPCloud")
+    ident = escape((NETWORK_ID or "network").replace("/", "-"))
+    data = base64.b64encode(der).decode()
+    profile = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadCertificateFileName</key>
+			<string>tpcloud-ca.crt</string>
+			<key>PayloadContent</key>
+			<data>{data}</data>
+			<key>PayloadDescription</key>
+			<string>Lets this device open {name} securely at home.</string>
+			<key>PayloadDisplayName</key>
+			<string>{name}</string>
+			<key>PayloadIdentifier</key>
+			<string>tpcloud.{ident}.ca</string>
+			<key>PayloadType</key>
+			<string>com.apple.security.root</string>
+			<key>PayloadUUID</key>
+			<string>{str(inner).upper()}</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>Trust {name}, your TPCloud, on this device: its pages at home open securely, without warnings.</string>
+	<key>PayloadDisplayName</key>
+	<string>TPCloud · {name}</string>
+	<key>PayloadIdentifier</key>
+	<string>tpcloud.{ident}</string>
+	<key>PayloadRemovalDisallowed</key>
+	<false/>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>{str(outer).upper()}</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>
+"""
+    filename = "".join(c if c.isalnum() else "-" for c in (NETWORK_NAME or "tpcloud")).strip("-").lower() or "tpcloud"
+    return Response(
+        profile,
+        media_type="application/x-apple-aspen-config",
+        headers={"Content-Disposition": f'attachment; filename="{filename}.mobileconfig"', "Cache-Control": "no-store"},
     )
