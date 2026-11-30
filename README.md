@@ -173,6 +173,8 @@ tpcloud/
 
 The gateway strips each module's prefix, so the services behind it still see the `/api/...` paths they always had. On a server everything above runs as plain processes under one systemd service: the services listen only on `127.0.0.1`, and the gateway is the only way in (with Home, the switches also reach the MQTT broker on the local network).
 
+The whole design (the single-file host and its supervisor, sessions and pinned certificates, the clients, folders on demand, releases and updates) is explained in [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## How it works
 
 Opening a protected service without being signed in:
@@ -258,7 +260,7 @@ It's a single static binary (68 MB for arm64, 76 MB for x86-64) and needs nothin
 
 On NixOS the service goes in `configuration.nix` instead of `/etc/systemd/system`: the installer stops before installing anything and prints the lines to add.
 
-Settings, databases and caches live in `/var/lib/tpcloud` (`tpcloud.env`, `data/`, `home/`, `gateway-extra/`, `logs/`) and an update never touches them. `sudo tpcloud update` gets the latest release from GitHub (checked against its SHA-256) and installs it; `install` run from an older file does the same, unless it's given `--this-file`. The service looks for a new release once a day, and `tpcloud status` says when there is one. Admins can also update it from the apps, the web (Accounts → Administration → Server) or `tpcloud host update` on their own computer. `install --adopt <folder>` takes over a server that ran with Docker from tpcloud and tphome clones in that folder, copying their settings and data, with about a second down.
+Settings, databases and caches live in `/var/lib/tpcloud` (`tpcloud.env`, `data/`, `home/`, `gateway-extra/`, `logs/`) and an update never touches them. `tpcloud update` (it asks for the password itself) gets the latest release from GitHub (checked against its SHA-256) and installs it; `install` run from an older file does the same, unless it's given `--this-file`. The service looks for a new release once a day, and `tpcloud status` says when there is one. Admins can also update it from the apps, the web (Accounts → Administration → Server) or `tpcloud host update` on their own computer. `install --adopt <folder>` takes over a server that ran with Docker from tpcloud and tphome clones in that folder, copying their settings and data, with about a second down.
 
 **Deleting it.** `sudo tpcloud delete` asks what should go: only the program (every account, file, setting and backup stays, and installing again carries on), everything after a last backup to a folder you choose (`tpcloud restore` brings it back), or everything with nothing kept, the Cloudflare tunnel it made included. Everyone's files are asked about on their own, and nothing is touched until you type `delete`.
 
@@ -312,7 +314,7 @@ On Linux it first asks whether this computer signs in to a cloud or *is* one (th
 
 The first time it reaches a server at home it checks the server's own certificate authority against the fingerprint the server publishes, and from then on trusts that authority only for that network's local names, like the apps do. Sign-ins are kept in `~/.config/tpcloud` (on a Mac, `~/Library/Application Support/tpcloud`), shared with the Linux app.
 
-To build it: `cli/build.sh` writes the server, `cli/dist/tpcloud-linux-<arch>`, and `cli/build-client.sh` the Linux client, `cli/dist/tpcloud-cli-linux-<arch>`. It needs Docker on the building machine only (the runtime and the Rust binary are both built in containers) and tphome cloned next to this folder. Pushing a `v*` tag builds everything on GitHub Actions (the server, the client and the Linux app for both architectures, and a universal client for macOS) and publishes it as a release, which is what the site's download links point to.
+To build it: `cli/build.sh` writes the server, `cli/dist/tpcloud-linux-<arch>`, and `cli/build-client.sh` the Linux client, `cli/dist/tpcloud-cli-linux-<arch>`. It needs Docker on the building machine only (the runtime and the Rust binary are both built in containers) and tphome cloned next to this folder. `cli/release.sh` makes a release in one command: it checks what used to break one (files left out of git, lockfiles, a half-bumped version), bumps the version, and runs the workflow that builds everything on GitHub Actions (the server, the client and the Linux app for both architectures, and a universal client for macOS) and publishes it, creating the `v*` tag only once the build succeeded; `cli/release.sh --retry` reruns what failed. The site's download links always point at the latest release.
 
 ### With Docker instead
 
