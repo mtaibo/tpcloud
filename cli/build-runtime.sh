@@ -24,6 +24,16 @@ pack "$home" tphome api
 cp "$cli/runtime/Dockerfile" "$ctx/Dockerfile"
 
 mkdir -p "$cli/dist"
-docker build --platform "linux/$arch" --output "type=local,dest=$ctx/out" "$ctx"
+if [[ "${TPCLOUD_BUILD_CACHE:-}" == gha ]]; then
+  # On GitHub Actions: the stages that don't change from one release to the next (ffmpeg, mosquitto,
+  # rsync, the disk tools, Python's packages) come from the Actions cache, so a release rebuilds only
+  # the web apps and the code, and doesn't download from VideoLAN or samba.org again. A cache that
+  # can't be read or written only makes the build slower, never fails it.
+  docker buildx build --platform "linux/$arch" --output "type=local,dest=$ctx/out" \
+    --cache-from "type=gha,scope=runtime-$arch" \
+    --cache-to "type=gha,mode=max,scope=runtime-$arch,ignore-error=true" "$ctx"
+else
+  docker build --platform "linux/$arch" --output "type=local,dest=$ctx/out" "$ctx"
+fi
 mv "$ctx/out/runtime.tar.zst" "$cli/dist/runtime-$arch.tar.zst"
 ls -la "$cli/dist/runtime-$arch.tar.zst"

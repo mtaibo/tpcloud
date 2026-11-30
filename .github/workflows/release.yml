@@ -1,20 +1,67 @@
-# Builds the single-file Linux server and the Linux desktop app for amd64 and arm64, each on a
-# machine of that architecture, and attaches them to the release of the tag that was pushed (run
-# by hand, it only builds).
+# Builds every TPCloud file (the Linux server, the Linux desktop app, the command for Linux and
+# for Macs) and publishes them as a GitHub release.
+#
+# How a release is made: `cli/release.sh` bumps the version, pushes it and runs this workflow with
+# that version. The tag `vX.Y.Z` is created by the release job itself, only once every file needed
+# is built: a failed build leaves no tag behind, and the same version can be run again after a fix
+# (`cli/release.sh --retry` reruns only what failed). Pushing a `v*` tag by hand still works.
+# Run by hand without a version, it only builds.
 name: Release
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (X.Y.Z, as in cli/Cargo.toml); empty = build only"
+        required: false
+        default: ""
 
 # Read-only by default; only the job that publishes the release may write. Actions are pinned
 # to the commit of the version used, so a moved tag can't change what runs here.
 permissions:
   contents: read
 
+env:
+  NOTES: "Install on a Raspberry Pi or a Linux PC with `curl -fsSL https://tpcloud.migueltaibo.com/install | sh`, or download the file for that machine below and run `sudo ./tpcloud-linux-<arch> install`. On a computer that uses it (Mac or Linux): `curl -fsSL https://tpcloud.migueltaibo.com/get | sh`."
+
 jobs:
+  # Seconds, not ten minutes in: the version asked for must be the one in cli/Cargo.toml and
+  # cli/Cargo.lock (the build is --locked; v0.5.4 went out with only the lock bumped), and it
+  # mustn't be released already.
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then want="${GITHUB_REF_NAME#v}"; publish=true
+          elif [ -n "$INPUT" ]; then want="${INPUT#v}"; publish=true
+          else want=""; publish=false; fi
+          toml="$(sed -n 's/^version = "\(.*\)"/\1/p' cli/Cargo.toml | head -1)"
+          lock="$(awk '/^name = "tpcloud"$/ { getline; gsub(/version = |"/, ""); print; exit }' cli/Cargo.lock)"
+          echo "Cargo.toml: $toml · Cargo.lock: $lock · asked: ${want:-none (build only)}"
+          [ "$toml" = "$lock" ] || { echo "::error::cli/Cargo.toml says $toml but cli/Cargo.lock says $lock"; exit 1; }
+          if [ -n "$want" ]; then
+            [ "$want" = "$toml" ] || { echo "::error::asked for $want but cli/Cargo.toml says $toml"; exit 1; }
+            if [ "$GITHUB_REF_TYPE" != tag ] && gh release view "v$want" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "::error::v$want is released already: bump the version (cli/release.sh)"; exit 1
+            fi
+          fi
+          echo "version=${want:-$toml}" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
     strategy:
       matrix:
         include:
@@ -33,8 +80,11 @@ jobs:
           repository: mtaibo/tphome
           path: tphome
           persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Hands the Actions cache's address and token to the build script's `docker buildx`.
+      - uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
       - name: Build the runtime and the binary
-        run: TPHOME_DIR="$GITHUB_WORKSPACE/tphome" tpcloud/cli/build.sh
+        run: TPCLOUD_BUILD_CACHE=gha TPHOME_DIR="$GITHUB_WORKSPACE/tphome" tpcloud/cli/build.sh
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: tpcloud-linux-${{ matrix.arch }}
@@ -42,6 +92,7 @@ jobs:
           if-no-files-found: error
 
   desktop:
+    needs: version
     strategy:
       matrix:
         include:
@@ -64,6 +115,7 @@ jobs:
           if-no-files-found: error
 
   client-linux:
+    needs: version
     strategy:
       matrix:
         include:
@@ -87,7 +139,9 @@ jobs:
 
   # The client tpcloud for Macs, Apple silicon and Intel in one file.
   client-macos:
+    needs: version
     runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -109,11 +163,12 @@ jobs:
           path: tpcloud/cli/dist/tpcloud-cli-macos
           if-no-files-found: error
 
+  # Published as soon as the Linux files are built. GitHub's macOS runners sometimes take ten
+  # minutes or never come (Nov 24–25 2026): the release doesn't wait for them; it carries the
+  # previous Mac command until `mac` below replaces it.
   release:
-    needs: [build, desktop, client-linux, client-macos]
-    # GitHub's macOS runners are sometimes not handed out at all (three times on Nov 24 2026): the
-    # release doesn't wait on the Mac client; without a new one it carries the previous one.
-    if: startsWith(github.ref, 'refs/tags/') && !cancelled() && needs.build.result == 'success' && needs.desktop.result == 'success' && needs.client-linux.result == 'success'
+    needs: [version, build, desktop, client-linux]
+    if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -122,18 +177,41 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Attach the binaries to the release
+      - name: Publish the release (and its tag)
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.version }}
         run: |
           if [ ! -e dist/tpcloud-cli-macos ]; then
-            prev="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 10 --json tagName --jq '.[].tagName' | grep -vx "$GITHUB_REF_NAME" | head -1)"
-            echo "No new Mac client (its runner didn't come): carrying the one from $prev."
-            gh release download "$prev" --repo "$GITHUB_REPOSITORY" --pattern tpcloud-cli-macos --dir dist
-            MAC_NOTE=" (The Mac command is the one from ${prev#v}: GitHub's macOS runner wasn't available.)"
+            prev="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 10 --json tagName --jq '.[].tagName' | grep -vx "$TAG" | head -1)"
+            gh release download "$prev" --repo "$GITHUB_REPOSITORY" --pattern tpcloud-cli-macos --dir dist \
+              && MAC_NOTE=" (The Mac command is still the one from ${prev#v} for a few minutes, until its build ends.)"
           fi
           chmod +x dist/*
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "TPCloud ${GITHUB_REF_NAME#v}" \
-                 --notes "Install on a Raspberry Pi or a Linux PC with \`curl -fsSL https://tpcloud.migueltaibo.com/install | sh\`, or download the file for that machine below and run \`sudo ./tpcloud-linux-<arch> install\`. On a computer that uses it (Mac or Linux): \`curl -fsSL https://tpcloud.migueltaibo.com/get | sh\`.${MAC_NOTE:-}"
-          gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          ls -la dist
+          # Creating the release creates the tag, on the commit that was built.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+                 --title "TPCloud ${TAG#v}" --notes "$NOTES${MAC_NOTE:-}"
+          gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+
+  # The Mac command, whenever its runner finished: replaces the carried one.
+  mac:
+    needs: [version, client-macos, release]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: tpcloud-cli-macos
+          path: dist
+      - name: Attach the Mac command
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.version }}
+        run: |
+          chmod +x dist/tpcloud-cli-macos
+          gh release upload "$TAG" dist/tpcloud-cli-macos --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes "$NOTES"
