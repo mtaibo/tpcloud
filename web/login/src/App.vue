@@ -87,7 +87,7 @@ async function finishFromQr() {
   error.value = ''
   let next = '/'
   try { next = (await post('/auth/login/continue')).next || '/' } catch { /* home it is */ }
-  window.location.replace(next)
+  window.location.replace(await alsoThere(next))
 }
 
 async function leave(rememberChoice) {
@@ -99,7 +99,25 @@ async function leave(rememberChoice) {
   let next = '/'
   try { next = (await post('/auth/login/continue')).next || '/' } catch { /* home it is */ }
   step.value = 'leaving'
-  setTimeout(() => window.location.replace(next), 350)
+  const target = await alsoThere(next)
+  setTimeout(() => window.location.replace(target), 350)
+}
+
+// Signed in at a local address (cloud.local): the same session goes to the public one too, with a
+// quick trip there and back, so that browser is signed in at both and Devices shows it once.
+// (The public page can't ask a local address itself without the browser asking for permission.)
+async function alsoThere(next) {
+  try {
+    const card = await (await fetch('/auth/network', { cache: 'no-store' })).json()
+    const here = window.location.origin.toLowerCase()
+    const mine = card.addresses.find(a => a.url.toLowerCase().replace(/\/$/, '') === here)
+    if (mine?.kind !== 'local') return next
+    for (const a of card.addresses.filter(a => a.kind === 'public')) {
+      const origin = new URL(a.url).origin
+      if (await reachable(origin)) return `${origin}/auth/handoff/pull?back=${encodeURIComponent(here + next)}`
+    }
+  } catch { /* stays signed in here only */ }
+  return next
 }
 
 function go(to) {

@@ -1,35 +1,43 @@
-"""Carrying a browser's session from one of the network's addresses to another.
+"""One session per browser, valid on every one of the network's addresses.
 
 Browsers keep cookies per name, so being signed in at cloud.example.com says nothing to
-cloud.local, even though the same auth answers both. When the login page at one address (A) finds
-no session, it asks another address (B) for it with a top-level visit, which carries B's cookie:
+cloud.local, even though the same auth answers both. The same session is carried over instead:
+the other address's cookie gets the very same token, so it's one session (one row in Devices,
+renewed together, signing out on either ends it on both). It travels in a top-level visit, which
+carries the address's own cookie:
 
-  A  POST /auth/handoff/begin        → a nonce, kept in a short cookie on A
-  A  → B /auth/handoff/start?to=A&nonce=…
-       B signed in: a one-time code (60 s) for A and that nonce → A /auth/handoff/finish?code=…
-       B signed out:                                            → A /login?handoff=none
-  A  /auth/handoff/finish             → the code's nonce must be A's cookie: a new session on A
+  Pull (the login page at A, signed out, asks B; only public B, see the login page):
+    A  POST /auth/handoff/begin        → a nonce, kept in a short cookie on A
+    A  → B /auth/handoff/start?to=A&nonce=…
+         B signed in: a one-time code (60 s) for A and that nonce → A /auth/handoff/finish?code=…
+         B signed out:                                            → A /login?handoff=none
+    A  /auth/handoff/finish             → the code's nonce must be A's cookie: B's session, here too
 
-The `to` address must be one of the network's own (no open redirect), the code works once, only on
-the address it was made for, and only in the browser that started (the nonce), so nobody can sign a
-browser in as someone else by sending it a link.
+  Push (right after signing in at a local address A, so the public address B has it too):
+    A  → B /auth/handoff/pull?from=A&back=<page on A>   B sets its nonce and asks A as above,
+    and B's finish goes back to that page on A.
+
+Every address named must be one of the network's own (no open redirect), a code works once, only
+on the address it was made for and only in the browser that started (the nonce), so nobody can
+sign a browser in as someone else by sending it a link.
 """
 
 import secrets
 import threading
 import time
+from datetime import datetime, timezone
 from urllib.parse import quote, urlsplit
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
-from sqlmodel import Session as DBSession
+from sqlmodel import Session as DBSession, select
 
 from config import ADDRESSES, NEXT_COOKIE
 from database import get_session
 from dependencies import _get_db_session_and_user
-from models import User
-from security import clear_cookie, safe_path, set_short_cookie
-from sessions import start_session
+from models import Session as SessionModel
+from security import clear_cookie, safe_path, set_session_cookie, set_short_cookie
+from utils import cookie_lifetime
 
 router = APIRouter(prefix="/auth/handoff")
 
@@ -42,6 +50,11 @@ _lock = threading.Lock()
 
 def _origins() -> set[str]:
     return {f"{urlsplit(a).scheme}://{urlsplit(a).netloc}".lower() for a in ADDRESSES}
+
+
+def _origin_of(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}".lower()
 
 
 def _here(request: Request) -> str:
@@ -68,25 +81,27 @@ def begin():
 
 
 @router.get("/start")
-def start(request: Request, to: str, nonce: str, session: DBSession = Depends(get_session)):
+def start(request: Request, to: str, nonce: str, back: str | None = None, session: DBSession = Depends(get_session)):
     """On the address that may have the session: sends the browser back to `to` with a code if
-    it's signed in here, or to its login page if not."""
+    it's signed in here, or to its login page if not (to `back` for a push)."""
     target = to.rstrip("/").lower()
     if target not in _origins() or target == _here(request) or not nonce:
         raise HTTPException(status_code=400, detail="Not an address of this network.")
+    if back and _origin_of(back) not in _origins():
+        raise HTTPException(status_code=400, detail="Not an address of this network.")
     try:
         db_session, user = _get_db_session_and_user(request, session)
-        if not db_session.totp_verified:
+        if not db_session.totp_verified or db_session.client_type != "web":
             raise HTTPException(status_code=401)
     except HTTPException:
-        return RedirectResponse(f"{target}/login?handoff=none", status_code=302)
+        return RedirectResponse(back or f"{target}/login?handoff=none", status_code=302)
     code = secrets.token_urlsafe(32)
     now = time.time()
     with _lock:
         _sweep(now)
         _codes[code] = {
-            "user_id": user.id,
-            "remember": db_session.remember,
+            "session_id": db_session.session_id,
+            "back": back,
             "target": target,
             "source": urlsplit(_here(request)).hostname or "",
             "nonce": nonce,
@@ -96,9 +111,9 @@ def start(request: Request, to: str, nonce: str, session: DBSession = Depends(ge
 
 
 @router.get("/finish")
-def finish(request: Request, background_tasks: BackgroundTasks, code: str, session: DBSession = Depends(get_session)):
-    """Back on the address that had no session: the code becomes a session here, and the browser
-    goes where it was headed."""
+def finish(request: Request, code: str, session: DBSession = Depends(get_session)):
+    """Back on the address that had no session: the same session becomes valid here too (its
+    cookie, with its token), and the browser goes where it was headed."""
     with _lock:
         entry = _codes.pop(code, None)
     nonce = request.cookies.get(NONCE_COOKIE)
@@ -109,13 +124,29 @@ def finish(request: Request, background_tasks: BackgroundTasks, code: str, sessi
         and nonce is not None
         and secrets.compare_digest(entry["nonce"], nonce)
     )
-    user = session.get(User, entry["user_id"]) if ok else None
-    if not user:
-        response = RedirectResponse("/login?handoff=none", status_code=302)
+    db_session = session.exec(select(SessionModel).where(SessionModel.session_id == entry["session_id"])).first() if ok else None
+    if db_session and db_session.expires_at.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc):
+        db_session = None
+    if not db_session:
+        response = RedirectResponse((entry or {}).get("back") or "/login?handoff=none", status_code=302)
         clear_cookie(response, NONCE_COOKIE)
         return response
-    response = RedirectResponse(safe_path(request.cookies.get(NEXT_COOKIE)), status_code=302)
-    start_session(session, background_tasks, request, response, user, "handoff", entry["remember"], approved_by=entry["source"])
+    response = RedirectResponse(entry["back"] or safe_path(request.cookies.get(NEXT_COOKIE)), status_code=302)
+    set_session_cookie(response, db_session.session_id, cookie_lifetime(db_session))
     clear_cookie(response, NONCE_COOKIE)
     clear_cookie(response, NEXT_COOKIE)
+    return response
+
+
+@router.get("/pull")
+def pull(request: Request, back: str):
+    """On a public address, sent here by a local one right after signing in there: asks it for
+    its session (as a pull would) and goes back to `back`, on that address, with it here too."""
+    source = _origin_of(back)
+    here = _here(request)
+    if source not in _origins() or source == here:
+        raise HTTPException(status_code=400, detail="Not an address of this network.")
+    nonce = secrets.token_urlsafe(24)
+    response = RedirectResponse(f"{source}/auth/handoff/start?to={quote(here, safe='')}&nonce={quote(nonce)}&back={quote(back, safe='')}", status_code=302)
+    set_short_cookie(response, NONCE_COOKIE, nonce, 5 * 60)
     return response
