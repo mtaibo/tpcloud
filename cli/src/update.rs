@@ -158,8 +158,19 @@ pub fn serve_requests() {
     }
 }
 
-/// `tpcloud update`.
+/// `tpcloud update`. Typed without sudo, it asks for the password itself and goes on (it used to
+/// stop with «run it with sudo»).
 pub fn command(force: bool) -> Result<()> {
+    if unsafe { libc::geteuid() } != 0 {
+        use std::os::unix::process::CommandExt;
+        let mut sudo = std::process::Command::new("sudo");
+        sudo.args(["-p", ui::SUDO_PROMPT]).arg(std::env::current_exe()?).arg("update");
+        if force {
+            sudo.arg("--force");
+        }
+        let err = sudo.exec();
+        bail!("updating needs root and sudo didn't run: {err}");
+    }
     let result = command_inner(force);
     if let Err(err) = &result {
         write_state("failed", &format!("{err:#}"));
