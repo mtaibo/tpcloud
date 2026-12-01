@@ -1,3 +1,5 @@
+import Foundation
+
 public struct PasswordTOTPAuthenticator: Sendable {
     public struct LoginOutcome: Decodable, Sendable {
         public let totpRequired: Bool
@@ -32,6 +34,23 @@ public struct PasswordTOTPAuthenticator: Sendable {
 
     public func currentProfile() async throws -> UserProfile {
         try await client.get("/auth/passkey/me")
+    }
+
+    /// A sign-in approved in a browser, where passkeys work (the web's QR sign-in, as the
+    /// `tpcloud` command does it): the page to approve it at, and a cookie kept for the polls.
+    public struct BrowserSignIn: Decodable, Sendable {
+        public let id: String
+        public let url: URL
+    }
+
+    public func startBrowserSignIn() async throws -> BrowserSignIn {
+        try await client.post("/auth/qr/start")
+    }
+
+    /// pending, scanned, approved (the session token comes with it), denied or expired.
+    public func browserSignInStatus() async throws -> String {
+        let answer: StatusResponse = try await client.get("/auth/qr/poll")
+        return answer.status
     }
 
     public func logout() async throws {

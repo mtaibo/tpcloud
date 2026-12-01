@@ -75,6 +75,35 @@ public final class AuthSession: ObservableObject {
         state = .signedIn(try await authenticator.currentProfile())
     }
 
+    public enum BrowserSignInError: LocalizedError {
+        case denied, expired
+        public var errorDescription: String? {
+            switch self {
+            case .denied: "The sign-in was turned down in the browser."
+            case .expired: "The sign-in took too long. Try again."
+            }
+        }
+    }
+
+    /// Signs in through the network's sign-in page, where passkeys work: `show` opens the page
+    /// (the person signs in there and approves this device), and this waits for the approval.
+    /// Cancelling the task stops waiting.
+    public func signInInBrowser(show: @MainActor (URL) -> Void) async throws {
+        let request = try await authenticator.startBrowserSignIn()
+        show(request.url)
+        while true {
+            try await Task.sleep(for: .seconds(1.5))
+            switch try await authenticator.browserSignInStatus() {
+            case "approved":
+                state = .signedIn(try await authenticator.currentProfile())
+                return
+            case "denied": throw BrowserSignInError.denied
+            case "expired": throw BrowserSignInError.expired
+            default: continue
+            }
+        }
+    }
+
     public func signOut() async {
         try? await authenticator.logout()
         cookieStore.clear()

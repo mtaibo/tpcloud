@@ -20,5 +20,5 @@ public extension APIError {
 }
 
 public func apiErrorMessage(_ error: Error) -> String {
-    (error as? APIError)?.displayMessage ?? "Unexpected error"
+    (error as? APIError)?.displayMessage ?? (error as? LocalizedError)?.errorDescription ?? "Unexpected error"
 }

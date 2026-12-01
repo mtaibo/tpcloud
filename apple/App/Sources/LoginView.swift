@@ -13,6 +13,8 @@ struct LoginView: View {
     @State private var isLoading = false
 
     private let credentialStore = LoginCredentialStore()
+    @State private var browserSheet = BrowserSignInSheet()
+    @State private var browserWait: Task<Void, Never>?
 
     private enum Field: Hashable { case email, password, code }
     @FocusState private var focusedField: Field?
@@ -109,6 +111,9 @@ struct LoginView: View {
             primaryButton("Sign In") { await login() }
                 .disabled(email.isEmpty || password.isEmpty || isLoading)
                 .padding(.top, 8)
+
+            passkeyButton
+                .padding(.top, 16)
         }
         .onAppear {
             if email.isEmpty, password.isEmpty, let saved = credentialStore.load() {
@@ -118,6 +123,59 @@ struct LoginView: View {
                 focusedField = .email
             }
         }
+    }
+
+    /// Passkeys through the network's own sign-in page (see `BrowserSignInSheet`).
+    private var passkeyButton: some View {
+        VStack(spacing: 8) {
+            if browserWait != nil {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Sign in and approve this device in the page that opened.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Button("Cancel", role: .cancel) { stopBrowserSignIn() }
+                    .buttonStyle(.borderless)
+            } else {
+                Button {
+                    signInInBrowser()
+                } label: {
+                    Label("Sign In with a Passkey", systemImage: "person.badge.key.fill")
+                        .fontWeight(.medium)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .disabled(isLoading || networks.current == nil)
+                Text("Opens your network’s sign-in page, where your passkeys work.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+    }
+
+    private func signInInBrowser() {
+        errorMessage = nil
+        let sheet = browserSheet
+        browserWait = Task {
+            do {
+                try await session.signInInBrowser { url in
+                    sheet.show(url) { stopBrowserSignIn() }
+                }
+            } catch is CancellationError {
+            } catch {
+                errorMessage = apiErrorMessage(error)
+            }
+            sheet.close()
+            browserWait = nil
+        }
+    }
+
+    private func stopBrowserSignIn() {
+        browserWait?.cancel()
+        browserWait = nil
     }
 
     private var totpStep: some View {
