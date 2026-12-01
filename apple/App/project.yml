@@ -117,6 +117,8 @@ targets:
         # The Mac App Store only takes sandboxed apps.
         CODE_SIGN_ENTITLEMENTS: Mac/TPCloud.entitlements
         ENABLE_HARDENED_RUNTIME: YES
+        # The command's build phase reads cli/ and runs cargo.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
       configs:
         Release:
           DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
@@ -136,6 +138,11 @@ targets:
       - target: TPCloudFileProvider
         embed: true
         codeSign: true
+    # The `tpcloud` command, inside the app (Contents/Helpers/tpcloud).
+    postBuildScripts:
+      - name: Embed the tpcloud command
+        script: "\"$SRCROOT/Helpers/embed-cli.sh\""
+        basedOnDependencyAnalysis: false
 
   # TPCloud in the Finder (File Provider): one location per network the app is signed in to.
   TPCloudFileProvider:

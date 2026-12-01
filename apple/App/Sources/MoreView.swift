@@ -118,7 +118,18 @@ struct MoreView: View {
 /// The `tpcloud` command for a Mac or Linux terminal: the same one-line install as the website's
 /// (this app can't put a command in the terminal by itself), so every way ends in one tpcloud.
 struct TerminalView: View {
+    #if os(macOS)
+    /// The command comes inside the app; a sandboxed app can't put it on the PATH itself, so this
+    /// one line links it (and `tphome`, the same file under another name).
+    static var command: String {
+        let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/tpcloud").path
+        return "sudo mkdir -p /usr/local/bin && sudo ln -sf '\(helper)' /usr/local/bin/tpcloud && sudo ln -sf '\(helper)' /usr/local/bin/tphome"
+    }
+    static let footer = "The tpcloud command comes with this app and updates with it. Paste this once in Terminal to use it from anywhere (it asks for your password), then: tpcloud login."
+    #else
     static let command = "curl -fsSL https://tpcloud.migueltaibo.com/get | sh"
+    static let footer = "Paste it in Terminal on a Mac or a Linux computer. It installs the tpcloud command (and, on Linux, the TPCloud app); running it again updates it. Then: tpcloud login."
+    #endif
     @State private var copied = false
 
     var body: some View {
@@ -139,13 +150,17 @@ struct TerminalView: View {
                     Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
                 }
             } footer: {
-                Text("Paste it in Terminal on a Mac or a Linux computer. It installs the tpcloud command (and, on Linux, the TPCloud app); running it again updates it. Then: tpcloud login.")
+                Text(Self.footer)
             }
             Section("What it does") {
                 LabeledContent("tpcloud login", value: "sign in")
+                LabeledContent("tpcloud", value: "files, shares and sessions, in the terminal")
                 LabeledContent("tpcloud users", value: "accounts (admins)")
                 LabeledContent("tpcloud host update", value: "update the server")
                 LabeledContent("tphome", value: "the house")
+                #if os(macOS)
+                LabeledContent("Your files", value: "in the Finder, under Locations")
+                #endif
             }
         }
         .navigationTitle("Terminal")

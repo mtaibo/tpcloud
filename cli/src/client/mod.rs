@@ -20,8 +20,33 @@ use std::path::PathBuf;
 // ── The saved networks ──
 
 fn config_file() -> PathBuf {
+    if let Some(group) = app_group_dir() {
+        return group.join("tpcloud/networks.json");
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     config_file_in(&home, std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
+}
+
+/// The Mac app's shared folder (its App Group), when this is the command inside TPCloud.app: the
+/// sandbox gives the command a home of its own, and the app's group folder is where it can keep
+/// sign-ins that outlast it and the app can read.
+fn app_group_dir() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") || std::env::var_os("APP_SANDBOX_CONTAINER_ID").is_none() {
+        return None;
+    }
+    let pw = unsafe { libc::getpwuid(libc::getuid()) };
+    if pw.is_null() {
+        return None;
+    }
+    let home = unsafe { std::ffi::CStr::from_ptr((*pw).pw_dir) }.to_string_lossy().into_owned();
+    Some(PathBuf::from(home).join("Library/Group Containers/G3YVULBVD2.com.migueltaibo.tpcloud"))
+}
+
+/// The command inside the Mac app (TPCloud.app/Contents/Helpers/tpcloud): the App Store updates
+/// and removes it with the app.
+pub fn inside_mac_app() -> bool {
+    cfg!(target_os = "macos")
+        && std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()).is_some_and(|p| p.to_string_lossy().contains(".app/Contents/"))
 }
 
 fn config_file_in(home: &std::path::Path, xdg: Option<PathBuf>) -> PathBuf {
@@ -818,6 +843,14 @@ pub fn newer(a: &str, b: &str) -> bool {
 /// on Linux with the app installed, the newest app, each checked against GitHub's checksum and put
 /// where `/get` put it (asking for the password once, only if a file needs it).
 pub fn self_update() -> Result<()> {
+    if inside_mac_app() {
+        println!();
+        println!("  {} {}", ui::bold("TPCloud"), ui::dim("for this Mac"));
+        println!();
+        println!("  This command comes with the TPCloud app, and the App Store keeps both up to date.");
+        println!();
+        return Ok(());
+    }
     let arch = match std::env::consts::ARCH {
         "aarch64" => "arm64",
         "x86_64" => "amd64",
@@ -979,6 +1012,13 @@ pub fn remove_empty_dirs(rmdir: &dyn Fn(&str) -> bool) {
 /// it asks about is people's files and photos, if such leftovers hold any. Nothing on the networks
 /// themselves changes.
 pub fn uninstall() -> Result<()> {
+    if inside_mac_app() {
+        println!();
+        println!("  This command comes with the TPCloud app: drag TPCloud from Applications to the Bin,");
+        println!("  then remove the link with `sudo rm /usr/local/bin/tpcloud /usr/local/bin/tphome`.");
+        println!();
+        return Ok(());
+    }
     const STATE: &str = "/var/lib/tpcloud";
     println!();
     println!("  {}", ui::bold("Deleting TPCloud"));
