@@ -7,6 +7,8 @@ import TPPhotosFeature
 
 private enum AppTab: Hashable {
     case store, photos, home, more
+    /// The Mac's sidebar: an album, or Shared, under the library.
+    case photoPlace(PhotosClient.Filter)
 }
 
 struct RootView: View {
@@ -21,6 +23,8 @@ struct RootView: View {
     let photosClient: PhotosClient
     let photoGalleryStore: PhotoGalleryStore
     let photoSyncStore: PhotoSyncStore
+    /// Observed only on the Mac, where the sidebar lists the albums (they change rarely).
+    @ObservedObject var photoAlbums: PhotoAlbumsStore
 
     /// `-openTab photos` (or home, more) at launch opens that tab, for checking a screen straight away.
     @State private var selectedTab: AppTab = {
@@ -50,6 +54,18 @@ struct RootView: View {
             await session.restoreIfPossible()
             await homeStore.start()
         }
+        #if os(macOS)
+        // The sidebar's albums, as soon as there's someone signed in.
+        .task(id: session.state) {
+            if case .signedIn = session.state { await photoAlbums.load() }
+        }
+        // An album deleted while open: back to the library.
+        .onChange(of: photoAlbums.albums) { _, albums in
+            if case .photoPlace(.album(let id)) = selectedTab, !albums.contains(where: { $0.id == id }) {
+                selectedTab = .photos
+            }
+        }
+        #endif
         #if os(macOS)
         // While the app is open, the Finder's locations look for changes on their hosts every 30 s.
         .task {
@@ -96,16 +112,26 @@ struct RootView: View {
                 .safeAreaInset(edge: .top, spacing: 0) { FinderLocationBanner() }
                 #endif
             }
-            Tab("Photos", systemImage: "photo.on.rectangle", value: AppTab.photos) {
-                PhotoGalleryView(
-                    store: photoGalleryStore,
-                    syncStore: photoSyncStore,
-                    client: photosClient,
-                    ownerEmail: profile.email,
-                    isAdmin: profile.isAdmin,
-                    scrollToBottomSignal: photosScrollSignal
-                )
+            #if os(macOS)
+            // Like Photos on the Mac: the library, then each album, in the sidebar.
+            TabSection("Photos") {
+                Tab("Library", systemImage: "photo.on.rectangle", value: AppTab.photos) {
+                    gallery(for: profile)
+                }
+                ForEach(photoAlbums.visible) { album in
+                    Tab(album.displayName, systemImage: album.isFavorites ? "heart" : "rectangle.stack", value: AppTab.photoPlace(.album(album.id))) {
+                        PhotoAlbumTab(filter: .album(album.id), title: album.displayName, client: photosClient, albums: photoAlbums)
+                    }
+                }
+                Tab("Shared", systemImage: "person.2", value: AppTab.photoPlace(.shared)) {
+                    PhotoAlbumTab(filter: .shared, title: "Shared", client: photosClient, albums: photoAlbums)
+                }
             }
+            #else
+            Tab("Photos", systemImage: "photo.on.rectangle", value: AppTab.photos) {
+                gallery(for: profile)
+            }
+            #endif
             Tab("Home", systemImage: "house", value: AppTab.home) {
                 HomeRootView(store: homeStore)
             }
@@ -127,6 +153,18 @@ struct RootView: View {
         #endif
     }
 
+    private func gallery(for profile: UserProfile) -> some View {
+        PhotoGalleryView(
+            store: photoGalleryStore,
+            syncStore: photoSyncStore,
+            client: photosClient,
+            ownerEmail: profile.email,
+            isAdmin: profile.isAdmin,
+            scrollToBottomSignal: photosScrollSignal,
+            albums: photoAlbums
+        )
+    }
+
     /// Re-selecting the current tab pops it back to its root, like every system app.
     private var tabSelection: Binding<AppTab> {
         Binding(
@@ -138,7 +176,7 @@ struct RootView: View {
                     // Photos keeps its newest photos at the bottom, so "back to the start" is down.
                     case .photos: photosScrollSignal += 1
                     // Store pops itself back to Browse; resetting it here too raced that pop.
-                    case .store, .home: break
+                    case .store, .home, .photoPlace: break
                     }
                 }
                 selectedTab = newValue

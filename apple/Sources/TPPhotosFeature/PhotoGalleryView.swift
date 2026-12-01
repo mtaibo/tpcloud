@@ -61,14 +61,15 @@ public struct PhotoGalleryView: View {
         client: PhotosClient,
         ownerEmail: String,
         isAdmin: Bool = false,
-        scrollToBottomSignal: Int = 0
+        scrollToBottomSignal: Int = 0,
+        albums: PhotoAlbumsStore? = nil
     ) {
         PhotoGridDensity.applyTestStartLevel()
         self.scrollToBottomSignal = scrollToBottomSignal
         self.store = store
         self.syncStore = syncStore
         self.client = client
-        _albums = StateObject(wrappedValue: PhotoAlbumsStore(client: client))
+        _albums = StateObject(wrappedValue: albums ?? PhotoAlbumsStore(client: client))
         self.ownerEmail = ownerEmail
         self.isAdmin = isAdmin
     }
@@ -447,7 +448,8 @@ public struct PhotoGalleryView: View {
                 selection: gridSelection,
                 onSelect: { detailPhotoID = $0.id },
                 onDelete: { photo in Task { await store.delete(photo) } },
-                albums: albums
+                albums: albums,
+                onNewAlbum: albumActions.create
             )
             .refreshable { await store.reload() }
         }

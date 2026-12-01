@@ -20,6 +20,8 @@ struct MacPhotoGrid: NSViewRepresentable {
     let scrollToBottomSignal: Int
     let onOpen: (Photo) -> Void
     let onDelete: (Photo) -> Void
+    /// The right click's menu (favourites, albums, copy, share…).
+    var photoMenu: MacPhotoMenu?
 
     func makeCoordinator() -> Coordinator { Coordinator(client: client) }
 
@@ -52,6 +54,7 @@ struct MacPhotoGrid: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.onOpen = onOpen
         coordinator.onDelete = onDelete
+        coordinator.photoMenu = photoMenu
         coordinator.setLevel = { level in columnLevel = level }
         coordinator.update(photos: photos, level: columnLevel)
         if coordinator.scrollSignal != scrollToBottomSignal {
@@ -65,6 +68,7 @@ struct MacPhotoGrid: NSViewRepresentable {
         let loader: PhotoThumbnailLoader
         var onOpen: (Photo) -> Void = { _ in }
         var onDelete: (Photo) -> Void = { _ in }
+        var photoMenu: MacPhotoMenu?
         var setLevel: (Int) -> Void = { _ in }
         var scrollSignal = 0
 
@@ -99,7 +103,10 @@ struct MacPhotoGrid: NSViewRepresentable {
         private var pinnedToBottom = true
         private var selectedID: Int?
 
+        private let client: PhotosClient
+
         init(client: PhotosClient) {
+            self.client = client
             loader = PhotoThumbnailLoader(client: client)
             super.init()
             for layer in [container, selectionLayer] {
@@ -1166,11 +1173,10 @@ struct MacPhotoGrid: NSViewRepresentable {
             guard let item = item(at: point) else { return nil }
             select(item)
             let photo = photo(at: item)
-            let menu = NSMenu()
-            menu.addItem(ClosureMenuItem(title: "Open", image: "arrow.up.left.and.arrow.down.right") { [weak self] in self?.onOpen(photo) })
-            menu.addItem(.separator())
-            menu.addItem(ClosureMenuItem(title: "Delete…", image: "trash") { [weak self] in self?.confirmDelete(photo) })
-            return menu
+            var builder = photoMenu ?? MacPhotoMenu(client: client)
+            builder.onOpen = { [weak self] in self?.onOpen($0) }
+            guard let view = document else { return nil }
+            return builder.make(for: photo, in: view, at: point) { [weak self] in self?.confirmDelete(photo) }
         }
 
         private func confirmDelete(_ photo: Photo) {
@@ -1247,20 +1253,4 @@ final class MacPhotoTile {
     }
 }
 
-/// A menu item that runs a closure.
-private final class ClosureMenuItem: NSMenuItem {
-    private let handler: () -> Void
-
-    init(title: String, image: String, handler: @escaping () -> Void) {
-        self.handler = handler
-        super.init(title: title, action: #selector(run), keyEquivalent: "")
-        target = self
-        self.image = NSImage(systemSymbolName: image, accessibilityDescription: nil)
-    }
-
-    @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError() }
-
-    @objc private func run() { handler() }
-}
 #endif

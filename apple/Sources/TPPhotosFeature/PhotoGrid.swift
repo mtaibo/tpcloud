@@ -62,6 +62,11 @@ struct PhotoGrid: View {
     let onDelete: (Photo) -> Void
     /// For the viewer's heart (Favorites); not observed, the grid doesn't change with it.
     var albums: PhotoAlbumsStore?
+    /// The album on screen, for the Mac menu's «Remove from …».
+    var currentAlbum: PhotoAlbum?
+    var onRemovedFromAlbum: ((Photo) -> Void)?
+    /// Asks for a name and makes an album with these photos (the Mac menu's «New Album…»).
+    var onNewAlbum: (([Int]) -> Void)?
 
     @AppStorage(PhotoGridDensity.storageKey) private var columnLevel = 0
 
@@ -87,7 +92,8 @@ struct PhotoGrid: View {
             columnLevel: $columnLevel,
             scrollToBottomSignal: scrollToBottomSignal,
             onOpen: onSelect,
-            onDelete: onDelete
+            onDelete: onDelete,
+            photoMenu: MacPhotoMenu(client: client, albums: albums, currentAlbum: currentAlbum, onRemovedFromAlbum: onRemovedFromAlbum, onNewAlbum: onNewAlbum)
         )
         #endif
     }

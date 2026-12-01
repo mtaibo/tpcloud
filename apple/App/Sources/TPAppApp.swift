@@ -68,6 +68,7 @@ struct NetworkScope: View {
     @StateObject private var homeStore = HomeStore(client: HomeClient(client: HTTPClient(.home)), wsClient: HomeWebSocketClient())
     @StateObject private var photoGalleryStore: PhotoGalleryStore
     @StateObject private var photoSyncStore: PhotoSyncStore
+    @StateObject private var photoAlbums: PhotoAlbumsStore
 
     init(networks: NetworkStore) {
         self.networks = networks
@@ -75,6 +76,7 @@ struct NetworkScope: View {
         photosClient = photos
         _photoGalleryStore = StateObject(wrappedValue: PhotoGalleryStore(client: photos))
         _photoSyncStore = StateObject(wrappedValue: PhotoSyncStore(client: photos))
+        _photoAlbums = StateObject(wrappedValue: PhotoAlbumsStore(client: photos))
     }
 
     var body: some View {
@@ -86,7 +88,8 @@ struct NetworkScope: View {
             homeStore: homeStore,
             photosClient: photosClient,
             photoGalleryStore: photoGalleryStore,
-            photoSyncStore: photoSyncStore
+            photoSyncStore: photoSyncStore,
+            photoAlbums: photoAlbums
         )
     }
 }

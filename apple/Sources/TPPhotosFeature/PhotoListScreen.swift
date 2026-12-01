@@ -94,7 +94,10 @@ struct PhotoListScreen: View {
                 selection: gridSelection,
                 onSelect: { detailPhotoID = $0.id },
                 onDelete: { photo in Task { await store.delete(photo) } },
-                albums: albums
+                albums: albums,
+                currentAlbum: album,
+                onRemovedFromAlbum: { photo in store.drop([photo.id]) },
+                onNewAlbum: albumActions.create
             )
             .refreshable { await store.reload() }
         }
