@@ -15,6 +15,12 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+        excludes:
+          - AppIcon.icon
+      # Icon Composer's icon (Liquid Glass, dark and tinted): one file for the build, not a folder.
+      - path: Sources/AppIcon.icon
+        type: file
+        buildPhase: resources
     configFiles:
       Debug: Config/Shared.xcconfig
       Release: Config/Shared.xcconfig
@@ -90,6 +96,10 @@ targets:
       - path: Sources
         excludes:
           - Info.plist
+          - AppIcon.icon
+      - path: Sources/AppIcon.icon
+        type: file
+        buildPhase: resources
     configFiles:
       Debug: Config/Shared.xcconfig
       Release: Config/Shared.xcconfig
