@@ -1,6 +1,6 @@
 <script setup>
 import { computed, markRaw, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { CheckCircle, ChevronLeft, Circle, Download, Heart, HeartOff, Images, ListMinus, ListPlus, Minus, MoreHorizontal, Plus, Trash2 } from 'lucide-vue-next'
+import { CheckCircle, ChevronLeft, Circle, ClipboardCopy, Download, Heart, HeartOff, Images, ListMinus, ListPlus, Minus, MoreHorizontal, Plus, Trash2 } from 'lucide-vue-next'
 import Spinner from '@ui/Spinner.vue'
 import Segmented from '@ui/Segmented.vue'
 import { menuState, openMenu } from '../menu.js'
@@ -11,6 +11,7 @@ import { downloadLink, photoMediaUrls } from '../mediaUrls.js'
 import { LEVELS, PhotoGrid, maxLevelFor } from '../grid/PhotoGrid.js'
 import QuickLook from './QuickLook.vue'
 import { locale, t } from '@ui/i18n.js'
+import { canCopyImages, copyImage } from '@ui/clipboard.js'
 
 // The photos backed up from the phone, laid out like the iPhone app's Photos tab: one grid with
 // the newest photo at the bottom, where the view starts, at 3, 5, 9, 15, 31 or 61 columns (pinch,
@@ -491,6 +492,7 @@ function menu(p, at) {
     ...userAlbums.value.filter(a => a.id !== albumId.value).map(a => ({ label: t(`Add to “${a.name}”`, `Añadir a «${a.name}»`), icon: a.hidden ? albumIcon(a) : ListPlus, action: () => addToAlbum(p, a) })),
     { label: t('New album…', 'Nuevo álbum…'), icon: Plus, action: () => newAlbum(p) },
     { separator: true },
+    canCopyImages && !p.isVideo && { label: t('Copy', 'Copiar'), icon: ClipboardCopy, action: () => copyImage(photoMediaUrls.preview(p)) },
     { label: t('Download the original', 'Descargar el original'), icon: Download, action: () => download(p) },
     { separator: true },
     { label: t('Delete', 'Eliminar'), icon: Trash2, danger: true, action: () => remove(p) },

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
-  Archive, ArchiveRestore, ArrowUpDown, ChevronLeft, ChevronRight, Copy, CopyPlus, Download,
+  Archive, ArchiveRestore, ArrowUpDown, ChevronLeft, ChevronRight, ClipboardCopy, Copy, CopyPlus, Download,
   Eye, FilePlus, FolderInput, FolderPlus, LayoutGrid, Link, List, MoreHorizontal, Palette, Pencil, Plus,
   Search, Share, Star, Trash2, Upload, X, ImagePlus,
 } from 'lucide-vue-next'
@@ -23,6 +23,7 @@ import QuickLook from './QuickLook.vue'
 import PdfViewer from '@ui/PdfViewer.vue'
 import { shareMediaUrls, storeMediaUrls } from '../mediaUrls.js'
 import { startDragOut } from '../dragOut.js'
+import { canCopyImages, copyImage } from '@ui/clipboard.js'
 import MoveSheet from './MoveSheet.vue'
 import ShareSheet from './ShareSheet.vue'
 import SharesPanel from './SharesPanel.vue'
@@ -759,6 +760,9 @@ function folderItems() {
   ]
 }
 
+// Photos go to the clipboard as images, to paste them into a chat with an AI or a mail.
+const copyable = entry => canCopyImages && entry.type === 'file' && kindOf(entry) === 'image'
+
 function entryItems(entry) {
   if (entry.type === 'upload-pending') {
     return [
@@ -770,6 +774,7 @@ function entryItems(entry) {
   if (shareMode.value) {
     return [
       entry.type === 'file' && { label: tr('Open', 'Abrir'), icon: Eye, action: () => viewItem(entry) },
+      copyable(entry) && { label: tr('Copy', 'Copiar'), icon: ClipboardCopy, action: () => copyImage(mediaUrls.value.preview(entry)) },
       { label: entry.type === 'directory' ? tr('Download as ZIP', 'Descargar como ZIP') : tr('Download', 'Descargar'), icon: Download, action: () => downloadItem(entry) },
     ]
   }
@@ -786,6 +791,7 @@ function entryItems(entry) {
   const isZip = entry.name.toLowerCase().endsWith('.zip')
   return [
     { label: tr('Open', 'Abrir'), icon: Eye, action: () => open(entry) },
+    copyable(entry) && { label: tr('Copy', 'Copiar'), icon: ClipboardCopy, action: () => copyImage(mediaUrls.value.preview(entry)) },
     { separator: true },
     { label: tr('Rename', 'Renombrar'), icon: Pencil, action: () => renameItem(entry) },
     isDir && { label: tr('Change icon…', 'Cambiar icono…'), icon: Palette, action: () => { iconEntry.value = entry } },
