@@ -43,6 +43,8 @@ struct FolderView: View {
     @State private var sharePendingDelete: TPCore.ShareLink?
     @State private var sharingEntry: FileEntry?
     @State private var iconPickerEntry: FileEntry?
+    /// Move to… / Copy to…: the folder picker for this item.
+    @State private var picking: (mode: FolderPickerSheet.Mode, entry: FileEntry)?
     @State private var isImportingFiles = false
     @State private var isPickingPhotos = false
     @State private var pickedPhotos: [PhotosPickerItem] = []
@@ -134,6 +136,19 @@ struct FolderView: View {
             .sheet(item: $iconPickerEntry) { entry in
                 FolderIconPicker(entry: entry, folder: folder, storeClient: storeClient) {
                     Task { try? await cache.load(folder) }
+                }
+            }
+            .sheet(isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } })) {
+                if let picking {
+                    FolderPickerSheet(mode: picking.mode, entry: picking.entry, from: folder, storeClient: storeClient) { destination in
+                        self.picking = nil
+                        guard let destination else { return }
+                        if picking.mode == .move {
+                            withAnimation { cache.remove(picking.entry, from: folder) }
+                        }
+                        cache.invalidate(StoreFolder(location: folder.location, path: destination, title: ""))
+                        Task { await load() }
+                    }
                 }
             }
             .quickLookPreview($previewURL)
@@ -352,7 +367,21 @@ struct FolderView: View {
         Button(entry.isDirectory ? "Download as Zip" : "Download", systemImage: "arrow.down.circle") {
             Task { await download(entry) }
         }
+        if !entry.isDirectory {
+            Button("Copy", systemImage: "doc.on.doc") { copyToPasteboard(entry) }
+        }
         Button("Share", systemImage: "link") { sharingEntry = entry }
+        Divider()
+        Button("Move to…", systemImage: "folder") { picking = (.move, entry) }
+        Button("Copy to…", systemImage: "folder.badge.plus") { picking = (.copy, entry) }
+        Button("Duplicate", systemImage: "plus.square.on.square") {
+            Task { await run("Duplicating \(entry.name)") { try await storeClient.duplicate(path: folder.entryPath(entry.name), location: folder.location) } }
+        }
+        if !entry.name.lowercased().hasSuffix(".zip") {
+            Button("Compress", systemImage: "archivebox") {
+                Task { await run("Compressing \(entry.name)") { try await storeClient.compress(path: folder.entryPath(entry.name), location: folder.location) } }
+            }
+        }
         Divider()
         if entry.isDirectory {
             let child = folder.child(entry.name)
@@ -494,6 +523,47 @@ struct FolderView: View {
             await load()
         } catch {
             actionError = apiErrorMessage(error)
+        }
+    }
+
+    /// A change on the server that adds something to this folder, then the folder again.
+    private func run(_ what: String, _ change: () async throws -> Void) async {
+        activity = what
+        defer { activity = nil }
+        do {
+            try await change()
+            await load()
+        } catch {
+            actionError = apiErrorMessage(error)
+        }
+    }
+
+    /// The file on the clipboard, to paste into the Finder, a chat with an AI or a mail: as a
+    /// file, and for a picture also as an image.
+    private func copyToPasteboard(_ entry: FileEntry) {
+        Task {
+            activity = "Copying \(entry.name)"
+            defer { activity = nil }
+            do {
+                let url = try await downloadToTempFile(entry)
+                #if os(macOS)
+                var items: [NSPasteboardWriting] = [url as NSURL]
+                if let image = NSImage(contentsOf: url), UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true {
+                    items.insert(image, at: 0)
+                }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.writeObjects(items)
+                #else
+                if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true, let image = UIImage(contentsOfFile: url.path) {
+                    UIPasteboard.general.image = image
+                } else if let data = try? Data(contentsOf: url) {
+                    let type = UTType(filenameExtension: url.pathExtension)?.identifier ?? UTType.data.identifier
+                    UIPasteboard.general.setData(data, forPasteboardType: type)
+                }
+                #endif
+            } catch {
+                actionError = apiErrorMessage(error)
+            }
         }
     }
 

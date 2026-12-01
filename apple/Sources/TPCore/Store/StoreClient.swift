@@ -43,6 +43,20 @@ public struct StoreClient: Sendable {
         )
     }
 
+    public func copy(path: String, destDir: String, location: StoreLocation = .external) async throws {
+        let _: AnyAnswer = try await client.post("/api/files/copy", body: MoveBody(path: path, destDir: destDir, location: location.rawValue))
+    }
+
+    /// A copy next to it, «name copy.ext» (the server picks a free name).
+    public func duplicate(path: String, location: StoreLocation = .external) async throws {
+        let _: AnyAnswer = try await client.post("/api/files/duplicate", body: PathBody(path: path, location: location.rawValue))
+    }
+
+    /// A zip of it next to it.
+    public func compress(path: String, location: StoreLocation = .external) async throws {
+        let _: AnyAnswer = try await client.post("/api/files/compress", body: PathBody(path: path, location: location.rawValue))
+    }
+
     public func delete(path: String, location: StoreLocation = .external) async throws {
         let _: [String: String] = try await client.delete("/api/files", query: ["path": path, "location": location.rawValue])
     }
@@ -313,6 +327,9 @@ private struct FavoritesBody: Encodable {
 private struct FavoritesResponse: Decodable {
     let favorites: [StoreFavorite]
 }
+
+/// Any JSON object: for answers whose content isn't needed.
+private struct AnyAnswer: Decodable {}
 
 private struct PathBody: Encodable {
     let path: String
