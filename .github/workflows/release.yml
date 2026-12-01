@@ -188,6 +188,9 @@ jobs:
               && MAC_NOTE=" (The Mac command is still the one from ${prev#v} for a few minutes, until its build ends.)"
           fi
           chmod +x dist/*
+          # What `tpcloud update` checks each file against, read without GitHub's API (its 60
+          # questions an hour per address ran out on a home's computers).
+          (cd dist && sha256sum tpcloud-* > SHA256SUMS)
           ls -la dist
           # Creating the release creates the tag, on the commit that was built.
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
@@ -213,5 +216,7 @@ jobs:
           TAG: v${{ needs.version.outputs.version }}
         run: |
           chmod +x dist/tpcloud-cli-macos
-          gh release upload "$TAG" dist/tpcloud-cli-macos --repo "$GITHUB_REPOSITORY" --clobber
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir sums
+          { grep -v ' tpcloud-cli-macos$' sums/SHA256SUMS; (cd dist && sha256sum tpcloud-cli-macos); } > dist/SHA256SUMS
+          gh release upload "$TAG" dist/tpcloud-cli-macos dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes "$NOTES"

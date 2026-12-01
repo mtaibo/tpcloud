@@ -1,15 +1,14 @@
 //! Getting TPCloud's latest release from GitHub: `tpcloud update`, and `tpcloud install` run from an
-//! older file. The new file is downloaded next to the state, checked against the SHA-256 GitHub
-//! publishes for it, and run as `install`, which puts itself and its runtime in place.
+//! older file. The new file is downloaded next to the state, checked against the SHA-256 the
+//! release publishes for it, and run as `install`, which puts itself and its runtime in place.
 
-use crate::{paths, runtime, ui};
+use crate::{client::releases, paths, runtime, ui};
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const LATEST: &str = "https://api.github.com/repos/mtaibo/tpcloud/releases/latest";
 /// Set on the downloaded file's run, so it installs itself instead of looking again.
 pub const FROM_UPDATE: &str = "TPCLOUD_FROM_UPDATE";
 
@@ -38,25 +37,10 @@ fn agent() -> ureq::Agent {
 }
 
 pub fn latest() -> Result<Release> {
-    let body = agent()
-        .get(LATEST)
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .context("couldn't reach GitHub")?
-        .into_string()?;
-    let json: serde_json::Value = serde_json::from_str(&body)?;
-    let version = json["tag_name"].as_str().context("GitHub's answer has no version")?.trim_start_matches('v').to_string();
+    let latest = releases::latest()?;
     let name = asset_name()?;
-    let asset = json["assets"]
-        .as_array()
-        .and_then(|list| list.iter().find(|a| a["name"].as_str() == Some(name.as_str())))
-        .with_context(|| format!("TPCloud {version} has no {name}"))?;
-    Ok(Release {
-        version,
-        url: asset["browser_download_url"].as_str().unwrap_or_default().to_string(),
-        size: asset["size"].as_u64().unwrap_or(0),
-        sha256: asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(str::to_string),
-    })
+    let asset = latest.asset(&name).with_context(|| format!("TPCloud {} has no {name}", latest.version))?;
+    Ok(Release { url: asset.url.clone(), size: asset.size, sha256: asset.sha256.clone(), version: latest.version })
 }
 
 fn parts(version: &str) -> Vec<u64> {
@@ -74,8 +58,10 @@ pub fn run_release(release: &Release, args: &[String]) -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     let file: PathBuf = dir.join(format!("tpcloud-{}", release.version));
     let tmp = file.with_extension("part");
-    ui::step(&format!("Downloading TPCloud {} ({:.0} MB)", release.version, release.size as f64 / 1_048_576.0));
     let response = agent().get(&release.url).call().context("downloading the release")?;
+    // The checksums file doesn't give sizes: the download's length does.
+    let size = if release.size > 0 { release.size } else { response.header("Content-Length").and_then(|l| l.parse().ok()).unwrap_or(0) };
+    ui::step(&format!("Downloading TPCloud {} ({:.0} MB)", release.version, size as f64 / 1_048_576.0));
     let mut reader = response.into_reader();
     let mut out = std::fs::File::create(&tmp)?;
     let mut hash = Sha256::new();
@@ -90,8 +76,8 @@ pub fn run_release(release: &Release, args: &[String]) -> Result<()> {
         out.write_all(&buf[..n])?;
         hash.update(&buf[..n]);
         got += n as u64;
-        if tty && release.size > 0 {
-            print!("\r  {:>3} %", got * 100 / release.size);
+        if tty && size > 0 {
+            print!("\r  {:>3} %", got * 100 / size);
             std::io::stdout().flush()?;
         }
     }
@@ -100,18 +86,18 @@ pub fn run_release(release: &Release, args: &[String]) -> Result<()> {
     }
     out.sync_all()?;
     drop(out);
-    if release.size > 0 && got != release.size {
+    if size > 0 && got != size {
         let _ = std::fs::remove_file(&tmp);
-        bail!("the download stopped at {got} of {} bytes", release.size);
+        bail!("the download stopped at {got} of {size} bytes");
     }
     let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     match &release.sha256 {
         Some(expected) if *expected != digest => {
             let _ = std::fs::remove_file(&tmp);
-            bail!("the download doesn't match GitHub's checksum; nothing was changed");
+            bail!("the download doesn't match the release's checksum; nothing was changed");
         }
-        Some(_) => ui::done("Checksum matches GitHub's."),
-        None => ui::warn("GitHub didn't give a checksum for this file; installing it anyway."),
+        Some(_) => ui::done("Checksum matches the release's."),
+        None => ui::warn("The release has no checksum for this file; installing it anyway."),
     }
     {
         use std::os::unix::fs::PermissionsExt;

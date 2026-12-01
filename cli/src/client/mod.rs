@@ -6,6 +6,7 @@
 #[cfg(target_os = "linux")]
 pub mod drive;
 pub mod net;
+pub mod releases;
 pub mod sync;
 mod tui;
 
@@ -833,8 +834,8 @@ pub fn self_update() -> Result<()> {
     println!("  {} {}", ui::bold("TPCloud"), ui::dim("for this computer"));
     println!();
     let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(600)).user_agent(&format!("tpcloud/{}", env!("CARGO_PKG_VERSION"))).build();
-    let release = net::json_of(agent.get("https://api.github.com/repos/mtaibo/tpcloud/releases/latest").call()?)?;
-    let version = release["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
+    let release = releases::latest()?;
+    let version = release.version.clone();
     if !newer(&version, env!("CARGO_PKG_VERSION")) {
         println!("  {} {}", ui::green("✓"), format!("tpcloud {} is the latest.", env!("CARGO_PKG_VERSION")));
         println!();
@@ -847,12 +848,12 @@ pub fn self_update() -> Result<()> {
     let tmp_dir = std::env::temp_dir().join(format!("tpcloud-update-{}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir)?;
     for (asset, dest, label) in &wanted {
-        let a = release["assets"].as_array().into_iter().flatten().find(|a| a["name"] == asset.as_str()).cloned().with_context(|| format!("the release has no {asset}"))?;
+        let a = release.asset(asset).with_context(|| format!("the release has no {asset}"))?;
         print!("  {} {label:<10} {}", ui::accent("↓"), ui::dim(&format!("downloading {version}…")));
         let _ = std::io::stdout().flush();
         let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut agent.get(a["browser_download_url"].as_str().unwrap_or("")).call()?.into_reader(), &mut bytes)?;
-        if let Some(expected) = a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")) {
+        std::io::Read::read_to_end(&mut agent.get(&a.url).call()?.into_reader(), &mut bytes)?;
+        if let Some(expected) = a.sha256.as_deref() {
             if net::fingerprint(&bytes) != expected {
                 let _ = std::fs::remove_dir_all(&tmp_dir);
                 println!();
