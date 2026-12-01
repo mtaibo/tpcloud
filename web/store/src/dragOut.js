@@ -1,67 +1,39 @@
-// Dragging files out of the store into another page (a chat with an AI, a mail being written)
-// or onto the desktop. A drag can only carry files the page already holds the moment it starts,
-// so files are fetched ahead: when the pointer rests on one, presses it, or it gets selected.
-// Big files are left out (they'd fill the memory); they still go to the desktop in Chrome
-// through `DownloadURL`, one at a time.
+// Dragging a file out of the store onto the desktop or a Finder window, where Chrome saves it
+// through `DownloadURL`. Browsers don't hand a page's files to another page (a chat with an AI):
+// they keep files put on a drag by a page to that page, so nothing is fetched ahead for that.
+// The drag shows the file's own picture with its name under it, like the Finder, instead of the
+// browser's snapshot of the whole row.
 
-const MAX_FILE = 100 * 1024 * 1024
-const MAX_TOTAL = 400 * 1024 * 1024
+const SIZE = 64
 
-const cache = new Map() // key → { file, promise, size, used }
+/** `iconEl`: the item's picture (ItemIcon's root), cloned for the drag's image. */
+export function startDragOut(e, { name, url, iconEl }) {
+  const dt = e.dataTransfer
+  const absolute = new URL(url, location.href).href
+  try { dt.setData('DownloadURL', `application/octet-stream:${name}:${absolute}`) } catch { /* not Chrome */ }
+  dt.effectAllowed = 'copy'
+  if (!iconEl) return
 
-function evict() {
-  let total = 0
-  for (const c of cache.values()) total += c.size
-  const old = [...cache.entries()].filter(([, c]) => c.file).sort((a, b) => a[1].used - b[1].used)
-  for (const [key, c] of old) {
-    if (total <= MAX_TOTAL) break
-    cache.delete(key)
-    total -= c.size
-  }
-}
-
-/** `item` = { key, url, name, size }: starts fetching it if it fits and isn't held yet. */
-export function prefetchFile(item) {
-  if (!item || item.size > MAX_FILE) return
-  const held = cache.get(item.key)
-  if (held) { held.used = Date.now(); return }
-  const entry = { file: null, size: item.size || 0, used: Date.now(), promise: null }
-  entry.promise = fetch(item.url)
-    .then(res => {
-      if (!res.ok) throw new Error(res.status)
-      return res.blob().then(blob => {
-        const type = blob.type && blob.type !== 'application/octet-stream' ? blob.type : (res.headers.get('Content-Type') || '').split(';')[0]
-        entry.file = new File([blob], item.name, { type: type || '' })
-        entry.size = blob.size
-        evict()
-      })
-    })
-    .catch(() => cache.delete(item.key))
-  cache.set(item.key, entry)
-  evict()
-}
-
-/**
- * Puts the held files on a drag that's starting. Returns how many were added and how many
- * aren't ready yet (still loading or too big).
- */
-export function putFilesOnDrag(dataTransfer, items) {
-  let added = 0
-  for (const item of items) {
-    const held = cache.get(item.key)
-    if (!held?.file) continue
-    try {
-      dataTransfer.items.add(held.file)
-      held.used = Date.now()
-      added++
-    } catch { /* this browser doesn't take files on a drag */ }
-  }
-  // Chrome saves this one to the desktop or a Finder window when dropped there.
-  if (items.length === 1) {
-    const [item] = items
-    const url = new URL(item.url, location.href).href
-    try { dataTransfer.setData('DownloadURL', `${cache.get(item.key)?.file?.type || 'application/octet-stream'}:${item.name}:${url}`) } catch { /* not Chrome */ }
-  }
-  dataTransfer.effectAllowed = 'copy'
-  return { added, missing: items.length - added, tooBig: items.filter(i => i.size > MAX_FILE).length }
+  const card = document.createElement('div')
+  card.className = 'drag-out-card'
+  Object.assign(card.style, {
+    position: 'fixed', top: '-1000px', left: '-1000px', zIndex: '-1',
+    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px',
+    width: '150px', padding: '6px', pointerEvents: 'none',
+    font: '500 12px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif',
+  })
+  const pic = iconEl.cloneNode(true)
+  Object.assign(pic.style, { width: `${SIZE}px`, height: `${SIZE}px`, flexShrink: '0' })
+  const label = document.createElement('span')
+  label.textContent = name
+  Object.assign(label.style, {
+    maxWidth: '140px', padding: '2px 7px', borderRadius: '5px',
+    background: 'var(--accent, #0a84ff)', color: '#fff',
+    whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+  })
+  card.append(pic, label)
+  document.body.appendChild(card)
+  dt.setDragImage(card, 75, SIZE / 2 + 6)
+  // The browser takes its picture of the card right away; it isn't needed after that.
+  setTimeout(() => card.remove(), 0)
 }

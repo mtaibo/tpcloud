@@ -22,7 +22,7 @@ import FileIcon from './FileIcon.vue'
 import QuickLook from './QuickLook.vue'
 import PdfViewer from '@ui/PdfViewer.vue'
 import { shareMediaUrls, storeMediaUrls } from '../mediaUrls.js'
-import { prefetchFile, putFilesOnDrag } from '../dragOut.js'
+import { startDragOut } from '../dragOut.js'
 import MoveSheet from './MoveSheet.vue'
 import ShareSheet from './ShareSheet.vue'
 import SharesPanel from './SharesPanel.vue'
@@ -695,45 +695,17 @@ async function downloadWithProgress(url, filename) {
   }
 }
 
-// ---- Dragging files out (to another page, like a chat with an AI, or the desktop) ----
+// ---- Dragging a file out (onto the desktop or a Finder window) ----
 
 const draggingOut = ref(false)
-let hoverTimer = null
 
-function dragItem(entry) {
-  return { key: `${mediaUrls.value.download(entry)}|${entry.modified}`, url: mediaUrls.value.download(entry), name: entry.name, size: entry.size }
-}
-// The files a drag starting on `entry` carries: the selection if it's part of it, else just it.
-function dragEntries(entry) {
-  const list = selected.value.has(entry.name) ? selectedEntries.value : [entry]
-  return list.filter(x => x.type === 'file')
-}
-function onItemHover(entry) {
-  clearTimeout(hoverTimer)
-  if (phone.value || entry.type !== 'file') return
-  hoverTimer = setTimeout(() => prefetchFile(dragItem(entry)), 200)
-}
-function onItemPress(entry, e) {
-  if (phone.value || e.button !== 0) return
-  dragEntries(entry).forEach(x => prefetchFile(dragItem(x)))
-}
-watch(selected, sel => {
-  if (phone.value || sel.size > 20) return
-  selectedEntries.value.filter(x => x.type === 'file').forEach(x => prefetchFile(dragItem(x)))
-})
 function onItemDragStart(entry, e) {
-  const list = dragEntries(entry)
-  if (phone.value || !list.length) { e.preventDefault(); return }
-  if (!selected.value.has(entry.name)) { selected.value = new Set([entry.name]); anchor.value = entry.name }
-  const { added, missing, tooBig } = putFilesOnDrag(e.dataTransfer, list.map(dragItem))
-  if (!added && list.length > 1) {
-    e.preventDefault()
-    toast(tr('The files are still loading. Try again in a moment.', 'Los archivos aún se están cargando. Prueba de nuevo en un momento.'), 'info')
-    return
-  }
+  if (phone.value || entry.type !== 'file') { e.preventDefault(); return }
+  selected.value = new Set([entry.name])
+  anchor.value = entry.name
+  const iconEl = e.currentTarget.querySelector('.thumb, .file-icon')
+  startDragOut(e, { name: entry.name, url: mediaUrls.value.download(entry), iconEl })
   draggingOut.value = true
-  if (tooBig) toast(tr(`${tooBig} too big to drag (over 100 MB)`, `${tooBig} demasiado grandes para arrastrar (más de 100 MB)`), 'warning')
-  else if (missing && added) toast(tr(`${missing} still loading, left out`, `${missing} aún cargando, no van`), 'warning')
 }
 function onItemDragEnd() {
   draggingOut.value = false
@@ -1039,9 +1011,6 @@ onUnmounted(() => {
           @dblclick="open(entry)"
           @contextmenu.stop="onItemMenu(entry, $event)"
           :draggable="!phone && entry.type === 'file'"
-          @mouseenter="onItemHover(entry)"
-          @mouseleave="onItemHover({})"
-          @mousedown="onItemPress(entry, $event)"
           @dragstart="onItemDragStart(entry, $event)"
           @dragend="onItemDragEnd"
           @touchstart.passive="onTouchStart(entry, $event)"
@@ -1078,9 +1047,6 @@ onUnmounted(() => {
           @dblclick="open(entry)"
           @contextmenu.stop="onItemMenu(entry, $event)"
           :draggable="!phone && entry.type === 'file'"
-          @mouseenter="onItemHover(entry)"
-          @mouseleave="onItemHover({})"
-          @mousedown="onItemPress(entry, $event)"
           @dragstart="onItemDragStart(entry, $event)"
           @dragend="onItemDragEnd"
           @touchstart.passive="onTouchStart(entry, $event)"
