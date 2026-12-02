@@ -441,6 +441,36 @@ impl Remote {
         Ok(json_of(res).unwrap_or(Value::Null))
     }
 
+    /// One MCP message to a Streamable HTTP endpoint (stateless, JSON answers): the answer, or
+    /// None for a notification (202, no body).
+    pub fn mcp_post(&self, path: &str, body: &str) -> Result<Option<String>> {
+        let res = self
+            .request("POST", path)
+            .set("Content-Type", "application/json")
+            .set("Accept", "application/json, text/event-stream")
+            .send_string(body);
+        match res {
+            Ok(r) if r.status() == 202 => Ok(None),
+            Ok(r) => {
+                let text = r.into_string()?;
+                Ok(if text.trim().is_empty() { None } else { Some(text) })
+            }
+            Err(ureq::Error::Status(code, r)) => {
+                let text = r.into_string().unwrap_or_default();
+                if text.trim_start().starts_with('{') && text.contains("jsonrpc") {
+                    Ok(Some(text))
+                } else {
+                    anyhow::bail!("the brain answered {code}")
+                }
+            }
+            Err(e) => anyhow::bail!("{}", short(e)),
+        }
+    }
+
+    pub fn get_text(&self, path: &str) -> Result<String> {
+        Ok(Self::finish(self.request("GET", path).call())?.into_string()?)
+    }
+
     pub fn send(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
         let r = self.request(method, path);
         let res = Self::finish(match body {

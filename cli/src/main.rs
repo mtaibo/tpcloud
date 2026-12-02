@@ -301,6 +301,20 @@ enum BrainAction {
     Revoke { grant: String },
     /// Start a new brain from a git bundle, keeping its whole history.
     Import { bundle: std::path::PathBuf },
+    /// A copy of the brain as Markdown in a folder here (~/Brain when left out), kept up by the sync service.
+    Sync {
+        /// The folder for the copy.
+        #[arg(long)]
+        to: Option<std::path::PathBuf>,
+    },
+    /// The brain as an MCP server over stdio, for AI tools on this computer (what setup-agents connects them to).
+    Mcp,
+    /// Connect every AI tool here (Claude Code, Codex, Gemini CLI) to the brain and write their instructions.
+    SetupAgents {
+        /// Don't keep a local copy in ~/Brain.
+        #[arg(long)]
+        no_copy: bool,
+    },
 }
 
 #[cfg(feature = "host")]
@@ -422,6 +436,9 @@ fn run() -> Result<()> {
             }
             Some(BrainAction::Revoke { grant }) => client::brain::revoke(&grant),
             Some(BrainAction::Import { bundle }) => client::brain::import(&bundle),
+            Some(BrainAction::Sync { to }) => client::brain::sync(to.as_deref()),
+            Some(BrainAction::Mcp) => client::brain::mcp(),
+            Some(BrainAction::SetupAgents { no_copy }) => client::brain::setup_agents(!no_copy),
         },
         Some(Command::Host { action }) => match action.as_deref() {
             None | Some("check") | Some("update") => client::host(action.as_deref()),

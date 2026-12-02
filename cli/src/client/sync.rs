@@ -128,7 +128,7 @@ fn save_state(id: &str, state: &State) -> Result<()> {
 
 // ── What each side has now ──
 
-fn now_secs() -> i64 {
+pub(crate) fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
@@ -854,7 +854,7 @@ fn uid() -> u32 {
 }
 
 /// Starts (or restarts, to pick up the folders) the service, made to start on its own at login.
-fn start_service() -> Result<()> {
+pub(crate) fn start_service() -> Result<()> {
     let exe = std::env::current_exe()?.canonicalize()?;
     if cfg!(target_os = "macos") {
         let plist = format!(
@@ -1547,8 +1547,10 @@ pub fn run() -> Result<()> {
             }
             return Ok(());
         }
+        // The brain's local copy (`tpcloud brain sync`) is kept up from here too.
+        super::brain::sync_quietly();
         let pairs = load_pairs();
-        if pairs.iter().all(|p| p.paused) {
+        if pairs.iter().all(|p| p.paused) && !super::brain::mirror_on() {
             println!("No folders to sync: stopping.");
             if cfg!(target_os = "linux") {
                 std::process::exit(NOTHING_TO_DO);

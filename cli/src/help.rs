@@ -15,7 +15,7 @@ const NETWORK: &[Row] = &[
 const CLOUD: &[Row] = &[
     ("sync", "[add|keep|free|mode]", "Your files in a folder here, on demand or copied"),
     ("home", "", "The house: blinds and switches (also `tphome`)"),
-    ("brain", "[connect|revoke|import]", "Your second brain: connect an AI to it"),
+    ("brain", "[setup-agents|sync|connect|revoke]", "Your second brain: connect this computer's AIs, keep a copy"),
     ("sessions", "[revoke <id>]", "Where you're signed in; close one"),
 ];
 
