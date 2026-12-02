@@ -226,7 +226,7 @@ class Brain:
         for r in rows:
             nodes.append({"id": r["path"], "kind": "note", "title": r["title"], "type": r["type"],
                           "sensitivity": r["sensitivity"], "folder": _folder(r["path"]), "words": r["words"],
-                          "updated": r["updated"]})
+                          "updated": r["updated"], "summary": (r["summary"] or "")[:200]})
             f = _folder(r["path"])
             while f:
                 folders.add(f)
