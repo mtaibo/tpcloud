@@ -9,12 +9,13 @@ import { get } from '../api.js'
 import { cssColor, SENSITIVITY, tintOf } from '../colors.js'
 import { openNote, route } from '../router.js'
 
-// The brain as a living network: the brain in the middle, its branches around it, each folder a
-// neuron whose notes branch out like dendrites. Folders open and close with a click and everything
-// glides to its new place. Positions are computed (no physics, so it's instant whatever the size)
-// from a radial tree, loosened with a stable jitter so it reads as a web and not as rings, and the
-// whole thing breathes slightly. Drag with the right button (or shift) to turn it, scroll or pinch
-// to zoom. Generated notes (histories, structures, READMEs, dotfiles files) are hidden unless asked.
+// The brain as a living network in 3D: the brain in the middle, its branches spread over a sphere
+// around it, each folder a neuron whose notes branch out in a cone like dendrites. Folders open and
+// close with a click and everything glides to its new place. Positions are computed (no physics, so
+// it's instant whatever the size) in x, y, z and projected with perspective every frame: what's
+// behind is smaller and fainter. Drag with the right button (or shift) to turn it on any axis; it
+// turns slowly on its own when left alone. Scroll or pinch to zoom. Generated notes (histories,
+// structures, READMEs, dotfiles files) are hidden unless asked.
 
 const box = ref(null)
 const loading = ref(true)
@@ -36,7 +37,13 @@ let hovered = null
 let neighbourSet = null
 let anim = null
 let glideState = null
-const base = new Map()   // where each node rests (the drift is added on top)
+const base = new Map()   // where each node rests in 3D (the drift is added on top)
+const depth = new Map()  // 0 in front … 1 at the back, for this frame
+let rot = tilt()         // the view's rotation, a 3×3 matrix (row-major)
+let extent = 600
+let lastTouch = -1e9     // when the person last turned the map (the slow spin waits after it)
+let lastFrame = 0
+const FOCAL = 1700
 const phase = new Map()  // each node's own breathing
 const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 const palette = {}
@@ -161,44 +168,88 @@ function visibleTree() {
   return tree
 }
 
-// Positions: a radial tree where every node hangs from its parent rather than sitting on a global
-// ring. The brain's branches share the full circle; inside a folder, its children fan out from the
-// folder itself around the way it points, the fan opening wider the more children it has (up to
-// ~200°, so it doesn't fold back over its neighbours). Shares go by the square root of each
-// subtree's size, so one big open folder doesn't squeeze its closed siblings together. Lengths and
-// angles get a stable jitter, so the map grows like dendrites and reads as a network, not circles.
+// Positions in 3D: every node hangs from its parent. The brain's branches point to evenly spread
+// directions on a sphere; inside a folder, its children spread over a cone around the way the
+// folder points (a golden-angle spiral, so they never line up), the cone opening wider the more
+// children it has. Lengths and angles get a stable jitter, so it grows like dendrites.
+const GOLDEN = Math.PI * (3 - Math.sqrt(5))
+const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l] }
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 function layout(tree) {
-  const pos = new Map([['', { x: 0, y: 0 }]])
-  const STEP = [0, 200, 160, 125, 100, 88, 78]
-  const place = (id, px, py, dir) => {
-    const node = tree.get(id)
-    const kids = node.children
+  const pos = new Map([['', { x: 0, y: 0, z: 0 }]])
+  const STEP = [0, 330, 175, 130, 105, 90, 80]
+  const place = (id, p, dir) => {
+    const kids = tree.get(id).children
     if (!kids.length) return
-    const w = kids.map(c => Math.sqrt(tree.get(c).weight))
-    const total = w.reduce((s, v) => s + v, 0)
-    const half = id ? Math.min(1.75, 0.3 + 0.2 * kids.length) : Math.PI
-    const spread = id ? Math.min(2.4, Math.max(0.9, Math.sqrt(kids.length) / 2.2)) : 1
-    let cum = 0
-    kids.forEach((c, i) => {
+    const k = kids.length
+    // Heavier subtrees first, so the big branches take the middle of the spread.
+    const order = [...kids].sort((a, b) => tree.get(b).weight - tree.get(a).weight)
+    const helper = Math.abs(dir[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]
+    const u = norm(cross(dir, helper))
+    const v = cross(dir, u)
+    const cone = Math.min(1.3, 0.35 + 0.13 * k)
+    const spread = id ? Math.min(2.4, Math.max(0.9, Math.sqrt(k) / 2.2)) : 1
+    const turn = hash(id || 'root', 5) * Math.PI * 2
+    order.forEach((c, i) => {
       const child = tree.get(c)
       const leaf = !c.endsWith('/')
       const h1 = hash(c, 1)
       const h2 = hash(c, 2)
-      const u = (cum + w[i] / 2) / total
-      cum += w[i]
-      const slot = (2 * half * w[i]) / total
-      const ang = (id ? dir - half : -Math.PI / 2) + u * 2 * half + (h2 - 0.5) * slot * (leaf ? 0.5 : 0.25)
+      let d
+      if (!id) {
+        // Fibonacci sphere for the brain's own branches.
+        const y = 1 - (2 * (i + 0.5)) / k
+        const r = Math.sqrt(1 - y * y)
+        const phi = i * GOLDEN + turn
+        d = [Math.cos(phi) * r, y * 0.8, Math.sin(phi) * r]
+      } else {
+        const theta = (k === 1 ? 0.15 : cone * Math.sqrt((i + 0.5) / k)) + (h2 - 0.5) * 0.18
+        const phi = i * GOLDEN + turn + (h1 - 0.5) * 0.5
+        const side = [u[0] * Math.cos(phi) + v[0] * Math.sin(phi), u[1] * Math.cos(phi) + v[1] * Math.sin(phi), u[2] * Math.cos(phi) + v[2] * Math.sin(phi)]
+        d = [0, 1, 2].map(j => dir[j] * Math.cos(theta) + side[j] * Math.sin(theta))
+      }
+      d = norm(d)
       const step = STEP[Math.min(child.depth, STEP.length - 1)]
-      // Leaves hang at uneven lengths; folders alternate a little so neighbours' labels don't collide.
-      const len = step * spread * (leaf ? 0.6 + h1 * 0.75 : (i % 2 ? 1.18 : 0.92) + h1 * 0.15)
-      const x = px + Math.cos(ang) * len
-      const y = py + Math.sin(ang) * len
-      pos.set(c, { x, y })
-      place(c, x, y, ang)
+      const len = step * spread * (leaf ? 0.6 + h1 * 0.75 : 0.9 + h1 * 0.3)
+      const q = { x: p.x + d[0] * len, y: p.y + d[1] * len, z: p.z + d[2] * len }
+      pos.set(c, q)
+      place(c, q, d)
     })
   }
-  place('', 0, 0, 0)
+  place('', pos.get(''), [0, 0, 1])
   return pos
+}
+
+// The view: a rotation matrix, turned like a trackball, and a perspective projection.
+function tilt() {
+  return matmul(rotX(-0.35), rotY(0.4))
+}
+function rotX(a) { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, c, -s, 0, s, c] }
+function rotY(a) { const c = Math.cos(a), s = Math.sin(a); return [c, 0, s, 0, 1, 0, -s, 0, c] }
+function matmul(a, b) {
+  const o = new Array(9)
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]
+  return o
+}
+// Colours fade with depth: sigma's colours are premultiplied, so scaling every channel and alpha by
+// the same factor makes a colour more transparent on any background. Cached, it runs per frame.
+const fadeCache = new Map()
+function fade(color, f) {
+  if (!color || f >= 0.999) return color
+  const k = Math.round(f * 20) / 20
+  const key = `${color}|${k}`
+  let out = fadeCache.get(key)
+  if (out) return out
+  let r, g, b, a = 1
+  const hex = /^#?([0-9a-f]{6})$/i.exec(color.trim())
+  const m = /rgba?\(([^)]+)\)/.exec(color)
+  if (hex) { const n = parseInt(hex[1], 16); r = (n >> 16) & 255; g = (n >> 8) & 255; b = n & 255 }
+  else if (m) [r, g, b, a = 1] = m[1].split(',').map(Number)
+  else return color
+  out = `rgba(${Math.round(r * k)}, ${Math.round(g * k)}, ${Math.round(b * k)}, ${(a * k).toFixed(3)})`
+  if (fadeCache.size > 4000) fadeCache.clear()
+  fadeCache.set(key, out)
+  return out
 }
 
 function sync(animate = true) {
@@ -233,6 +284,10 @@ function sync(animate = true) {
     }
   }
   if (!rootNote) want.get('_index.md').label = t('Brain', 'Cerebro')
+  // What the projection scales or fades every frame starts from these.
+  // Sigma sizes are in pixels: on a phone the same nodes would crowd the screen.
+  const shrink = Math.min(1, Math.pow((box.value?.clientWidth || 900) / 900, 0.7))
+  for (const a of want.values()) Object.assign(a, { size0: a.size * shrink, color0: a.color, border0: a.borderColor, halo0: a.haloColor, label0: a.label })
 
   // Nodes: drop what's gone, add what's new at its parent's place, then glide everyone.
   const from = new Map()
@@ -240,14 +295,14 @@ function sync(animate = true) {
     if (!want.has(id)) { graph.dropNode(id); base.delete(id) } else from.set(id, { ...base.get(id) })
   })
   for (const [id, attrs] of want) {
-    const { x, y, ...rest } = attrs
+    const { x, y, z, ...rest } = attrs
     if (graph.hasNode(id)) graph.mergeNodeAttributes(id, rest)
     else {
       const parent = ancestors(id.replace(/\/$/, '')).pop()
-      const start = (parent && base.has(`${parent}/`)) ? base.get(`${parent}/`) : { x: 0, y: 0 }
+      const start = (parent && base.has(`${parent}/`)) ? { ...base.get(`${parent}/`) } : { x: 0, y: 0, z: 0 }
       graph.addNode(id, { ...rest, x: start.x, y: start.y })
-      base.set(id, { x: start.x, y: start.y })
-      from.set(id, { x: start.x, y: start.y })
+      base.set(id, { ...start })
+      from.set(id, { ...start })
       phase.set(id, hash(id, 7) * Math.PI * 2)
     }
   }
@@ -275,7 +330,15 @@ function sync(animate = true) {
   }
   stats.nodes = graph.order
   stats.links = links.size
-  glide(from, new Map([...want].map(([id, a]) => [id, { x: a.x, y: a.y }])), animate ? 480 : 0)
+  // A fixed frame around the whole sphere, so turning it never rescales the view.
+  // Framed on where most nodes are (around the median distance: seen in perspective the cloud looks
+  // smaller than its farthest leaf), so the brain fills the screen; the few beyond it are a scroll
+  // away.
+  const dist = [...want.values()].map(a => Math.hypot(a.x, a.y, a.z || 0)).sort((p, q) => p - q)
+  extent = Math.max(250, dist[dist.length - 1] || 0)
+  const e = Math.max(220, dist[Math.floor(dist.length * 0.6)] || 0) * 0.85
+  renderer.setCustomBBox({ x: [-e, e], y: [-e, e] })
+  glide(from, new Map([...want].map(([id, a]) => [id, { x: a.x, y: a.y, z: a.z || 0 }])), animate ? 520 : 0)
 }
 
 function glide(from, to, ms) {
@@ -283,59 +346,84 @@ function glide(from, to, ms) {
   if (!ms) step(performance.now())
 }
 
-// One loop moves everything: the glide to new places and a slow breathing on top of it.
+// One loop moves everything: the glide to new places, a slow breathing, the slow spin when nobody
+// is turning it, and the projection of every node from 3D onto the screen.
 const ease = k => 1 - Math.pow(1 - k, 3)
 function step(now) {
   if (!graph) return
+  const dt = Math.min(0.05, (now - (lastFrame || now)) / 1000)
+  lastFrame = now
   if (glideState) {
     const { from, to, t0, ms } = glideState
     const k = ms ? Math.min(1, (now - t0) / ms) : 1
     const e = ease(k)
     for (const [id, p] of to) {
       const f = from.get(id) || p
-      base.set(id, { x: f.x + (p.x - f.x) * e, y: f.y + (p.y - f.y) * e })
+      base.set(id, { x: f.x + (p.x - f.x) * e, y: f.y + (p.y - f.y) * e, z: f.z + (p.z - f.z) * e })
     }
     if (k >= 1) glideState = null
   }
+  if (!calm && !turning && !hovered && !selected.value && now - lastTouch > 6000) rot = matmul(rotY(dt * 0.12), rot)
   const s = now / 1000
-  const amp = calm ? 0 : 3.2
+  const amp = calm ? 0 : 3
+  const R = rot
   graph.updateEachNodeAttributes((id, a) => {
     const b = base.get(id)
     if (!b) return a
-    if (id === '_index.md') return { ...a, x: b.x, y: b.y, haloSize: calm ? 0.4 : 0.38 + Math.sin(s * 1.6) * 0.1 }
     const ph = phase.get(id) || 0
-    a.x = b.x + Math.cos(s * 0.55 + ph) * amp
-    a.y = b.y + Math.sin(s * 0.42 + ph * 1.3) * amp
+    const root = id === '_index.md'
+    const px = b.x + (root ? 0 : Math.cos(s * 0.55 + ph) * amp)
+    const py = b.y + (root ? 0 : Math.sin(s * 0.42 + ph * 1.3) * amp)
+    const pz = b.z + (root ? 0 : Math.sin(s * 0.5 + ph * 0.7) * amp)
+    const x = R[0] * px + R[1] * py + R[2] * pz
+    const y = R[3] * px + R[4] * py + R[5] * pz
+    const z = R[6] * px + R[7] * py + R[8] * pz
+    const persp = FOCAL / (FOCAL - z)
+    const d = Math.min(1, Math.max(0, (extent - z) / (2 * extent)))  // 0 front … 1 back
+    depth.set(id, d)
+    const f = 1 - d * 0.72
+    a.x = x * persp
+    a.y = y * persp
+    a.size = a.size0 * persp
+    a.color = fade(a.color0, f)
+    a.borderColor = fade(a.border0, f)
+    a.haloColor = fade(a.halo0, f)
+    a.zIndex = 1 - d
+    a.label = d > 0.62 && !root ? '' : a.label0
+    if (root) a.haloSize = calm ? 0.4 : 0.38 + Math.sin(s * 1.6) * 0.1
     return a
-  }, { attributes: ['x', 'y', 'haloSize'] })
+  })
 }
 function loop(now) {
   step(now)
   anim = requestAnimationFrame(loop)
 }
 
-// Turning the map: drag with the right button (or shift + drag) like turning a wheel around the
-// middle of the screen. Two fingers turn it on touch screens (sigma does that itself).
+// Turning the map: drag with the right button (or shift + drag) and it turns like a trackball,
+// left-right around the vertical axis, up-down around the horizontal one.
 let turning = null
-function angleAt(e) {
-  const r = box.value.getBoundingClientRect()
-  return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2))
-}
 function turnStart(e) {
   if (e.button !== 2 && !(e.button === 0 && e.shiftKey)) return
   e.preventDefault()
   e.stopPropagation()
-  turning = { from: angleAt(e), angle: renderer.getCamera().getState().angle }
+  turning = { x: e.clientX, y: e.clientY }
+  lastTouch = performance.now()
+  tip.show = false
   box.value.classList.add('turning')
   window.addEventListener('mousemove', turnMove)
   window.addEventListener('mouseup', turnEnd)
 }
 function turnMove(e) {
   if (!turning) return
-  renderer.getCamera().setState({ angle: turning.angle - (angleAt(e) - turning.from) })
+  const dx = e.clientX - turning.x
+  const dy = e.clientY - turning.y
+  turning = { x: e.clientX, y: e.clientY }
+  rot = matmul(rotX(dy * 0.006), matmul(rotY(-dx * 0.006), rot))
+  lastTouch = performance.now()
 }
 function turnEnd() {
   turning = null
+  lastTouch = performance.now()
   box.value?.classList.remove('turning')
   window.removeEventListener('mousemove', turnMove)
   window.removeEventListener('mouseup', turnEnd)
@@ -358,13 +446,18 @@ function setFocus(node) {
 
 function nodeReducer(node, attrs) {
   if (!neighbourSet) return attrs
-  if (neighbourSet.has(node)) return { ...attrs, zIndex: 2, forceLabel: true }
+  if (neighbourSet.has(node)) return { ...attrs, label: attrs.label0, zIndex: 2, forceLabel: true }
   return { ...attrs, color: palette.dim, borderColor: 'rgba(0,0,0,0)', label: '', zIndex: 0 }
 }
 
 function edgeReducer(edge, attrs) {
   const focus = hovered || selected.value
-  if (!focus) return attrs.kind === 'link' && !showLinks.value ? { ...attrs, hidden: true } : attrs
+  if (!focus) {
+    if (attrs.kind === 'link' && !showLinks.value) return { ...attrs, hidden: true }
+    const [a, b] = graph.extremities(edge)
+    const d = ((depth.get(a) ?? 0) + (depth.get(b) ?? 0)) / 2
+    return { ...attrs, color: fade(attrs.color, 1 - d * 0.8) }
+  }
   const [a, b] = graph.extremities(edge)
   if (a !== focus && b !== focus) return { ...attrs, hidden: true }
   return { ...attrs, color: attrs.kind === 'link' ? palette.purple : rgba(palette.label, 0.5), size: Math.max(1.4, attrs.size), zIndex: 2 }
@@ -448,6 +541,8 @@ function collapseAll() {
   sync()
 }
 function recentre() {
+  rot = tilt()
+  lastTouch = performance.now()
   renderer?.getCamera().animate({ x: 0.5, y: 0.5, ratio: 1, angle: 0 }, { duration: 500 })
 }
 
@@ -498,7 +593,7 @@ onMounted(async () => {
       maxCameraRatio: 4,
       zoomingRatio: 1.25,
       zoomDuration: 180,
-      enableCameraRotation: true,
+      enableCameraRotation: false,
       // Nodes grow a little as you zoom in, so zooming reveals labels instead of only spreading dots.
       zoomToSizeRatioFunction: r => Math.pow(r, 0.6),
       nodeReducer,
@@ -585,7 +680,7 @@ onBeforeUnmount(() => {
 
     <div v-if="legend.length" class="legend glass">
       <span v-for="b in legend" :key="b.id"><i :style="{ background: `var(--${b.tint})`, color: `var(--${b.tint})` }" />{{ b.name }} <em>{{ b.count }}</em></span>
-      <span class="hint">{{ t('click a folder to open it · right-drag to turn · scroll to zoom', 'pulsa una carpeta para abrirla · arrastra con clic derecho para girar · rueda para zoom') }}</span>
+      <span class="hint">{{ t('click a folder to open it · right-drag to turn it in 3D · scroll to zoom', 'pulsa una carpeta para abrirla · clic derecho y arrastra para girarlo en 3D · rueda para zoom') }}</span>
     </div>
 
     <aside v-if="preview" class="preview glass">
