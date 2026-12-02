@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import os
 import time
 
@@ -6,6 +7,11 @@ import httpx
 from fastapi import HTTPException, Request
 
 AUTH_SERVICE_URL = os.getenv("AUTH_SERVICE_URL", "http://auth:8000")
+# Brain reads its owner's files through this API as that owner. The key is made by the supervisor
+# on every start and handed only to the two processes (never written to disk); the gateway strips
+# these headers from anything coming from outside, and a request that came through a proxy is
+# refused anyway.
+INTERNAL_KEY = os.getenv("TPCLOUD_INTERNAL_KEY", "")
 
 _client = httpx.AsyncClient()
 _cache: dict[str, tuple[dict, float]] = {}
@@ -18,7 +24,22 @@ def _credentials(request: Request) -> tuple[str, str]:
     return request.headers.get("cookie", ""), request.headers.get("authorization", "")
 
 
+def _internal_user(request: Request) -> dict | None:
+    key = request.headers.get("x-tpcloud-internal-key")
+    if key is None:
+        return None
+    local = request.client is not None and request.client.host in ("127.0.0.1", "::1")
+    proxied = request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip")
+    email = request.headers.get("x-tpcloud-internal-user", "").strip().lower()
+    if not INTERNAL_KEY or not local or proxied or not email or not hmac.compare_digest(key, INTERNAL_KEY):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return {"email": email, "is_admin": False, "internal": True}
+
+
 async def get_current_user(request: Request) -> dict:
+    internal = _internal_user(request)
+    if internal is not None:
+        return internal
     cookie = _credentials(request)
     now = time.monotonic()
 

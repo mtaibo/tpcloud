@@ -1,0 +1,427 @@
+"""Sources: what the brain reaches live besides its notes.
+
+- **Files** in the owner's Store (their home folder and `shared/`), through store-api on this
+  machine, as the owner (a per-boot key only the supervisor's processes know). PDFs and text
+  files are read as text, cached by path, size and date.
+- **Repos**: mirrors of the owner's git repos, kept up to date here (public ones as they are,
+  private ones with a read-only GitHub token the owner gives in the panel), read with dulwich:
+  files at any path, search, history.
+
+Grants reach them only through their own allow lists (`files`, `repos`), empty by default.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import os
+import re
+import shutil
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+from dulwich import porcelain
+from dulwich.object_store import tree_lookup_path
+from dulwich.objects import Blob, Tree
+from dulwich.repo import Repo
+
+STORE_SERVICE_URL = os.getenv("STORE_SERVICE_URL", "")
+INTERNAL_KEY = os.getenv("TPCLOUD_INTERNAL_KEY", "")
+FETCH_EVERY = 15 * 60
+MAX_FILE = 40 * 1024 * 1024
+TEXT_EXT = {".txt", ".md", ".c", ".h", ".py", ".java", ".s", ".ml", ".hs", ".js", ".ts", ".rs", ".go", ".sh", ".nix",
+            ".json", ".yaml", ".yml", ".toml", ".csv", ".html", ".css", ".xml", ".tex", ".sql", ".kt", ".swift", ".cpp",
+            ".hpp", ".lua", ".vue", ".ini", ".cfg", ".conf", ".log", ".org", ".rst"}
+
+SCHEMA = """
+create table if not exists repo_sources (
+    owner text not null,
+    name text not null,
+    url text not null,
+    added real not null,
+    last_fetch real,
+    last_error text,
+    head text,
+    branch text,
+    primary key (owner, name)
+);
+create table if not exists source_settings (
+    owner text not null,
+    key text not null,
+    value text not null,
+    primary key (owner, key)
+);
+"""
+
+
+class SourceError(Exception):
+    pass
+
+
+def allowed(path: str, patterns: list[str]) -> bool:
+    """The same pattern rules as branches (`UDC/**`, `udc-*`, `*`)."""
+    from .access import matches
+
+    return bool(patterns) and matches(path.strip("/"), [p if p != "*" else "**" for p in patterns])
+
+
+# ── files (Store) ──
+
+def _text_of(name: str, data: bytes) -> str | None:
+    ext = Path(name).suffix.lower()
+    if ext == ".pdf":
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(data))
+            pages = []
+            for i, page in enumerate(reader.pages):
+                pages.append(f"--- page {i + 1} ---\n{(page.extract_text() or '').strip()}")
+            return "\n\n".join(pages)
+        except Exception as e:  # a broken or encrypted PDF: say so instead of failing
+            return f"(couldn't read this PDF: {e})"
+    if ext in TEXT_EXT or Path(name).name in ("Makefile", "README", "Dockerfile"):
+        if b"\0" in data[:4096]:
+            return None
+        return data.decode("utf-8", "replace")
+    return None
+
+
+class Files:
+    def __init__(self, cache_dir: Path):
+        self.cache = cache_dir
+        self.cache.mkdir(parents=True, exist_ok=True)
+        self.client = httpx.AsyncClient(timeout=60)
+
+    @property
+    def available(self) -> bool:
+        return bool(STORE_SERVICE_URL and INTERNAL_KEY)
+
+    def _headers(self, owner: str) -> dict:
+        return {"X-TPCloud-Internal-Key": INTERNAL_KEY, "X-TPCloud-Internal-User": owner}
+
+    @staticmethod
+    def store_path(owner: str, path: str) -> str:
+        """A path as the owner sees it («UDC/SO/p3.pdf», «shared/x») → Store's («users/<email>/…»)."""
+        path = path.strip().strip("/")
+        if ".." in path.split("/"):
+            raise SourceError("Invalid path.")
+        if path == "shared" or path.startswith("shared/"):
+            return path
+        return f"users/{owner}" + (f"/{path}" if path else "")
+
+    @staticmethod
+    def own_path(owner: str, store_path: str) -> str:
+        prefix = f"users/{owner}"
+        if store_path == prefix:
+            return ""
+        if store_path.startswith(prefix + "/"):
+            return store_path[len(prefix) + 1:]
+        return store_path
+
+    async def _get(self, owner: str, route: str, **params):
+        if not self.available:
+            raise SourceError("Files aren't available: Store isn't on in this network.")
+        r = await self.client.get(f"{STORE_SERVICE_URL}{route}", params=params, headers=self._headers(owner))
+        if r.status_code == 404:
+            raise SourceError("Not found.")
+        if r.status_code >= 400:
+            try:
+                detail = r.json().get("detail")
+            except ValueError:
+                detail = r.text[:200]
+            raise SourceError(f"Store answered {r.status_code}: {detail}")
+        return r
+
+    async def list(self, owner: str, path: str = "") -> list[dict]:
+        r = await self._get(owner, "/api/files/list", path=self.store_path(owner, path))
+        out = []
+        for e in r.json().get("entries", []):
+            out.append({"name": e.get("name"), "type": e.get("type"), "size": e.get("size"),
+                        "modified": e.get("modified") or e.get("mtime"),
+                        "path": (path.strip("/") + "/" if path.strip("/") else "") + str(e.get("name"))})
+        return out
+
+    async def search(self, owner: str, query: str, path: str = "", limit: int = 30) -> list[dict]:
+        r = await self._get(owner, "/api/files/search", q=query, path=self.store_path(owner, path), limit=limit)
+        out = []
+        for e in r.json().get("results", []):
+            folder = self.own_path(owner, e.get("dir") or "")
+            out.append({"name": e["name"], "type": e["type"], "size": e.get("size"), "modified": e.get("modified"),
+                        "path": (folder + "/" if folder else "") + e["name"]})
+        return out
+
+    async def read(self, owner: str, path: str) -> tuple[str | None, dict]:
+        """A file's text (cached) and its facts. None when it isn't text or a PDF."""
+        path = path.strip("/")
+        folder, _, name = path.rpartition("/")
+        facts = next((e for e in await self.list(owner, folder) if e["name"] == name), None)
+        if facts is None:
+            raise SourceError(f"No file {path!r}.")
+        if facts["type"] != "file":
+            raise SourceError(f"{path!r} is a folder: use files_list.")
+        key = hashlib.sha256(f"{owner}|{path}|{facts['size']}|{facts['modified']}".encode()).hexdigest()
+        cached = self.cache / f"{key}.txt"
+        if cached.exists():
+            return cached.read_text(encoding="utf-8"), facts
+        if (facts.get("size") or 0) > MAX_FILE:
+            raise SourceError("The file is too big to read here.")
+        r = await self._get(owner, "/api/files/download", path=self.store_path(owner, path))
+        text = await asyncio.to_thread(_text_of, name, r.content)
+        if text is not None:
+            cached.write_text(text, encoding="utf-8")
+        return text, facts
+
+
+# ── repos ──
+
+@dataclass
+class RepoInfo:
+    name: str
+    url: str
+    head: str | None
+    branch: str | None
+    last_fetch: float | None
+    last_error: str | None
+
+
+def _safe(name: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", name):
+        raise SourceError("A repo is named owner/name, like mtaibo/udc-so.")
+    return name.replace("/", "__")
+
+
+class Repos:
+    def __init__(self, root: Path, db: sqlite3.Connection, lock: threading.RLock):
+        self.root = root
+        self.db = db
+        self.lock = lock
+        root.mkdir(parents=True, exist_ok=True)
+        with lock:
+            db.executescript(SCHEMA)
+            db.commit()
+        self._fetch_locks: dict[tuple[str, str], threading.Lock] = {}
+
+    # settings (the GitHub token never leaves this database)
+    def set_token(self, owner: str, token: str | None) -> None:
+        with self.lock:
+            if token:
+                self.db.execute("insert or replace into source_settings values (?, 'github_token', ?)", (owner, token.strip()))
+            else:
+                self.db.execute("delete from source_settings where owner = ? and key = 'github_token'", (owner,))
+            self.db.commit()
+
+    def token(self, owner: str) -> str | None:
+        with self.lock:
+            r = self.db.execute("select value from source_settings where owner = ? and key = 'github_token'", (owner,)).fetchone()
+        return r[0] if r else None
+
+    def list(self, owner: str) -> list[RepoInfo]:
+        with self.lock:
+            rows = self.db.execute("select * from repo_sources where owner = ? order by name", (owner,)).fetchall()
+        return [RepoInfo(r["name"], r["url"], r["head"], r["branch"], r["last_fetch"], r["last_error"]) for r in rows]
+
+    def add(self, owner: str, name: str, url: str | None = None) -> None:
+        _safe(name)
+        url = url or f"https://github.com/{name}.git"
+        if not url.startswith(("https://", "/")):
+            raise SourceError("Only https (or local) repos.")
+        with self.lock:
+            self.db.execute("insert or ignore into repo_sources (owner, name, url, added) values (?,?,?,?)",
+                            (owner, name, url, time.time()))
+            self.db.commit()
+
+    def remove(self, owner: str, name: str) -> None:
+        with self.lock:
+            self.db.execute("delete from repo_sources where owner = ? and name = ?", (owner, name))
+            self.db.commit()
+        shutil.rmtree(self._path(owner, name), ignore_errors=True)
+
+    def _path(self, owner: str, name: str) -> Path:
+        return self.root / hashlib.sha256(owner.encode()).hexdigest()[:16] / f"{_safe(name)}.git"
+
+    def fetch(self, owner: str, name: str) -> None:
+        """Clone or update one mirror (blocking; run it in a thread)."""
+        # One fetch per repo at a time; a second one waits for the first and then runs (cheap).
+        with self.lock:
+            fetch_lock = self._fetch_locks.setdefault((owner, name), threading.Lock())
+        with fetch_lock:
+            with self.lock:
+                r = self.db.execute("select url from repo_sources where owner = ? and name = ?", (owner, name)).fetchone()
+            if not r:
+                return
+            url = r["url"]
+            token = self.token(owner) if url.startswith("https://") else None
+            auth = {"username": "x-access-token", "password": token} if token else {}
+            path = self._path(owner, name)
+            err = None
+            try:
+                sink = io.BytesIO()
+                if not (path / "HEAD").exists():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    porcelain.clone(url, str(path), bare=True, errstream=sink, **auth)
+                else:
+                    with Repo(str(path)) as repo:
+                        # Fetching from a URL (not a named remote) brings the objects but moves no
+                        # refs: the mirror's branches and tags are set from what the remote has.
+                        result = porcelain.fetch(repo, url, errstream=sink, quiet=True, force=True,
+                                                 outstream=io.StringIO(), **auth)
+                        self._update_heads(repo, getattr(result, "refs", None) or {})
+            except Exception as e:  # network, auth, a deleted repo: recorded, shown in the panel
+                err = str(e)[:300].replace(token or "\0", "***")
+            head, branch = self._head(owner, name)
+            with self.lock:
+                self.db.execute("update repo_sources set last_fetch = ?, last_error = ?, head = ?, branch = ? where owner = ? and name = ?",
+                                (time.time(), err, head, branch, owner, name))
+                self.db.commit()
+
+    @staticmethod
+    def _update_heads(repo: Repo, remote: dict) -> None:
+        for ref, sha in remote.items():
+            if sha and ref.startswith((b"refs/heads/", b"refs/tags/")) and not ref.endswith(b"^{}"):
+                try:
+                    repo.refs[ref] = sha
+                except Exception:  # a ref the object store doesn't have (shouldn't happen): skip it
+                    continue
+
+    def _open(self, owner: str, name: str) -> Repo:
+        path = self._path(owner, name)
+        if not (path / "HEAD").exists():
+            raise SourceError(f"{name} isn't mirrored yet (or failed: see the panel).")
+        return Repo(str(path))
+
+    def _head(self, owner: str, name: str) -> tuple[str | None, str | None]:
+        try:
+            with self._open(owner, name) as repo:
+                for branch in (b"main", b"master"):
+                    ref = b"refs/heads/" + branch
+                    if ref in repo.refs:
+                        return repo.refs[ref].decode(), branch.decode()
+                try:
+                    return repo.head().decode(), None
+                except KeyError:
+                    return None, None
+        except SourceError:
+            return None, None
+
+    def _commit(self, repo: Repo, ref: str | None):
+        if ref:
+            for candidate in (ref.encode(), b"refs/heads/" + ref.encode(), b"refs/tags/" + ref.encode()):
+                try:
+                    obj = repo[repo.refs[candidate]] if candidate in repo.refs else repo[candidate]
+                    return obj
+                except (KeyError, ValueError):
+                    continue
+            raise SourceError(f"No ref {ref!r}.")
+        for branch in (b"refs/heads/main", b"refs/heads/master"):
+            if branch in repo.refs:
+                return repo[repo.refs[branch]]
+        return repo[repo.head()]
+
+    def browse(self, owner: str, name: str, path: str = "", ref: str | None = None) -> dict:
+        """A folder's entries, or a file's text."""
+        path = path.strip("/")
+        with self._open(owner, name) as repo:
+            commit = self._commit(repo, ref)
+            if path:
+                try:
+                    mode, sha = tree_lookup_path(repo.__getitem__, commit.tree, path.encode())
+                except KeyError:
+                    raise SourceError(f"No {path!r} in {name}.")
+                obj = repo[sha]
+            else:
+                obj = repo[commit.tree]
+            if isinstance(obj, Tree):
+                entries = []
+                for item in obj.items():
+                    child = repo[item.sha]
+                    entries.append({"name": item.path.decode("utf-8", "replace"), "type": "dir" if isinstance(child, Tree) else "file",
+                                    "size": len(child.data) if isinstance(child, Blob) else None})
+                entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower()))
+                return {"kind": "dir", "path": path, "entries": entries, "commit": commit.id.decode()[:10]}
+            data = obj.data
+            text = _text_of(path, data)
+            if text is None and b"\0" not in data[:4096]:
+                text = data.decode("utf-8", "replace")
+            return {"kind": "file", "path": path, "size": len(data), "text": text, "commit": commit.id.decode()[:10]}
+
+    def log(self, owner: str, name: str, path: str | None = None, limit: int = 30) -> list[dict]:
+        with self._open(owner, name) as repo:
+            commit = self._commit(repo, None)
+            kwargs = {"include": [commit.id], "max_entries": max(1, min(limit, 500))}
+            if path:
+                kwargs["paths"] = [path.strip("/").encode()]
+            out = []
+            for entry in repo.get_walker(**kwargs):
+                c = entry.commit
+                out.append({"commit": c.id.decode()[:10], "date": time.strftime("%Y-%m-%d", time.gmtime(c.author_time)),
+                            "author": c.author.decode("utf-8", "replace").split(" <")[0],
+                            "message": c.message.decode("utf-8", "replace").strip().split("\n")[0]})
+            return out
+
+    def search(self, owner: str, name: str, query: str, path: str = "", limit: int = 40) -> list[dict]:
+        """Lines matching `query` (case-insensitive) in the text files at HEAD."""
+        needle = query.lower()
+        if not needle:
+            raise SourceError("Say what to look for.")
+        results = []
+        with self._open(owner, name) as repo:
+            commit = self._commit(repo, None)
+            stack = [(repo[commit.tree], "")]
+            while stack and len(results) < limit:
+                tree, prefix = stack.pop()
+                for item in tree.items():
+                    p = f"{prefix}{item.path.decode('utf-8', 'replace')}"
+                    obj = repo[item.sha]
+                    if isinstance(obj, Tree):
+                        stack.append((obj, p + "/"))
+                        continue
+                    if path and not p.startswith(path.strip("/")):
+                        continue
+                    data = obj.data
+                    if len(data) > 400_000 or b"\0" in data[:4096]:
+                        continue
+                    for n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+                        if needle in line.lower():
+                            results.append({"path": p, "line": n, "text": line.strip()[:200]})
+                            if len(results) >= limit:
+                                break
+        return results
+
+    async def keep_fresh(self) -> None:
+        """Every few minutes, update every mirror (one at a time, in a thread)."""
+        await asyncio.sleep(20)
+        while True:
+            with self.lock:
+                rows = self.db.execute("select owner, name, last_fetch from repo_sources").fetchall()
+            for r in rows:
+                if not r["last_fetch"] or time.time() - r["last_fetch"] > FETCH_EVERY:
+                    await asyncio.to_thread(self.fetch, r["owner"], r["name"])
+            await asyncio.sleep(60)
+
+    async def discover(self, owner: str) -> list[str]:
+        """The repos the GitHub token can read (to add them all at once)."""
+        token = self.token(owner)
+        if not token:
+            raise SourceError("Add a GitHub token first.")
+        names, page = [], 1
+        async with httpx.AsyncClient(timeout=30, headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                                                          "User-Agent": "tpcloud-brain"}) as http:
+            while page < 10:
+                r = await http.get("https://api.github.com/user/repos", params={"per_page": 100, "page": page, "affiliation": "owner"})
+                if r.status_code != 200:
+                    raise SourceError(f"GitHub answered {r.status_code}: {r.text[:200]}")
+                batch = r.json()
+                names += [x["full_name"] for x in batch]
+                if len(batch) < 100:
+                    break
+                page += 1
+        return names
+
+
+__all__ = ["Files", "Repos", "SourceError", "allowed"]

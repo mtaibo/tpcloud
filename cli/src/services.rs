@@ -10,6 +10,19 @@ pub const STORE_PORT: u16 = 8402;
 pub const HOME_PORT: u16 = 8403;
 pub const BRAIN_PORT: u16 = 8404;
 
+/// A key made once per start of the supervisor, given only to store-api and brain-api, so Brain
+/// can read its owner's files through Store as that owner (see store's `auth.py`).
+fn internal_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut bytes = [0u8; 32];
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            let _ = std::io::Read::read_exact(&mut f, &mut bytes);
+        }
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    })
+}
+
 pub struct Service {
     pub name: &'static str,
     pub program: PathBuf,
@@ -187,6 +200,7 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         env.insert("AUTH_SERVICE_URL".into(), format!("http://127.0.0.1:{AUTH_PORT}"));
         env.insert("EXTERNAL_DISK_PATH".into(), settings.get("EXTERNAL_DISK_PATH").unwrap_or("/mnt/external").to_string());
         env.insert("DATA_DIR".into(), state.join("data/store").display().to_string());
+        env.insert("TPCLOUD_INTERNAL_KEY".into(), internal_key().to_string());
         if let Some(tz) = settings.get("PHOTO_TIMEZONE") {
             env.insert("PHOTO_TIMEZONE".into(), tz.to_string());
         }
@@ -237,6 +251,10 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         env.insert("TPCLOUD_URL".into(), url.clone());
         env.insert("AUTH_SERVICE_URL".into(), format!("http://127.0.0.1:{AUTH_PORT}"));
         env.insert("DATA_DIR".into(), state.join("data/brain").display().to_string());
+        if settings.has_module("store") {
+            env.insert("STORE_SERVICE_URL".into(), format!("http://127.0.0.1:{STORE_PORT}"));
+            env.insert("TPCLOUD_INTERNAL_KEY".into(), internal_key().to_string());
+        }
         // The panel shows whether the brain is backed up, and where.
         env.insert("BRAIN_BACKUP_STATUS".into(), state.join("run/backup.json").display().to_string());
         if let Some(dir) = settings.get("TPCLOUD_BACKUP_DIR") {

@@ -107,6 +107,19 @@ class Access:
         prefix = folder.strip("/") + "/"
         return any(p.strip("/").startswith(prefix) for p in self.grant.allow)
 
+    def can_file(self, path: str) -> bool:
+        from .sources import allowed
+
+        return self.grant is None or allowed(path, self.grant.files)
+
+    def can_repo(self, name: str) -> bool:
+        from .sources import allowed
+
+        if self.grant is None:
+            return True
+        short = name.split("/", 1)[-1]
+        return allowed(name, self.grant.repos) or allowed(short, self.grant.repos)
+
     def write_level(self, path: str) -> str:
         """What this caller may do to `path`: none, append, propose or write."""
         if self.grant is None:
@@ -139,4 +152,6 @@ class Access:
         }[g.write]
         private = "You can also see private notes." if g.ceiling == "private" else "Private notes are hidden from you."
         system = " You may edit `_system/`." if g.system else ""
-        return f"Access: {g.name}. Branches: {allow}{deny}. {private} {writes}{system}"
+        files = f" Store files you may read: {', '.join(g.files)}." if g.files else " No Store files."
+        repos = f" Repos you may read: {', '.join(g.repos)}." if g.repos else " No repos."
+        return f"Access: {g.name}. Branches: {allow}{deny}. {private} {writes}{system}{files}{repos}"
