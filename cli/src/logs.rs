@@ -4,7 +4,7 @@ use crate::paths;
 use anyhow::{bail, Result};
 use std::io::{Read, Seek, SeekFrom, Write};
 
-pub const NAMES: [&str; 6] = ["gateway", "auth", "store-api", "home-api", "mqtt-broker", "cloudflared"];
+pub const NAMES: [&str; 7] = ["gateway", "auth", "store-api", "home-api", "brain-api", "mqtt-broker", "cloudflared"];
 
 /// The last `n` lines of a log, reading only its end (they grow to 10 MB, and the terminal app
 /// shows one several times a second).

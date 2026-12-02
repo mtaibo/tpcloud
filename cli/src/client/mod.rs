@@ -5,6 +5,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod drive;
+pub mod brain;
 pub mod net;
 pub mod releases;
 pub mod sync;

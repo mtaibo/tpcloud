@@ -46,7 +46,8 @@ How the whole thing is put together: the server that installs from one file, the
  │  cloudflared ─▶ gateway (Caddy) ──forward_auth──▶ auth :8401  (accounts, sessions, network card)   │
  │                   │  /login /accounts / /photos /share /home …   (built web apps, served by Caddy)  │
  │                   ├─ /store/api, /share/api ──▶ store-api :8402 ──▶ files folder or Btrfs pool     │
- │                   └─ /home/api ───────────────▶ home-api  :8403 ──▶ mqtt-broker :1883 ◀── switches  │
+ │                   ├─ /home/api ───────────────▶ home-api  :8403 ──▶ mqtt-broker :1883 ◀── switches  │
+ │                   └─ /brain/api, /brain/mcp ──▶ brain-api :8404 ──▶ notes under git (data/brain)    │
  │                 OTA listener (/firmware only) ◀───────────────────────────────────────── switches  │
  │                                                                                                    │
  │  supervisor: starts/restarts each process · nightly backup · daily update check · admin requests   │
@@ -133,6 +134,7 @@ On NixOS, where `/etc/systemd/system` is read-only, it stops before installing a
 | `/var/lib/tpcloud/tpcloud.env` | Settings (640 root:tpcloud, holds the tunnel token) |
 | `/var/lib/tpcloud/data/auth/` | Accounts, sessions, passkeys, sign-in history (SQLite) |
 | `/var/lib/tpcloud/data/store/` | Photo index, albums, share links, upload state (SQLite) and the thumbnail and video caches |
+| `/var/lib/tpcloud/data/brain/` | Brain: each account's notes under git with its search index (`users/<email>/`), and the grants, tokens, activity and proposals (`brain.db`). 700, the `tpcloud` user's |
 | `/var/lib/tpcloud/home/` | The house: its settings, database, firmware files, the broker's data |
 | `/var/lib/tpcloud/caddy/` | Caddy's data: certificates, and the local authority (`data/caddy/pki/authorities/local/`: the root TPCloud made, limited to local names, with `tpcloud-constraints`; an older one kept as `old-authority-<time>/` after a renewal) |
 | `/var/lib/tpcloud/run/` | Live state: `status.json`, `update.json`, `latest.json`, `backup.json`, `apply.json` (a settings change from the web), `control.sock` (the web's way to manage the host, [§7](#7-setting-up-a-host-and-managing-it-from-the-web)), the local CA's copy, generated Caddy sites and cloudflared config, locks, downloads |
@@ -152,6 +154,7 @@ systemd runs one service, `tpcloud.service` (`Restart=always`, `KillMode=mixed`,
 | `auth` | uvicorn (auth) | `127.0.0.1:8401` | `tpcloud` | always |
 | `store-api` | uvicorn (store) | `127.0.0.1:8402` | root (writes the files disk, runs the mirror) | Store on |
 | `home-api` | uvicorn (tphome's API) | `127.0.0.1:8403` | `tpcloud` | Home on |
+| `brain-api` | uvicorn (brain) | `127.0.0.1:8404` | `tpcloud` | Brain on |
 | `mqtt-broker` | mosquitto | `0.0.0.0:1883` (the switches) | `nobody` | Home on |
 | `gateway` | caddy | the site (see [§6](#6-being-reachable-addresses-certificates-discovery)); OTA `/firmware` | root (binds 80/443) | always |
 | `cloudflared` | cloudflared | — | `tpcloud` | a tunnel is set up |
@@ -193,6 +196,8 @@ One Caddyfile (`services/gateway/Caddyfile`) holds every route in a `(tpcloud)` 
 | `/photos` | Gallery web app (data from `/store/api`) | yes |
 | `/share`, `/share/api/share*`, `/share/api/open/*` | public share links, only those store-api endpoints | no |
 | `/home`, `/home/api/*` (+ WebSocket) | Home's panel, home-api | yes |
+| `/brain/api/*` | brain-api (its panel comes later) | yes |
+| `/brain/mcp` | brain-api's MCP server, for AIs | no: a grant's token, checked by brain-api |
 | `/.well-known/tpcloud` | the network card (auth) | no |
 | `/.well-known/webauthn` | WebAuthn related origins: the network's addresses (auth's `/auth/webauthn`) | no |
 | `/sw-local.js` | the home route's service worker ([§6](#6-being-reachable-addresses-certificates-discovery)), with its own CSP | no |
@@ -266,6 +271,16 @@ FastAPI + SQLModel, Pillow (+ HEIF), ffmpeg/ffprobe for videos, rsync for the ad
 ### Home (tphome's API)
 
 The house's API lives in the [tphome](https://github.com/mtaibo/tphome) repo; each release bundles tphome's `main` into the runtime. It talks MQTT to the switches through the bundled Mosquitto, keeps devices and firmware in its own SQLite database, checks sessions against auth (and admin rights for locks), and pushes live state over a WebSocket. The `tphome` command (a link to `tpcloud`) drives it from a terminal: locally on the host, or over the network when signed in.
+
+### Brain (`services/brain`)
+
+FastAPI, the official MCP SDK, dulwich (git in pure Python, so the host needs no `git`), PyYAML and SQLite. Runs as the `tpcloud` user on port 8404 with its data in `data/brain/`.
+
+- **The vault**: each account's brain is a folder of Markdown notes (optional YAML header: title, type, tags, sensitivity, summary; the brain keeps id, dates and author) under git, in `data/brain/users/<email>/vault`. Every change is a commit whose author is whoever made it (the owner, or the AI behind a grant), so the history says who wrote what and the owner can undo anything. A new brain starts with `_system/rules.md`, the rules every AI is given. Folders are branches: what an AI is allowed into, what the graph collapses into and, later, what a share link points at.
+- **The index** (`index.db`, per account): notes, links (`[[wiki links]]` and relative Markdown links, resolved by path, id, title or file name) and an FTS5 search table, kept in step on every write and rebuilt from the vault at will.
+- **Grants** (`brain.db`, shared): what one AI may do. Branches allowed and denied (glob patterns), a ceiling (`normal` or `private`), a write mode (`none`, `append`: captures and saved sessions only, `propose`: changes wait for the owner, `write`), and whether it may touch `_system/`. Tokens (`tpb_…`) are stored hashed; every call is logged; revoking one stops its tokens at once. Notes marked `secret` never reach any AI, whatever the grant: they're absent from search, lists, the graph and links, and the owner's own session isn't accepted on the MCP endpoint, so there's no way around it.
+- **MCP** (`/mcp`, Streamable HTTP, stateless, JSON answers): `overview` (the map, the rules and the caller's access), `search`, `read`, `list`, `context` (a whole branch as one text within a token budget), `remember` (to `inbox/`), `save_session` (a session note in its topic, a line in the topic's timeline and the day's journal, and proposals for the owner's profile, in one commit), `write` and `edit` (both refuse a stale version, so nobody overwrites a change they haven't seen); plus the prompts `save-progress` and `catch-up`. Results are Markdown, short enough for small local models.
+- **The API** (`/api`, the owner's session): notes, tree, graph, search, history and undo, grants and their tokens, activity, proposals, and importing a git bundle as the start of a new brain (history kept).
 
 ### The web apps (`web/`)
 

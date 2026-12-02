@@ -93,6 +93,14 @@ Home automation with my own Wi-Fi switches for lights and blinds: firmware, MQTT
 **C++ · ESP8266 · MQTT · FastAPI · Vue 3**
 
 </td>
+<td width="50%" valign="top">
+
+### 🧠 [`services/brain`](services/brain/)
+A second brain: everything about me, my projects and my thinking, as Markdown notes under git on my own server, read and written by any AI (Claude, ChatGPT, Gemini, local models) through MCP. Each AI only sees the branches I give it, `secret` notes reach none of them, every change is a commit I can undo, and «save progress» in any chat leaves a summary of what I decided.
+
+**Python · FastAPI · MCP · git (dulwich) · SQLite FTS5**
+
+</td>
 </tr>
 <tr>
 <td width="50%" valign="top">
@@ -125,7 +133,8 @@ tpcloud/
 ├── services/
 │   ├── auth/           sign-in, sessions, users
 │   ├── gateway/        Caddyfile (+ extra/ for blocks of one server only)
-│   └── store/          files, photos, share links
+│   ├── store/          files, photos, share links
+│   └── brain/          the second brain: notes under git, grants, the MCP server for AIs
 ├── web/
 │   ├── ui/             shared design system for every web app
 │   ├── login/  accounts/  cloud/
@@ -169,6 +178,7 @@ tpcloud/
 | `/share` | [Public share links](web/share/) (only the share endpoints of the Store API) | — |
 | `/photos` | [Gallery](web/photos/) of the photos backed up from the iPhone (data from `/store/api`) | ✅ |
 | `/home` | [Home control panel](web/home/), API at `/home/api` from [tphome](https://github.com/mtaibo/tphome) | ✅ |
+| `/brain` | [Brain](services/brain/): its API at `/brain/api`, and `/brain/mcp`, where AIs connect with a grant's token | ✅ (MCP: a token) |
 | `/auth` | The auth API every client signs in against | — |
 
 The gateway strips each module's prefix, so the services behind it still see the `/api/...` paths they always had. On a server everything above runs as plain processes under one systemd service: the services listen only on `127.0.0.1`, and the gateway is the only way in (with Home, the switches also reach the MQTT broker on the local network).
@@ -257,7 +267,7 @@ That downloads the right file for the machine and runs `sudo tpcloud install`. T
 It's a single static binary (68 MB for arm64, 76 MB for x86-64) and needs nothing else: no Docker, no Python, nothing from the package manager. Inside it carries its own Python with every service, the built web apps, [tphome](https://github.com/mtaibo/tphome)'s API, and static builds of Caddy, Mosquitto, ffmpeg, rsync, cloudflared, btrfs-progs, cryptsetup and smartctl. Installing unpacks them to `/opt/tpcloud`, copies itself to `/usr/local/bin` and adds a systemd service, `tpcloud serve`, that runs each process and restarts it if it stops. The setup is done right there in the terminal, or from another device: the server then waits on the home network, announced over Bonjour, and the TPCloud app («Set up a new host») or a browser at `http://cloud.local` finishes it with the pairing code it prints. Either way it asks the same questions, nothing is applied until the end, and it creates your admin account:
 
 - **Files** — a folder on any disk that's already mounted, or empty disks it formats as one Btrfs pool: a single disk, a mirror (RAID1) or mirrored pairs (RAID10), optionally encrypted with LUKS (opened by itself at boot, with a recovery key shown once). `tpcloud storage` shows each disk's health, a scrub runs every month, and `tpcloud storage add <disk>` grows the pool later.
-- **Modules** — Store (files, photo backup, share links) and Home (the house, with [tphome](https://github.com/mtaibo/tphome)'s switches).
+- **Modules** — Store (files, photo backup, share links), Home (the house, with [tphome](https://github.com/mtaibo/tphome)'s switches) and Brain (the second brain any AI can use, turned on with `tpcloud module enable brain`).
 - **How it's reached** — at home as `https://cloud.local` (its own certificate authority, limited to local names: the apps trust it when they add the network, and typing `cloud.local` in a browser opens a page that installs it on that device once), privately through Tailscale, privately through Tailscale, at your own domain through a Cloudflare Tunnel it makes by signing you in to Cloudflare, or on port 443; any mix of them at once.
 
 On NixOS the service goes in `configuration.nix` instead of `/etc/systemd/system`: the installer stops before installing anything and prints the lines to add.
@@ -279,7 +289,7 @@ Settings, databases and caches live in `/var/lib/tpcloud` (`tpcloud.env`, `data/
 | `tpcloud restore <backup>` | Put a backup's settings and databases back |
 | `tpcloud start` · `stop` · `restart` | Start everything, stop it (data is kept) or restart it |
 | `tpcloud logs [process] [-f]` | A process's log, or every one's |
-| `tpcloud module list` · `enable home` · `disable home` | Turn Store or Home on and off |
+| `tpcloud module list` · `enable home` · `disable home` | Turn Store, Home or Brain on and off |
 | `tpcloud users` · `users add <email> [--admin]` | List the accounts or add one |
 | `tpcloud storage` · `storage add <disk>` · `scrub` | The disks and the pool, grow it, check every block now |
 | `tpcloud delete` | Remove TPCloud, choosing what to keep |
@@ -309,6 +319,7 @@ On Linux it first asks whether this computer signs in to a cloud or *is* one (th
 | `tpcloud users [add\|remove\|admin]` | Accounts (admins) |
 | `tpcloud sessions [--all] [revoke <id>]` | Your sessions, or everyone's (admins), and close one |
 | `tpcloud host [check\|update]` | The server's version, and update it (admins) |
+| `tpcloud brain connect <name>` · `brain` · `brain revoke <grant>` | Connect an AI to your brain (its branches, whether it sees private notes, what it may write), printing its MCP address and token with the line for Claude Code, Codex or Gemini; list or disconnect them |
 | `tphome` | The house, over the network |
 | `tpcloud update` · `delete` | Update this command, or remove every trace of it, sign-ins included |
 
@@ -338,7 +349,7 @@ docker compose up -d --build
 OWNER_EMAIL=you@example.com OWNER_PASSWORD=... docker compose run --rm -e OWNER_EMAIL -e OWNER_PASSWORD auth python scripts/bootstrap.py
 ```
 
-Store runs behind the `store` profile and Home's control panel behind `home` (`COMPOSE_PROFILES=store,home`, plus `tunnel` for a Cloudflare Tunnel). tphome, if you want it, is cloned next to this folder and started after it, since tpcloud creates the `tpcloud_gateway` network its API joins.
+Store runs behind the `store` profile, Brain behind `brain` and Home's control panel behind `home` (`COMPOSE_PROFILES=store,brain,home`, plus `tunnel` for a Cloudflare Tunnel). tphome, if you want it, is cloned next to this folder and started after it, since tpcloud creates the `tpcloud_gateway` network its API joins.
 
 Beyond localhost the gateway only publishes what `.env` asks for: port 443 for your own domain or the home network, and, where tphome is installed, port 80 on the local network for nothing but `/firmware`, so its switches can download OTA updates.
 

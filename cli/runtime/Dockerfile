@@ -191,9 +191,10 @@ RUN arch=$([ "$TARGETARCH" = arm64 ] && echo aarch64 || echo x86_64) \
  && echo "$sum  /tmp/py.tar.gz" | sha256sum -c - && tar -xzf /tmp/py.tar.gz -C /opt && rm /tmp/py.tar.gz
 COPY tpcloud/services/auth/requirements.txt /req/auth.txt
 COPY tpcloud/services/store/requirements.txt /req/store.txt
+COPY tpcloud/services/brain/requirements.txt /req/brain.txt
 COPY tphome/api/requirements.txt /req/home.txt
 # Binary wheels only: nothing gets compiled on the way, so what's packed is what pip downloaded.
-RUN for svc in auth store home; do \
+RUN for svc in auth store home brain; do \
       /opt/python/bin/python3 -m pip install -q --no-compile --only-binary=:all: --target /opt/py/$svc -r /req/$svc.txt || exit 1; \
     done && find /opt/py -name "__pycache__" -prune -exec rm -rf {} +
 
@@ -233,10 +234,11 @@ COPY --from=web /src/setup/dist /runtime/web/setup
 COPY --from=web /src/trust/dist /runtime/web/trust
 COPY tpcloud/services/auth/app /runtime/code/auth
 COPY tpcloud/services/store/app /runtime/code/store/app
+COPY tpcloud/services/brain/app /runtime/code/brain/app
 COPY tphome/api/app /runtime/code/home
 COPY tpcloud/services/gateway/Caddyfile /runtime/Caddyfile
 # Slimmer: stdlib parts no service uses, unneeded symbols in the packages' native libraries, and
-# every file the three services' packages share stored once (hard links, which tar keeps).
+# every file the services' packages share stored once (hard links, which tar keeps).
 RUN rm -rf /runtime/python/lib/python3.12/ensurepip /runtime/python/lib/python3.12/idlelib \
       /runtime/python/lib/python3.12/tkinter /runtime/python/lib/python3.12/turtledemo \
       /runtime/python/lib/python3.12/test /runtime/python/lib/python3.12/lib2to3 \

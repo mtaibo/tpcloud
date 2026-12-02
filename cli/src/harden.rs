@@ -1,7 +1,7 @@
 //! Who owns what, and as whom things run. Applied on every start, so a server set up by an older
 //! version (or adopted from Docker with the clones' owners) ends up the same as a fresh one.
 //!
-//! - auth, home-api and cloudflared run as the system user `tpcloud` (no shell, no home), owning
+//! - auth, home-api, brain-api and cloudflared run as the system user `tpcloud` (no shell, no home), owning
 //!   only their own folders. store-api and the gateway stay root for now: Store writes the users'
 //!   files disk and runs the rsync mirror, and Caddy binds ports 80/443.
 //! - Databases and caches are readable by their owner only. Settings, logs and the supervisor's
@@ -92,6 +92,9 @@ pub fn secure_state() {
     set(&state.join("data/store"), 0o700, root);
     set(&state.join("data/auth"), 0o700, svc);
     chown_tree(&state.join("data/auth"), svc);
+    // Brain: every account's notes, in the clear like the rest for now; the service user's only.
+    set(&state.join("data/brain"), 0o700, svc);
+    chown_tree(&state.join("data/brain"), svc);
     set(&state.join("home"), 0o711, root);
     set(&state.join("home/home.env"), 0o640, group);
     set(&state.join("home/db"), 0o700, svc);

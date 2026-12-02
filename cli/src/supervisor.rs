@@ -79,7 +79,7 @@ fn spawn(service: &Service) -> Result<Child> {
 
 fn prepare(settings: &Settings) -> Result<()> {
     let state = paths::state_dir();
-    for dir in ["data/auth", "data/store", "home/db/firmwares", "home/mosquitto", "gateway-extra", "caddy", "logs", "run"] {
+    for dir in ["data/auth", "data/store", "data/brain", "home/db/firmwares", "home/mosquitto", "gateway-extra", "caddy", "logs", "run"] {
         std::fs::create_dir_all(state.join(dir))?;
     }
     std::fs::write(state.join("run/mosquitto.conf"), services::mosquitto_conf())?;

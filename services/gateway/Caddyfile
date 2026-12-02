@@ -3,6 +3,7 @@
 #   /login  /accounts  /           sign-in, account, dashboard
 #   /store  /share  /photos        Store (files, public share links, gallery)
 #   /home                          Home (tphome's control panel)
+#   /brain                         Brain (the second brain: its API, and /brain/mcp for AIs)
 #   /auth                          the auth API every client signs in against
 #
 # Every web app's files are built into this image and served from here; each module's API lives
@@ -195,6 +196,28 @@
 			header @home_api Cache-Control "no-store"
 			reverse_proxy @home_api {$TPCLOUD_HOME_UPSTREAM:home-api:8000}
 			import app home
+		}
+	}
+
+	# Brain, the second brain. /brain/mcp is where AIs connect: it skips the session check
+	# because MCP clients bring their own grant token, which brain-api checks on every request
+	# (the owner's session is never accepted there, so secret notes can't reach an AI). The API
+	# under /brain/api is the panel's and needs a session like everything else.
+	redir /brain /brain/ 308
+	handle /brain/* {
+		route {
+			@brain_mcp path /brain/mcp /brain/mcp/*
+			handle @brain_mcp {
+				uri strip_prefix /brain
+				header Cache-Control "no-store"
+				reverse_proxy {$TPCLOUD_BRAIN_UPSTREAM:brain-api:8000}
+			}
+			import protected
+			uri strip_prefix /brain
+			header /api/* Cache-Control "no-store"
+			reverse_proxy /api/* {$TPCLOUD_BRAIN_UPSTREAM:brain-api:8000}
+			# The panel (web/brain) comes in a later phase; until then the module is its API and MCP.
+			respond "Brain is on. Its panel isn't here yet: connect an AI at /brain/mcp." 200
 		}
 	}
 

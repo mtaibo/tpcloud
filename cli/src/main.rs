@@ -105,6 +105,11 @@ enum Command {
         /// The session's number, from the list.
         id: Option<i64>,
     },
+    /// Your second brain: connect an AI to it (MCP), see what's connected, revoke, import a history.
+    Brain {
+        #[command(subcommand)]
+        action: Option<BrainAction>,
+    },
     /// The host's TPCloud version (admins); `check` looks for a newer one, `update` installs it.
     Host {
         /// check or update
@@ -162,7 +167,7 @@ enum Command {
     /// Stop and start again (also picks up changed settings).
     Restart,
     #[cfg(feature = "host")]
-    /// A process's log: gateway, auth, store-api, home-api, mqtt-broker, cloudflared.
+    /// A process's log: gateway, auth, store-api, home-api, brain-api, mqtt-broker, cloudflared.
     Logs {
         /// The logs to show; every one when left out.
         services: Vec<String>,
@@ -259,12 +264,45 @@ enum SyncAction {
     Run,
 }
 
+#[derive(Subcommand)]
+enum BrainAction {
+    /// The AIs connected to your brain (the same as `tpcloud brain`).
+    List,
+    /// Connect an AI: makes its grant and token and shows how to add it to Claude Code, Codex or Gemini.
+    Connect {
+        /// What to call it, e.g. "Claude Code on the desktop".
+        name: String,
+        /// A branch it may read, e.g. 'projects/**' or 'udc/sistemas-operativos' (repeat for more; default projects/**, topics/**, udc/**).
+        #[arg(long)]
+        allow: Vec<String>,
+        /// A branch kept from it even inside an allowed one (repeat for more).
+        #[arg(long)]
+        deny: Vec<String>,
+        /// What it may write: none, append (captures and saved sessions), propose (changes you approve) or write.
+        #[arg(long, default_value = "append")]
+        write: String,
+        /// Let it see private notes too (secret ones never reach any AI).
+        #[arg(long)]
+        private: bool,
+        /// Let it change the brain's own rules (_system/).
+        #[arg(long)]
+        system: bool,
+        /// What kind of client it is (claude-code, codex, gemini, local…), shown in the panel.
+        #[arg(long, default_value = "other")]
+        kind: String,
+    },
+    /// Disconnect an AI: its tokens stop working at once.
+    Revoke { grant: String },
+    /// Start a new brain from a git bundle, keeping its whole history.
+    Import { bundle: std::path::PathBuf },
+}
+
 #[cfg(feature = "host")]
 #[derive(Subcommand)]
 enum ModuleAction {
     /// Which modules there are and which are on.
     List,
-    /// Turn a module on (store, home): needs sudo.
+    /// Turn a module on (store, home, brain): needs sudo.
     Enable { module: String },
     /// Turn a module off, keeping its data: needs sudo.
     Disable { module: String },
@@ -371,6 +409,14 @@ fn run() -> Result<()> {
             (Some("revoke"), Some(id)) => client::sessions(all, Some(id)),
             _ => anyhow::bail!("`tpcloud sessions [--all]` or `tpcloud sessions [--all] revoke <id>`"),
         },
+        Some(Command::Brain { action }) => match action {
+            None | Some(BrainAction::List) => client::brain::list(),
+            Some(BrainAction::Connect { name, allow, deny, write, private, system, kind }) => {
+                client::brain::connect_ai(client::brain::Connect { name, allow, deny, write, private, system, kind })
+            }
+            Some(BrainAction::Revoke { grant }) => client::brain::revoke(&grant),
+            Some(BrainAction::Import { bundle }) => client::brain::import(&bundle),
+        },
         Some(Command::Host { action }) => match action.as_deref() {
             None | Some("check") | Some("update") => client::host(action.as_deref()),
             Some(other) => anyhow::bail!("{other}? `tpcloud host`, `tpcloud host check` or `tpcloud host update`"),
@@ -476,7 +522,7 @@ fn run() -> Result<()> {
 #[cfg(feature = "host")]
 fn module_list() -> Result<()> {
     let on = install::modules();
-    for (name, what) in [("store", "files, photo backup and share links"), ("home", "blinds and lights, with tphome's switches")] {
+    for (name, what) in [("store", "files, photo backup and share links"), ("home", "blinds and lights, with tphome's switches"), ("brain", "the second brain: notes any AI reads and writes through MCP")] {
         let enabled = on.iter().any(|m| m == name);
         println!("  {} {:<6} {}", if enabled { ui::green("●") } else { ui::dim("○") }, name, ui::dim(what));
     }

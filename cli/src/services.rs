@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub const AUTH_PORT: u16 = 8401;
 pub const STORE_PORT: u16 = 8402;
 pub const HOME_PORT: u16 = 8403;
+pub const BRAIN_PORT: u16 = 8404;
 
 pub struct Service {
     pub name: &'static str,
@@ -229,6 +230,23 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         });
     }
 
+    // Brain: the vault (git), its index and the grants live in data/brain, owned by the service
+    // user like auth's data; it needs nothing else on the machine (git is done in Python).
+    if settings.has_module("brain") {
+        let mut env = base(rt.join("py/brain"));
+        env.insert("TPCLOUD_URL".into(), url.clone());
+        env.insert("AUTH_SERVICE_URL".into(), format!("http://127.0.0.1:{AUTH_PORT}"));
+        env.insert("DATA_DIR".into(), state.join("data/brain").display().to_string());
+        services.push(Service {
+            name: "brain-api",
+            program: python.clone(),
+            args: uvicorn("app.main:app", BRAIN_PORT, &rt.join("code/brain")),
+            env,
+            cwd: state.join("data/brain"),
+            user: harden::service_ids(),
+        });
+    }
+
     let (site, bind) = gateway_site(settings);
     let (ota_bind, ota_port) = split_publish(settings.get("TPCLOUD_OTA_PUBLISH").unwrap_or(""), ("127.0.0.1", 8081));
     let mut env = BTreeMap::new();
@@ -244,6 +262,7 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
     env.insert("TPCLOUD_AUTH_UPSTREAM".into(), format!("127.0.0.1:{AUTH_PORT}"));
     env.insert("TPCLOUD_STORE_UPSTREAM".into(), format!("127.0.0.1:{STORE_PORT}"));
     env.insert("TPCLOUD_HOME_UPSTREAM".into(), format!("127.0.0.1:{HOME_PORT}"));
+    env.insert("TPCLOUD_BRAIN_UPSTREAM".into(), format!("127.0.0.1:{BRAIN_PORT}"));
     env.insert("TPCLOUD_WEB_ROOT".into(), rt.join("web").display().to_string());
     // The main address's origin: the local sites let its pages read what they fetch there (the
     // home route, see the Caddyfile's `home_route`).

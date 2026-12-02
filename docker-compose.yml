@@ -90,6 +90,24 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
+  # ── Brain's API and MCP server: the second brain (COMPOSE_PROFILES=brain) ────────────────────
+
+  brain-api:
+    build: ./services/brain
+    container_name: brain-api
+    profiles: ["brain"]
+    environment:
+      - AUTH_SERVICE_URL=${AUTH_SERVICE_URL:-http://auth:8000}
+      - TPCLOUD_URL=${TPCLOUD_URL}
+      - DATA_DIR=/app/data
+    volumes:
+      - ${TPCLOUD_DATA:-./data}/brain:/app/data
+    networks:
+      - gateway
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
 networks:
   # Every module joins this one network to sit behind the gateway.
   gateway:
