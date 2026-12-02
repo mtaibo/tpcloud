@@ -152,6 +152,7 @@ class Access:
         }[g.write]
         private = "You can also see private notes." if g.ceiling == "private" else "Private notes are hidden from you."
         system = " You may edit `_system/`." if g.system else ""
-        files = f" Store files you may read: {', '.join(g.files)}." if g.files else " No Store files."
+        files = (" Store files: those in the folders of the branches you can see (`files_list` with `branch`)"
+                 + (f", plus {', '.join(g.files)}." if g.files else "."))
         repos = f" Repos you may read: {', '.join(g.repos)}." if g.repos else " No repos."
         return f"Access: {g.name}. Branches: {allow}{deny}. {private} {writes}{system}{files}{repos}"

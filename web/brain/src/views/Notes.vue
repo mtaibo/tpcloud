@@ -25,6 +25,63 @@ const history = ref([])
 const revision = reactive({ rev: '', text: '' })
 const content = ref(null)
 
+// A branch's files: the Store folders its `_index.md` is given, listed live, with what each file
+// is for (its `_files.md`) and a lock to keep any of them away from every AI.
+const files = ref(null)
+const filesError = ref('')
+const isIndex = computed(() => !!note.value && /(^|\/)_index\.md$/.test(note.value.path))
+const branchOf = path => path.split('/').slice(0, -1).join('/')
+const undescribed = computed(() => (files.value?.files || []).filter(f => !f.hidden && !f.purpose).length)
+async function loadFiles() {
+  files.value = null
+  filesError.value = ''
+  if (!isIndex.value) return
+  try { files.value = await get(`/branch-files?branch=${encodeURIComponent(branchOf(note.value.path))}`) } catch (e) { filesError.value = e.message }
+}
+watch(() => note.value?.path + '|' + note.value?.version, loadFiles)
+async function addFolder() {
+  const folder = await prompt({
+    title: t('Give this branch a folder', 'Dar una carpeta a esta rama'),
+    message: t('A folder of your Store, e.g. UDC/Q3/EC. The AIs that see this branch will find its files.', 'Una carpeta de tu Store, p. ej. UDC/Q3/EC. Las IA que ven esta rama encontrarán sus archivos.'),
+    value: '',
+    confirm: t('Give', 'Dar'),
+  })
+  if (!folder) return
+  try {
+    await send('PUT', '/branch-folders', { branch: branchOf(note.value.path), folder, linked: true })
+    await show(note.value.path)
+  } catch (e) { toast(e.message, 'warning') }
+}
+async function removeFolder(folder) {
+  if (!(await confirmDestructive(t(`Take ${folder} from this branch?`, `¿Quitar ${folder} de esta rama?`), t('The files stay in Store; the AIs stop finding them through this branch.', 'Los archivos siguen en Store; las IA dejan de encontrarlos por esta rama.'), t('Take back', 'Quitar')))) return
+  try {
+    await send('PUT', '/branch-folders', { branch: branchOf(note.value.path), folder, linked: false })
+    await show(note.value.path)
+  } catch (e) { toast(e.message, 'warning') }
+}
+async function toggleHidden(f) {
+  try {
+    await send('PUT', '/files/hidden', { path: f.path, hidden: !f.hidden })
+    f.hidden = !f.hidden
+    if (f.hidden) f.purpose = ''
+    toast(f.hidden ? t('Hidden from every AI', 'Oculto para todas las IA') : t('Visible to the AIs of this branch', 'Visible para las IA de esta rama'))
+  } catch (e) { toast(e.message, 'warning') }
+}
+async function editPurpose(f) {
+  const value = await prompt({
+    title: f.path.split('/').pop(),
+    message: t('What it is and what it’s for, in one line.', 'Qué es y para qué sirve, en una línea.'),
+    value: f.purpose || '',
+    confirm: t('Save', 'Guardar'),
+  })
+  if (value == null) return
+  try {
+    await send('PUT', '/files/purpose', { path: f.path, purpose: value })
+    f.purpose = value.trim()
+  } catch (e) { toast(e.message, 'warning') }
+}
+const fileSize = n => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`)
+
 const KEY = 'brain-open-folders'
 const open = reactive(new Set(load()))
 function load() {
@@ -271,6 +328,35 @@ onMounted(async () => {
             <span v-if="note.meta.by" class="footnote secondary">· {{ note.meta.by }}</span>
           </p>
           <div ref="content" class="markdown" @click="onContentClick" v-html="html" />
+          <section v-if="isIndex" class="files">
+            <div class="files-head">
+              <h2>{{ t('Files', 'Archivos') }}</h2>
+              <button type="button" class="btn btn-glass small" @click="addFolder"><Icon name="plus" :size="14" :weight="2.4" />{{ t('Give a folder', 'Dar una carpeta') }}</button>
+            </div>
+            <p v-if="filesError" class="callout danger">{{ filesError }}</p>
+            <p v-else-if="!files" class="tertiary"><Spinner :size="16" /></p>
+            <p v-else-if="!files.folders.length" class="footnote secondary">{{ t('This branch has no Store folders yet. Give it one and the AIs that see the branch will find its files, live: what you upload later shows up too.', 'Esta rama aún no tiene carpetas de Store. Dale una y las IA que ven la rama encontrarán sus archivos en vivo: lo que subas después también aparece.') }}</p>
+            <template v-else>
+              <div class="folders">
+                <span v-for="f in files.folders" :key="f.folder" class="chip folder-chip"><Icon name="folder" :size="13" />{{ f.folder }}
+                  <button type="button" :title="t('Take back', 'Quitar')" @click="removeFolder(f.folder)"><Icon name="xmark" :size="11" :weight="2.6" /></button></span>
+              </div>
+              <p class="footnote secondary">{{ t(`${files.files.length} files · ${undescribed} not described yet (an AI fills them in as it reads them) · the lock hides one from every AI`, `${files.files.length} archivos · ${undescribed} sin describir (una IA los completa al leerlos) · el candado oculta uno a todas las IA`) }}</p>
+              <ul class="file-list">
+                <li v-for="f in files.files" :key="f.path" :class="{ hidden: f.hidden }">
+                  <Icon name="pages" :size="16" class="tertiary" />
+                  <div class="file-main">
+                    <span class="file-name" :title="f.path">{{ f.path.slice(f.folder.length + 1) || f.name }}</span>
+                    <button type="button" class="file-purpose" :disabled="f.hidden" @click="editPurpose(f)">{{ f.hidden ? t('Hidden from the AIs', 'Oculto para las IA') : (f.purpose || t('Add what it is for…', 'Añadir para qué sirve…')) }}</button>
+                  </div>
+                  <span class="footnote tertiary">{{ fileSize(f.size) }}</span>
+                  <button type="button" class="icon-btn lock" :class="{ on: f.hidden }" :title="f.hidden ? t('Show to the AIs', 'Mostrar a las IA') : t('Hide from every AI', 'Ocultar a todas las IA')" @click="toggleHidden(f)">
+                    <Icon :name="f.hidden ? 'lock' : 'lock-open'" :size="15" :weight="2.2" />
+                  </button>
+                </li>
+              </ul>
+            </template>
+          </section>
           <footer v-if="note.links?.length || note.backlinks?.length" class="links">
             <div v-if="note.links?.length"><p class="footnote tertiary">{{ t('Links to', 'Enlaza con') }}</p>
               <button v-for="l in note.links" :key="l.path" type="button" class="chip" @click="go('notes', { path: l.path })">{{ l.title }}</button></div>
@@ -353,6 +439,23 @@ onMounted(async () => {
 .rev-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .rev-view pre { white-space: pre-wrap; font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; color: var(--label); }
 
+.files { margin-top: 30px; padding-top: 16px; border-top: 0.5px solid var(--separator); display: flex; flex-direction: column; gap: 10px; }
+.files-head { display: flex; align-items: center; justify-content: space-between; }
+.files-head h2 { font-size: 21px; font-weight: 700; }
+.folders { display: flex; flex-wrap: wrap; gap: 6px; }
+.folder-chip { gap: 6px; align-items: center; margin: 0; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; }
+.folder-chip button { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--label-2); }
+.folder-chip button:hover { background: var(--fill-2); }
+.file-list { list-style: none; margin: 0; padding: 0; border-radius: 14px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); overflow: hidden; }
+.file-list li { display: flex; align-items: center; gap: 10px; padding: 9px 12px; }
+.file-list li + li { border-top: 0.5px solid var(--separator); }
+.file-list li.hidden .file-name { color: var(--label-3); text-decoration: line-through; }
+.file-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.file-name { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-purpose { text-align: left; font-size: 12.5px; color: var(--label-2); overflow-wrap: anywhere; }
+.file-purpose:not(:disabled):hover { color: var(--accent); }
+.lock { width: 30px; height: 30px; color: var(--label-3); }
+.lock.on { color: var(--orange); }
 .markdown { font-size: 16px; line-height: 1.55; color: var(--label); overflow-wrap: anywhere; }
 .markdown :deep(h1) { font-size: 28px; line-height: 34px; font-weight: 700; margin: 6px 0 14px; }
 .markdown :deep(h2) { font-size: 21px; font-weight: 700; margin: 28px 0 10px; }

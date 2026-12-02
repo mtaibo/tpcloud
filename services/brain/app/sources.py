@@ -156,6 +156,24 @@ class Files:
                         "path": (folder + "/" if folder else "") + e["name"]})
         return out
 
+    async def walk(self, owner: str, folder: str, depth: int = 4, limit: int = 500) -> list[dict]:
+        """Every file under a folder (a few levels down, bounded), for a branch's file list."""
+        out: list[dict] = []
+        todo = [(folder.strip("/"), 0)]
+        while todo and len(out) < limit:
+            path, level = todo.pop(0)
+            try:
+                entries = await self.list(owner, path)
+            except SourceError:
+                continue
+            for e in entries:
+                if e["type"] == "directory":
+                    if level + 1 < depth:
+                        todo.append((e["path"], level + 1))
+                else:
+                    out.append(e)
+        return out[:limit]
+
     async def read(self, owner: str, path: str) -> tuple[str | None, dict]:
         """A file's text (cached) and its facts. None when it isn't text or a PDF."""
         path = path.strip("/")

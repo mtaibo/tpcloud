@@ -717,3 +717,95 @@ def test_ai_moves_notes_and_deletes_only_sorted_captures(brains, me):
         b.delete(appender, capture)
     with pytest.raises(Denied):
         b.move(appender, capture, "projects/x.md")
+
+
+# ── each branch's Store folders ──
+
+def test_branch_folders_open_their_files_to_whoever_sees_the_branch(brains, me):
+    b = seed(brains, me)
+    b.link_folder(me, "udc/ec", "UDC/Q3/EC")
+    assert "store:UDC/Q3/EC" in N.parse("udc/ec/_index.md", b.vault.read("udc/ec/_index.md")).sources
+    student, _ = ai(brains, name="Student", allow=["udc/ec/**"], write="write")
+    stranger, _ = ai(brains, name="Stranger", allow=["projects/**"], write="write")
+    assert b.file_allowed(student, "UDC/Q3/EC/p4/enunciado.pdf")
+    assert b.file_allowed(student, "UDC/Q3", is_dir=True)          # on the way there
+    assert not b.file_allowed(student, "UDC/Q3/SO/p1.pdf")
+    assert not b.file_allowed(stranger, "UDC/Q3/EC/p4/enunciado.pdf")
+    # Hidden by the owner: gone for every AI, still there for the owner.
+    b.hidden.set(OWNER, "UDC/Q3/EC/private", True)
+    assert not b.file_allowed(student, "UDC/Q3/EC/private/notes.pdf")
+    assert b.file_allowed(me, "UDC/Q3/EC/private/notes.pdf")
+    # What a file is for goes to the branch's _files.md and comes back with file_notes.
+    b.describe_file(student, "UDC/Q3/EC/p4/enunciado.pdf", "Enunciado de la sesión 4")
+    assert b.file_notes(student) == {"UDC/Q3/EC/p4/enunciado.pdf": "Enunciado de la sesión 4"}
+    b.describe_file(me, "UDC/Q3/EC/p5/enunciado.pdf", "Enunciado de la sesión 5")
+    assert len(b.file_notes(student)) == 2
+    with pytest.raises(Denied):
+        b.describe_file(stranger, "UDC/Q3/EC/p4/enunciado.pdf", "x")
+    # Hiding a described file takes its line out too.
+    b.hidden.set(OWNER, "UDC/Q3/EC/p5/enunciado.pdf", True)
+    b.forget_file(me, "UDC/Q3/EC/p5/enunciado.pdf")
+    assert list(b.file_notes(me)) == ["UDC/Q3/EC/p4/enunciado.pdf"]
+
+
+def test_an_ai_cannot_give_itself_store_folders(brains, me):
+    b = seed(brains, me)
+    writer, _ = ai(brains, name="Writer", allow=["**"], write="write")
+    b.write(writer, "projects/x/_index.md", "---\ntitle: X\nsources: ['store:Bank', 'repo:mtaibo/x']\n---\n\n# X\n")
+    assert N.parse("projects/x/_index.md", b.vault.read("projects/x/_index.md")).sources == ["repo:mtaibo/x"]
+    assert not b.file_allowed(writer, "Bank/statement.pdf")
+    with pytest.raises(Denied):
+        b.link_folder(writer, "projects/x", "Bank")
+    # A folder the owner gave stays when the AI rewrites the note.
+    b.link_folder(me, "projects/x", "Docs/X")
+    text = b.vault.read("projects/x/_index.md")
+    b.write(writer, "projects/x/_index.md", text.replace("# X", "# X\n\nMore."), N.version_of(text))
+    assert "store:Docs/X" in N.parse("projects/x/_index.md", b.vault.read("projects/x/_index.md")).sources
+
+
+def test_branch_files_over_mcp_and_the_panel(client, monkeypatch):
+    import httpx
+    import app.main as main
+    from app import sources
+    monkeypatch.setattr(sources, "STORE_SERVICE_URL", "http://store")
+    monkeypatch.setattr(sources, "INTERNAL_KEY", "k")
+    root = f"users/{OWNER}/UDC/Q3/EC"
+    listing = {root: [{"name": "p4", "type": "directory"}, {"name": "nuevo.pdf", "type": "file", "size": 10, "modified": 2}],
+               f"{root}/p4": [{"name": "enunciado.pdf", "type": "file", "size": 99, "modified": 1},
+                              {"name": "examen-resuelto.pdf", "type": "file", "size": 50, "modified": 1}]}
+
+    def handler(request):
+        path = request.url.params.get("path")
+        if request.url.path == "/api/files/list":
+            return httpx.Response(200, json={"path": path, "entries": listing.get(path, [])})
+        if request.url.path == "/api/files/search":
+            return httpx.Response(200, json={"results": [{"name": "examen-resuelto.pdf", "type": "file", "dir": f"{root}/p4", "size": 50}]})
+        return httpx.Response(404)
+
+    main.brains.files.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    owner = {"cookie": "session=ok"}
+    client.put("/api/note", headers=owner, json={"path": "udc/ec/_index.md", "content": "---\ntitle: EC\n---\n\n# EC\n"})
+    assert client.put("/api/branch-folders", headers=owner, json={"branch": "udc/ec", "folder": "UDC/Q3/EC"}).status_code == 200
+    g = client.post("/api/grants", headers=owner, json={"name": "ChatGPT", "allow": ["udc/**"], "write": "write"}).json()
+
+    def call(name, args):
+        res = rpc(client, g["token"], "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res, "".join(c.get("text", "") for c in res["content"])
+
+    _, text = call("files_list", {"branch": "udc/ec"})
+    assert "UDC/Q3/EC/p4/enunciado.pdf" in text and "UDC/Q3/EC/nuevo.pdf" in text and "not described yet" in text
+    res, text = call("describe_file", {"path": "UDC/Q3/EC/p4/enunciado.pdf", "purpose": "Enunciado de la sesión 4"})
+    assert not res.get("isError"), text
+    _, text = call("files_list", {"branch": "udc/ec"})
+    assert "enunciado.pdf` (99 B): Enunciado de la sesión 4" in text
+    # The owner hides the solved exam: gone from lists, search and reads.
+    client.put("/api/files/hidden", headers=owner, json={"path": "UDC/Q3/EC/p4/examen-resuelto.pdf", "hidden": True})
+    _, text = call("files_list", {"branch": "udc/ec"})
+    assert "examen-resuelto" not in text
+    _, text = call("files_search", {"query": "examen", "branch": "udc/ec"})
+    assert "examen-resuelto" not in text
+    res, text = call("files_read", {"path": "UDC/Q3/EC/p4/examen-resuelto.pdf"})
+    assert res.get("isError")
+    panel = client.get("/api/branch-files?branch=udc/ec", headers=owner).json()
+    assert {f["path"]: f["hidden"] for f in panel["files"]}["UDC/Q3/EC/p4/examen-resuelto.pdf"] is True
+    assert {f["path"]: f["purpose"] for f in panel["files"]}["UDC/Q3/EC/p4/enunciado.pdf"] == "Enunciado de la sesión 4"

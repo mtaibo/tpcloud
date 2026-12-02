@@ -69,6 +69,9 @@ and their thinking. Treat it as theirs, not yours.
   saved conversation, and `_index.md` keeps the timeline of their views.
 - `journal/YYYY/MM/` dated entries.
 - A folder's `_index.md` is its summary: keep it short and current when you change the folder.
+- Files (PDFs, statements, slides) stay in the owner's Store, never pasted into notes: a branch is
+  given Store folders, `files_list` with the branch shows them live, `files_read` reads one. Once
+  you've read a file nobody described, say what it's for with `describe_file`.
 
 See [[Note format]] for the header every note can carry.
 """

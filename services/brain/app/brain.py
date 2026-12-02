@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from . import branchfiles as BF
 from . import notes as N
 from .access import ORDER, Access
 from .grants import Grants
@@ -74,6 +75,7 @@ class Brain:
         root.mkdir(parents=True, exist_ok=True)
         self.vault = Vault(root / "vault")
         self.index = Index(root / "index.db", self.vault)
+        self.hidden = BF.Hidden(grants.db, grants.lock)
 
     # ── helpers ──
 
@@ -385,6 +387,16 @@ class Brain:
                     meta[key] = old.meta[key]
             if not access.is_owner and ORDER.get(new.sensitivity, 1) < ORDER.get(old.sensitivity, 1):
                 meta["sensitivity"] = old.sensitivity  # an AI can raise sensitivity, never lower it
+        if not access.is_owner:
+            # A Store folder in `sources` opens its files to every AI that sees the note, so only the
+            # owner gives one: an AI can keep or drop the ones there, never add a new one.
+            before = set(BF.store_folders(N.parse(path, old_text).sources)) if old_text is not None else set()
+            src = [x for x in new.sources if not x.startswith("store:") or x[len("store:"):].strip().strip("/") in before]
+            if src != new.sources:
+                if src:
+                    meta["sources"] = src
+                else:
+                    meta.pop("sources", None)
         meta.setdefault("id", N.new_id())
         meta.setdefault("created", N.today())
         meta["updated"] = N.today()
@@ -496,6 +508,120 @@ class Brain:
         self.index.sync([src, dst])
         self._log(access, "move", [src, dst], message or "")
         return WriteResult(dst, "written", N.version_of(new), commit)
+
+    # ── each branch's files (Store folders named in a note's `sources`) ──
+
+    def branch_folders(self, access: Access, branch: str | None = None) -> list[dict]:
+        """[{branch, folder, note}] for the notes the caller sees whose `sources` name Store folders;
+        with `branch`, only that branch and the ones inside it."""
+        out = []
+        b0 = (branch or "").strip("/")
+        for r in self.index.all():
+            if not self._visible(access, r):
+                continue
+            folders = BF.store_folders(json.loads(r["sources"] or "[]"))
+            if not folders:
+                continue
+            b = _folder(r["path"])
+            if branch is not None and b0 and not (b == b0 or b.startswith(b0 + "/")):
+                continue
+            out.extend({"branch": b, "folder": f, "note": r["path"]} for f in folders)
+        return out
+
+    def file_allowed(self, access: Access, path: str, is_dir: bool = False,
+                     links: list[dict] | None = None, hidden: list[str] | None = None) -> bool:
+        """Whether the caller may see a Store file or folder: the owner always; an AI if it's inside a
+        folder given to a branch it can see (or its grant's own `files` patterns), and not hidden."""
+        if access.is_owner:
+            return True
+        path = path.strip("/")
+        if self.hidden.covers(self.owner, path, hidden):
+            return False
+        if access.can_file(path):
+            return True
+        if is_dir and access.grant is not None and any(p.strip("/").startswith(path + "/") for p in access.grant.files):
+            return True  # a folder on the way to (or holding) one its own patterns allow
+        for link in links if links is not None else self.branch_folders(access):
+            if BF.under(path, link["folder"]):
+                return True
+            if is_dir and link["folder"].startswith(path + "/"):
+                return True  # a folder on the way to one it may see
+        return False
+
+    def file_notes(self, access: Access) -> dict[str, str]:
+        """{path: purpose} from every `_files.md` the caller sees."""
+        out: dict[str, str] = {}
+        for r in self.index.all():
+            if r["path"].rsplit("/", 1)[-1] == BF.FILES_NOTE and self._visible(access, r):
+                out.update(BF.parse_table(N.parse(r["path"], self.vault.read(r["path"]) or "").body))
+        return out
+
+    def _files_note_for(self, access: Access, path: str) -> tuple[str, str, list[str]]:
+        """(branch, its _files.md path, its folders) for the branch whose folder holds `path` most closely."""
+        links = [l for l in self.branch_folders(access) if BF.under(path, l["folder"])]
+        if not links:
+            raise Denied(f"`{path}` isn't in any branch's folders. Give the branch that folder first "
+                         "(the owner adds `store:<folder>` to its sources).")
+        best = max(links, key=lambda l: (len(l["folder"]), len(l["branch"])))
+        branch = best["branch"]
+        folders = sorted({l["folder"] for l in self.branch_folders(access) if l["branch"] == branch})
+        return branch, (f"{branch}/{BF.FILES_NOTE}" if branch else BF.FILES_NOTE), folders
+
+    def describe_file(self, access: Access, path: str, purpose: str, message: str | None = None) -> WriteResult:
+        """Write what a file is for into its branch's `_files.md` (made if missing)."""
+        path = path.strip().strip("/")
+        if not self.file_allowed(access, path):
+            raise Denied(f"You can't see `{path}` in the owner's files.")
+        branch, note_path, folders = self._files_note_for(access, path)
+        old = self.vault.read(note_path)
+        body = N.parse(note_path, old).body if old else ""
+        rows = BF.parse_table(body)
+        rows[path] = " ".join((purpose or "").split())
+        text = BF.render_table(self._title_of(branch) if branch else "Brain", folders, rows, BF.split_note(body))
+        return self.write(access, note_path, text, N.version_of(old) if old else None,
+                          message or f"docs: what {path.rsplit('/', 1)[-1]} is for")
+
+    def forget_file(self, access: Access, path: str) -> None:
+        """Take a (now hidden) file or folder out of every `_files.md`, so its name isn't shown either."""
+        path = path.strip("/")
+        for r in self.index.all():
+            if r["path"].rsplit("/", 1)[-1] != BF.FILES_NOTE:
+                continue
+            old = self.vault.read(r["path"]) or ""
+            body = N.parse(r["path"], old).body
+            rows = BF.parse_table(body)
+            keep = {p: v for p, v in rows.items() if not BF.under(p, path)}
+            if len(keep) != len(rows):
+                branch = _folder(r["path"])
+                folders = sorted({l["folder"] for l in self.branch_folders(access) if l["branch"] == branch})
+                self.write(access, r["path"], BF.render_table(self._title_of(branch) if branch else "Brain", folders, keep,
+                                                              BF.split_note(body)),
+                           N.version_of(old), f"docs: hide {path} from the files list")
+
+    def link_folder(self, access: Access, branch: str, folder: str, linked: bool = True) -> WriteResult:
+        """Give a branch a Store folder (or take it back): its `_index.md`'s `sources` gain `store:<folder>`."""
+        if not access.is_owner:
+            raise Denied("Only the owner gives a branch its Store folders. Ask with `request_access`.")
+        branch = branch.strip("/")
+        folder = folder.strip().strip("/")
+        if not folder or ".." in folder.split("/"):
+            raise BrainError("Name a folder of your Store, e.g. 'UDC/Q3/EC'.")
+        path = f"{branch}/_index.md" if branch else "_index.md"
+        old = self.vault.read(path)
+        note = N.parse(path, old) if old else N.Note(path=path, meta={"title": branch.rsplit("/", 1)[-1] or "Brain"},
+                                                     body=f"# {branch.rsplit('/', 1)[-1] or 'Brain'}\n")
+        sources = [s for s in note.sources if s != f"store:{folder}"]
+        if linked:
+            sources.append(f"store:{folder}")
+        meta = dict(note.meta)
+        if sources:
+            meta["sources"] = sources
+        else:
+            meta.pop("sources", None)
+        text = N.Note(path=path, meta=meta, body=note.body).render()
+        verb = "give" if linked else "take back"
+        return self.write(access, path, text, N.version_of(old) if old else None,
+                          f"docs: {verb} {folder} {'to' if linked else 'from'} {branch or 'the brain'}")
 
     def revert(self, access: Access, path: str, rev: str) -> WriteResult:
         """Bring a note back to how it was at `rev` (as a new change, so nothing is lost)."""

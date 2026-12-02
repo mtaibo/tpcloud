@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import mcp_server, owners
+from . import branchfiles as BF, mcp_server, owners
 from .access import Access
 from .auth import get_current_user
 from .brain import Brains, BrainError, Conflict, Denied, NotFound
@@ -551,6 +551,64 @@ async def files_list(path: str = "", access: Access = Depends(owner)):
 @app.get("/api/files/search")
 async def files_search(q: str, path: str = "", access: Access = Depends(owner)):
     return await brains.files.search(access.owner, q, path)
+
+
+class HiddenIn(BaseModel):
+    path: str
+    hidden: bool
+
+
+class PurposeIn(BaseModel):
+    path: str
+    purpose: str
+
+
+class FolderIn(BaseModel):
+    branch: str
+    folder: str
+    linked: bool = True
+
+
+@app.get("/api/branch-files")
+async def branch_files(branch: str = "", access: Access = Depends(owner)):
+    """A branch's Store folders and every file in them, with what each is for and whether it's hidden."""
+    brain = brain_of(access)
+    links = [l for l in brain.branch_folders(access, branch) if l["branch"] == branch.strip("/")]
+    hidden = brain.hidden.list(access.owner)
+    notes = brain.file_notes(access)
+    files = []
+    for folder in dict.fromkeys(l["folder"] for l in links):
+        try:
+            entries = await brains.files.walk(access.owner, folder)
+        except SourceError as e:
+            raise HTTPException(502, str(e))
+        for e in entries:
+            files.append({**e, "folder": folder, "purpose": notes.get(e["path"].strip("/"), ""),
+                          "hidden": any(BF.under(e["path"], h) for h in hidden)})
+    return {"branch": branch.strip("/"), "folders": [{"folder": l["folder"], "note": l["note"]} for l in links],
+            "files": files, "hidden": [h for h in hidden if any(BF.under(h, l["folder"]) for l in links)]}
+
+
+@app.put("/api/files/hidden")
+def set_hidden(body: HiddenIn, access: Access = Depends(owner)):
+    brain = brain_of(access)
+    try:
+        brain.hidden.set(access.owner, body.path, body.hidden)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if body.hidden:
+        brain.forget_file(access, body.path)
+    return {"ok": True}
+
+
+@app.put("/api/files/purpose")
+def set_purpose(body: PurposeIn, access: Access = Depends(owner)):
+    return brain_of(access).describe_file(access, body.path, body.purpose).__dict__
+
+
+@app.put("/api/branch-folders")
+def set_branch_folder(body: FolderIn, access: Access = Depends(owner)):
+    return brain_of(access).link_folder(access, body.branch, body.folder, body.linked).__dict__
 
 
 # ── share links (public) and their management ──
