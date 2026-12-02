@@ -96,7 +96,7 @@ Home automation with my own Wi-Fi switches for lights and blinds: firmware, MQTT
 <td width="50%" valign="top">
 
 ### 🧠 [`services/brain`](services/brain/)
-A second brain: everything about me, my projects and my thinking, as Markdown notes under git on my own server, read and written by any AI (Claude, ChatGPT, Gemini, local models) through MCP. Apps connect by signing in (OAuth, with a consent screen where I choose what they see), tools with a token. Each AI only sees the branches I give it and asks me for more from the panel, `secret` notes reach none of them, every change is a commit I can undo, and «save progress» in any chat leaves a summary of what I decided. Its panel, [`web/brain`](web/brain/), draws it all as a graph whose folders open and close.
+A second brain: everything about me, my projects and my thinking, as Markdown notes under git on my own server, read and written by any AI (Claude, ChatGPT, Gemini, local models) through MCP. Apps connect by signing in (OAuth, with a consent screen where I choose what they see), tools with a token. Each AI only sees the branches I give it and asks me for more from the panel, and can also read my files and my repos live where I let it (the statement of a practice, its code, its last commits), `secret` notes reach none of them, every change is a commit I can undo, and «save progress» in any chat leaves a summary of what I decided. Its panel, [`web/brain`](web/brain/), draws it all as a graph whose folders open and close.
 
 **Python · FastAPI · MCP · OAuth 2.1 · git (dulwich) · SQLite FTS5 · Vue 3 · sigma.js**
 
@@ -320,6 +320,7 @@ On Linux it first asks whether this computer signs in to a cloud or *is* one (th
 | `tpcloud users [add\|remove\|admin]` | Accounts (admins) |
 | `tpcloud sessions [--all] [revoke <id>]` | Your sessions, or everyone's (admins), and close one |
 | `tpcloud host [check\|update]` | The server's version, and update it (admins) |
+| `tpcloud brain setup-agents` · `brain sync` · `brain mcp` | Connect every AI tool on this computer (Claude Code, Codex, Gemini CLI) to your brain through a local MCP, writing their instructions; keep a Markdown copy of it in `~/Brain` |
 | `tpcloud brain connect <name>` · `brain` · `brain revoke <grant>` | Connect an AI to your brain (its branches, whether it sees private notes, what it may write), printing its MCP address and token with the line for Claude Code, Codex or Gemini; list or disconnect them |
 | `tphome` | The house, over the network |
 | `tpcloud update` · `delete` | Update this command, or remove every trace of it, sign-ins included |

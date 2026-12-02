@@ -13,15 +13,21 @@ import Notes from './views/Notes.vue'
 import Connections from './views/Connections.vue'
 import Requests from './views/Requests.vue'
 import Consent from './views/Consent.vue'
+import Sources from './views/Sources.vue'
+import Shares from './views/Shares.vue'
+import Me from './views/Me.vue'
 
 const screens = computed(() => [
   { id: 'home', icon: 'house', name: t('Overview', 'Inicio') },
   { id: 'graph', icon: 'network', name: t('Graph', 'Grafo') },
   { id: 'notes', icon: 'pages', name: t('Notes', 'Notas') },
-  { id: 'connections', icon: 'link', name: t('Connections', 'Conexiones') },
+  { id: 'me', icon: 'person', name: t('You', 'Yo'), wide: true },
+  { id: 'sources', icon: 'server', name: t('Sources', 'Fuentes'), wide: true },
+  { id: 'shares', icon: 'link', name: t('Links', 'Enlaces'), wide: true },
+  { id: 'connections', icon: 'key', name: t('Connections', 'Conexiones') },
   { id: 'requests', icon: 'bolt', name: t('Requests', 'Peticiones'), badge: state.status?.pending || 0 },
 ])
-const views = { home: Home, graph: Graph, notes: Notes, connections: Connections, requests: Requests }
+const views = { home: Home, graph: Graph, notes: Notes, me: Me, sources: Sources, shares: Shares, connections: Connections, requests: Requests }
 const current = computed(() => views[route.view] || Home)
 
 onMounted(async () => {
@@ -60,7 +66,7 @@ onMounted(async () => {
     </main>
 
     <nav class="tabbar glass">
-      <button v-for="s in screens" :key="s.id" type="button" :class="{ active: route.view === s.id }" @click="go(s.id)">
+      <button v-for="s in screens.filter(x => !x.wide)" :key="s.id" type="button" :class="{ active: route.view === s.id }" @click="go(s.id)">
         <Icon :name="s.icon" :size="22" :weight="1.9" />
         <span>{{ s.name }}</span>
         <i v-if="s.badge" class="dot" />

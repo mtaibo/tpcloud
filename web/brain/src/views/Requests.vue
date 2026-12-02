@@ -10,6 +10,7 @@ import { openNote } from '../router.js'
 import { refreshStatus } from '../state.js'
 
 const items = ref([])
+const inbox = ref([])
 const loading = ref(true)
 const busy = ref('')
 
@@ -24,11 +25,26 @@ function what(p) {
     ceiling: t('See your private notes', 'Ver tus notas privadas'),
     write: t(`Write: ${value}`, `Escribir: ${value}`),
     system: t('Change the brain’s rules (_system)', 'Cambiar las reglas del cerebro (_system)'),
+    files: t(`Read your files in ${value}`, `Leer tus archivos de ${value}`),
+    repos: t(`Read the repo ${value}`, `Leer el repo ${value}`),
   }[kind] || p.path
 }
 
 async function load() {
-  try { items.value = await get('/proposals') } finally { loading.value = false }
+  try {
+    const [p, tree] = await Promise.all([get('/proposals'), get('/tree')])
+    items.value = p
+    inbox.value = tree.filter(n => n.path.startsWith('inbox/') && n.path !== 'inbox/_index.md')
+  } finally { loading.value = false }
+}
+
+async function removeCapture(n) {
+  try {
+    const note = await get(`/note?path=${encodeURIComponent(n.path)}`)
+    await send('DELETE', `/note?path=${encodeURIComponent(n.path)}&version=${note.version}`)
+    toast(t('Deleted (still in the history)', 'Borrada (sigue en el historial)'))
+    load()
+  } catch (e) { toast(e.message, 'warning') }
 }
 
 async function approve(p, duration) {
@@ -69,7 +85,20 @@ onMounted(load)
       <p class="subheadline secondary">{{ t('What the AIs ask of you: permissions, changes and things they learnt about you.', 'Lo que te piden las IAs: permisos, cambios y cosas que han aprendido de ti.') }}</p>
     </header>
 
-    <div v-if="!loading && !items.length" class="empty">
+    <section v-if="inbox.length">
+      <h2 class="section-header">{{ t('Inbox', 'Inbox') }}</h2>
+      <article v-for="n in inbox" :key="n.path" class="card req">
+        <p class="who"><b>{{ n.title }}</b></p>
+        <p class="reason">{{ n.summary }}</p>
+        <p class="footnote tertiary">{{ n.updated }}{{ n.status === 'superseded' ? ' · ' + t('processed', 'procesada') : '' }}</p>
+        <div class="buttons">
+          <button type="button" class="btn btn-bordered small" @click="openNote(n.path)">{{ t('Open', 'Abrir') }}</button>
+          <button type="button" class="btn btn-plain small danger" @click="removeCapture(n)">{{ t('Delete', 'Borrar') }}</button>
+        </div>
+      </article>
+    </section>
+
+    <div v-if="!loading && !items.length && !inbox.length" class="empty">
       <Icon name="check-circle" :size="40" />
       <p>{{ t('Nothing waiting for you.', 'No hay nada esperándote.') }}</p>
     </div>

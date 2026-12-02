@@ -18,11 +18,11 @@ const grants = ref([])
 const loading = ref(true)
 const detail = ref(null)
 const activity = ref([])
-const edit = reactive({ name: '', allow: '', deny: '', ceiling: 'normal', write: 'append', system: false })
+const edit = reactive({ name: '', allow: '', deny: '', ceiling: 'normal', write: 'append', system: false, files: '', repos: '' })
 const busy = ref(false)
 const creating = ref(false)
 const created = ref(null)
-const form = reactive({ name: '', kind: 'claude-code', allow: 'projects/**\ntopics/**\nudc/**', deny: '', ceiling: 'normal', write: 'append', system: false })
+const form = reactive({ name: '', kind: 'claude-code', allow: 'projects/**\ntopics/**\nudc/**', deny: '', ceiling: 'normal', write: 'append', system: false, files: '', repos: '' })
 
 const active = computed(() => grants.value.filter(g => g.active))
 const revoked = computed(() => grants.value.filter(g => !g.active).slice(0, 10))
@@ -52,6 +52,8 @@ function summary(g) {
   parts.push(writeOptions.value.find(o => o.value === g.write)?.label || g.write)
   if (g.ceiling === 'private') parts.push(t('private too', 'también privadas'))
   if (g.system) parts.push(t('may edit the rules', 'puede editar las reglas'))
+  if (g.files?.length) parts.push(t(`files: ${g.files.join(', ')}`, `archivos: ${g.files.join(', ')}`))
+  if (g.repos?.length) parts.push(t(`repos: ${g.repos.join(', ')}`, `repos: ${g.repos.join(', ')}`))
   if (g.elevations?.length) parts.push(t(`${g.elevations.length} temporary`, `${g.elevations.length} temporales`))
   return parts.join(' · ')
 }
@@ -66,7 +68,8 @@ async function load() {
 
 async function open(g) {
   detail.value = g
-  Object.assign(edit, { name: g.name, allow: g.allow.join('\n'), deny: g.deny.join('\n'), ceiling: g.ceiling, write: g.write, system: g.system })
+  Object.assign(edit, { name: g.name, allow: g.allow.join('\n'), deny: g.deny.join('\n'), ceiling: g.ceiling, write: g.write, system: g.system,
+    files: (g.files || []).join('\n'), repos: (g.repos || []).join('\n') })
   activity.value = []
   activity.value = await get(`/activity?grant=${g.id}&limit=60`)
 }
@@ -76,6 +79,7 @@ async function saveDetail() {
   try {
     await send('PATCH', `/grants/${detail.value.id}`, {
       name: edit.name, allow: lines(edit.allow), deny: lines(edit.deny), ceiling: edit.ceiling, write: edit.write, system: edit.system,
+      files: lines(edit.files), repos: lines(edit.repos),
     })
     toast(t('Saved', 'Guardado'))
     detail.value = null
@@ -104,7 +108,7 @@ async function dropElevation(e) {
 
 function startCreate() {
   created.value = null
-  Object.assign(form, { name: '', kind: 'claude-code', allow: 'projects/**\ntopics/**\nudc/**', deny: '', ceiling: 'normal', write: 'append', system: false })
+  Object.assign(form, { name: '', kind: 'claude-code', allow: 'projects/**\ntopics/**\nudc/**', deny: '', ceiling: 'normal', write: 'append', system: false, files: '', repos: '' })
   creating.value = true
 }
 
@@ -113,7 +117,7 @@ async function create() {
   try {
     const g = await send('POST', '/grants', {
       name: form.name.trim(), kind: form.kind, allow: lines(form.allow), deny: lines(form.deny),
-      ceiling: form.ceiling, write: form.write, system: form.system,
+      ceiling: form.ceiling, write: form.write, system: form.system, files: lines(form.files), repos: lines(form.repos),
     })
     created.value = g
     await load()
@@ -146,6 +150,9 @@ const ACTIONS = {
   context: ['Read a branch', 'Leyó una rama'], remember: ['Captured', 'Capturó'], save_session: ['Saved a session', 'Guardó una sesión'],
   write: ['Wrote', 'Escribió'], propose: ['Proposed a change', 'Propuso un cambio'], request_access: ['Asked for access', 'Pidió acceso'],
   access_given: ['Was given access', 'Recibió acceso'], connect: ['Connected', 'Se conectó'],
+  files_list: ['Listed files', 'Listó archivos'], files_search: ['Searched files', 'Buscó archivos'], files_read: ['Read a file', 'Leyó un archivo'],
+  repos: ['Listed repos', 'Listó repos'], repo_read: ['Read code', 'Leyó código'], repo_search: ['Searched code', 'Buscó en el código'],
+  repo_log: ['Read a repo’s history', 'Leyó el historial de un repo'], upcoming: ['Checked deadlines', 'Miró las entregas'],
 }
 const actionName = a => t(...(ACTIONS[a] || [a, a]))
 
@@ -190,6 +197,10 @@ onMounted(async () => {
         <div class="field"><span>{{ t('What it may write', 'Qué puede escribir') }}</span><Segmented v-model="edit.write" :options="writeOptions" />
           <p class="footnote secondary">{{ writeHelp[edit.write] }}</p></div>
         <div class="field row-toggle"><span>{{ t('May change the brain’s rules (_system)', 'Puede cambiar las reglas del cerebro (_system)') }}</span><Toggle v-model="edit.system" /></div>
+        <label class="field"><span>{{ t('Store folders it may read (one per line)', 'Carpetas de Store que puede leer (una por línea)') }}</span>
+          <textarea v-model="edit.files" rows="2" placeholder="UDC/**" /></label>
+        <label class="field"><span>{{ t('Repos it may read', 'Repos que puede leer') }}</span>
+          <textarea v-model="edit.repos" rows="2" placeholder="udc-*" /></label>
 
         <ListSection v-if="detail.elevations?.length" :header="t('Temporary permissions', 'Permisos temporales')" icons>
           <ListRow v-for="e in detail.elevations" :key="e.id" icon="clock" tint="orange" :title="`${e.kind}: ${e.value}`"
@@ -226,6 +237,10 @@ onMounted(async () => {
         <div class="field"><span>{{ t('What it may write', 'Qué puede escribir') }}</span><Segmented v-model="form.write" :options="writeOptions" />
           <p class="footnote secondary">{{ writeHelp[form.write] }}</p></div>
         <div class="field row-toggle"><span>{{ t('May change the brain’s rules (_system)', 'Puede cambiar las reglas del cerebro (_system)') }}</span><Toggle v-model="form.system" /></div>
+        <label class="field"><span>{{ t('Store folders it may read (one per line)', 'Carpetas de Store que puede leer (una por línea)') }}</span>
+          <textarea v-model="form.files" rows="2" placeholder="UDC/**" /></label>
+        <label class="field"><span>{{ t('Repos it may read', 'Repos que puede leer') }}</span>
+          <textarea v-model="form.repos" rows="2" placeholder="*" /></label>
       </template>
       <template v-else>
         <p class="callout pad">{{ t('Copy the token now: it isn’t shown again. Whoever has it gets this access, so keep it like a password.', 'Copia el token ahora: no se vuelve a mostrar. Quien lo tenga obtiene este acceso, así que guárdalo como una contraseña.') }}</p>
