@@ -76,6 +76,9 @@ const steps = computed(() => {
   if (os === 'mac') return [
     t('Click «Download the profile».', 'Pulsa «Descargar el perfil».'),
     t('System Settings → General → Device Management (or Privacy & Security → Profiles): open it and click Install.', 'Ajustes del Sistema → General → Gestión de dispositivos (o Privacidad y seguridad → Perfiles): ábrelo y pulsa Instalar.'),
+    // A profile installed by hand trusts the certificate for everything but websites: only device
+    // management can do that part, as with the iPhone's «full trust» switch.
+    t('Keychain Access → System → Certificates: double-click «Caddy Local Authority», open Trust and set Secure Sockets Layer (SSL) to «Always Trust».', 'Acceso a Llaveros → Sistema → Certificados: haz doble clic en «Caddy Local Authority», abre Confiar y pon Secure Sockets Layer (SSL) en «Confiar siempre».'),
     t('Come back here: it opens by itself.', 'Vuelve aquí: se abre solo.'),
   ]
   if (os === 'android') return [
