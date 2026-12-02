@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 
 import Icon from '@ui/Icon.vue'
 import Spinner from '@ui/Spinner.vue'
 import Toggle from '@ui/Toggle.vue'
+import { toast } from '@ui/dialog.js'
 import { t } from '@ui/i18n.js'
 
 import { get } from '../api.js'
@@ -43,6 +44,11 @@ let rot = tilt()         // the view's rotation, a 3×3 matrix (row-major)
 let extent = 600
 let lastTouch = -1e9     // when the person last turned the map (the slow spin waits after it)
 let lastFrame = 0
+const spin = { yaw: 0, pitch: 0, vyaw: 0, vpitch: 0 }  // drag still to apply, and the throw after release
+let pivotId = '_index.md'                           // what the map turns around (right-click a node)
+let pivot = { x: 0, y: 0, z: 0 }                    // where that is now (glides to a new one)
+const fullscreen = ref(false)
+const canFullscreen = typeof document !== 'undefined' && !!document.documentElement.requestFullscreen
 const FOCAL = 1700
 const phase = new Map()  // each node's own breathing
 const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -94,14 +100,6 @@ const counts = computed(() => {
   const c = new Map()
   for (const n of notes.value) for (const a of ancestors(n.id)) c.set(a, (c.get(a) || 0) + 1)
   return c
-})
-const legend = computed(() => {
-  const seen = new Map()
-  for (const n of notes.value) {
-    const b = n.id.includes('/') ? n.id.split('/')[0] : ''
-    if (b) seen.set(b, { tint: tintOf(n.id), count: (seen.get(b)?.count || 0) + 1 })
-  }
-  return [...seen.entries()].sort().map(([id, v]) => ({ id, name: folderName(id), ...v }))
 })
 const suggestions = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -287,7 +285,7 @@ function sync(animate = true) {
   // What the projection scales or fades every frame starts from these.
   // Sigma sizes are in pixels: on a phone the same nodes would crowd the screen.
   const shrink = Math.min(1, Math.pow((box.value?.clientWidth || 900) / 900, 0.7))
-  for (const a of want.values()) Object.assign(a, { size0: a.size * shrink, color0: a.color, border0: a.borderColor, halo0: a.haloColor, label0: a.label })
+  for (const a of want.values()) Object.assign(a, { haloSize0: a.haloSize, size0: a.size * shrink, color0: a.color, border0: a.borderColor, halo0: a.haloColor, label0: a.label })
 
   // Nodes: drop what's gone, add what's new at its parent's place, then glide everyone.
   const from = new Map()
@@ -363,7 +361,32 @@ function step(now) {
     }
     if (k >= 1) glideState = null
   }
+  // The drag is applied smoothly (a share of what's left each frame), and when the button is let
+  // go the map keeps turning a little and slows down, like something with weight.
+  const take = 1 - Math.exp(-dt * 22)
+  let yaw = spin.yaw * take
+  let pitch = spin.pitch * take
+  spin.yaw -= yaw
+  spin.pitch -= pitch
+  if (turning) {
+    // The throw is how fast it was turning in the last moments, capped so a flick never spins it
+    // round (about a third of a turn at most after letting go).
+    const cap = v => Math.max(-3, Math.min(3, v))
+    if (dt > 0) { spin.vyaw = cap(spin.vyaw * 0.75 + (yaw / dt) * 0.25); spin.vpitch = cap(spin.vpitch * 0.75 + (pitch / dt) * 0.25) }
+  } else if (!calm && (Math.abs(spin.vyaw) > 0.01 || Math.abs(spin.vpitch) > 0.01)) {
+    yaw += spin.vyaw * dt
+    pitch += spin.vpitch * dt
+    const decay = Math.exp(-dt * 4)
+    spin.vyaw *= decay
+    spin.vpitch *= decay
+    lastTouch = now
+  }
+  if (yaw || pitch) rot = matmul(rotX(pitch), matmul(rotY(yaw), rot))
   if (!calm && !turning && !hovered && !selected.value && now - lastTouch > 6000) rot = matmul(rotY(dt * 0.12), rot)
+  // The centre glides to the node it turns around.
+  const target = base.get(pivotId) || { x: 0, y: 0, z: 0 }
+  const g = 1 - Math.exp(-dt * 6)
+  pivot = { x: pivot.x + (target.x - pivot.x) * g, y: pivot.y + (target.y - pivot.y) * g, z: pivot.z + (target.z - pivot.z) * g }
   const s = now / 1000
   const amp = calm ? 0 : 3
   const R = rot
@@ -372,9 +395,10 @@ function step(now) {
     if (!b) return a
     const ph = phase.get(id) || 0
     const root = id === '_index.md'
-    const px = b.x + (root ? 0 : Math.cos(s * 0.55 + ph) * amp)
-    const py = b.y + (root ? 0 : Math.sin(s * 0.42 + ph * 1.3) * amp)
-    const pz = b.z + (root ? 0 : Math.sin(s * 0.5 + ph * 0.7) * amp)
+    const still = root || id === pivotId
+    const px = b.x - pivot.x + (still ? 0 : Math.cos(s * 0.55 + ph) * amp)
+    const py = b.y - pivot.y + (still ? 0 : Math.sin(s * 0.42 + ph * 1.3) * amp)
+    const pz = b.z - pivot.z + (still ? 0 : Math.sin(s * 0.5 + ph * 0.7) * amp)
     const x = R[0] * px + R[1] * py + R[2] * pz
     const y = R[3] * px + R[4] * py + R[5] * pz
     const z = R[6] * px + R[7] * py + R[8] * pz
@@ -390,7 +414,8 @@ function step(now) {
     a.haloColor = fade(a.halo0, f)
     a.zIndex = 1 - d
     a.label = d > 0.62 && !root ? '' : a.label0
-    if (root) a.haloSize = calm ? 0.4 : 0.38 + Math.sin(s * 1.6) * 0.1
+    if (id === pivotId) a.haloSize = calm ? 0.4 : 0.38 + Math.sin(s * 1.6) * 0.1
+    else if (a.halo0 && a.haloSize !== a.haloSize0) a.haloSize = a.haloSize0
     return a
   })
 }
@@ -399,34 +424,105 @@ function loop(now) {
   anim = requestAnimationFrame(loop)
 }
 
-// Turning the map: drag with the right button (or shift + drag) and it turns like a trackball,
-// left-right around the vertical axis, up-down around the horizontal one.
+// Moving the map: drag with the left button and it turns like a trackball (the side facing you
+// follows the mouse, at the same speed both ways: dragging across the shorter side of the screen is
+// half a turn); drag with the right button (or shift + left) to slide it. Clicks stay as they were:
+// a left click opens a node, a right click without dragging makes the node under the mouse the
+// centre it turns around (on empty space, the brain again). Sigma never sees the button presses
+// (it would pan on a left drag), so clicks are told apart from drags here; hovering is still sigma's.
 let turning = null
 function turnStart(e) {
-  if (e.button !== 2 && !(e.button === 0 && e.shiftKey)) return
+  if (e.button !== 0 && e.button !== 2) return
+  const pan = e.button === 2 || e.shiftKey
   e.preventDefault()
   e.stopPropagation()
-  turning = { x: e.clientX, y: e.clientY }
+  // What's under the mouse right now (picked from what's drawn: the map may be turning by itself,
+  // so the last hover can be stale).
+  const r = box.value.getBoundingClientRect()
+  let node = null
+  try { node = renderer.getNodeAtPosition({ x: e.clientX - r.left, y: e.clientY - r.top }) } catch { node = null }
+  turning = { pan, button: e.button, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, node: node || hovered }
+  spin.vyaw = spin.vpitch = 0
   lastTouch = performance.now()
-  tip.show = false
-  box.value.classList.add('turning')
-  window.addEventListener('mousemove', turnMove)
-  window.addEventListener('mouseup', turnEnd)
+  // In the capture phase: sigma stops mousemove from bubbling while a button is down.
+  window.addEventListener('mousemove', turnMove, true)
+  window.addEventListener('mouseup', turnEnd, true)
 }
 function turnMove(e) {
   if (!turning) return
-  const dx = e.clientX - turning.x
-  const dy = e.clientY - turning.y
-  turning = { x: e.clientX, y: e.clientY }
-  rot = matmul(rotX(dy * 0.006), matmul(rotY(-dx * 0.006), rot))
+  if (Math.hypot(e.clientX - turning.x0, e.clientY - turning.y0) > 4) {
+    tip.show = false
+    box.value.classList.add('turning')
+  }
+  if (turning.pan) {
+    const r = box.value.getBoundingClientRect()
+    const a = renderer.viewportToFramedGraph({ x: turning.x - r.left, y: turning.y - r.top })
+    const b = renderer.viewportToFramedGraph({ x: e.clientX - r.left, y: e.clientY - r.top })
+    const cam = renderer.getCamera()
+    const st = cam.getState()
+    cam.setState({ x: st.x + a.x - b.x, y: st.y + a.y - b.y })
+  } else {
+    const k = Math.PI / Math.max(300, Math.min(box.value.clientWidth, box.value.clientHeight))
+    spin.yaw += (e.clientX - turning.x) * k
+    spin.pitch += (e.clientY - turning.y) * k
+  }
+  turning.x = e.clientX
+  turning.y = e.clientY
   lastTouch = performance.now()
 }
-function turnEnd() {
+function turnEnd(e) {
+  const t0 = turning
+  // Let go after holding still: no throw.
+  if (t0 && performance.now() - lastTouch > 90) spin.vyaw = spin.vpitch = 0
   turning = null
   lastTouch = performance.now()
   box.value?.classList.remove('turning')
-  window.removeEventListener('mousemove', turnMove)
-  window.removeEventListener('mouseup', turnEnd)
+  window.removeEventListener('mousemove', turnMove, true)
+  window.removeEventListener('mouseup', turnEnd, true)
+  if (!t0 || !e || Math.hypot(e.clientX - t0.x0, e.clientY - t0.y0) >= 5) return
+  spin.vyaw = spin.vpitch = 0
+  const node = t0.node && graph?.hasNode(t0.node) ? t0.node : null
+  if (t0.button === 2) setPivot(node || '_index.md')
+  else if (node) click(node)
+  else clearSelection()
+}
+function drawHover(ctx, data, settings) {
+  const label = data.label || graph?.getNodeAttribute(data.key, 'label0')
+  const size = settings.labelSize
+  ctx.font = `${settings.labelWeight} ${size}px ${settings.labelFont}`
+  if (label) {
+    const w = ctx.measureText(label).width
+    const x = data.x + data.size + 4
+    const h = size + 10
+    ctx.fillStyle = palette.pill || 'rgba(28, 28, 30, 0.92)'
+    ctx.beginPath()
+    ctx.roundRect(x - 2, data.y - h / 2, w + 16, h, h / 2)
+    ctx.fill()
+    ctx.fillStyle = palette.label
+    ctx.fillText(label, x + 6, data.y + size / 3)
+  }
+}
+function clearSelection() {
+  selected.value = null
+  preview.value = null
+  setFocus(null)
+  renderer?.refresh()
+}
+function setPivot(node) {
+  pivotId = node
+  // Back to the middle of the screen too, if it had been slid away.
+  renderer.getCamera().animate({ x: 0.5, y: 0.5 }, { duration: 450 })
+  const name = node === '_index.md' ? t('the brain', 'el cerebro') : String(graph.getNodeAttribute(node, 'label0') || '').replace(/ · \d+$/, '')
+  toast(t(`Turning around ${name}`, `Girando alrededor de ${name}`))
+}
+function toggleFullscreen() {
+  const el = box.value?.parentElement
+  if (!el) return
+  if (document.fullscreenElement) document.exitFullscreen?.()
+  else el.requestFullscreen?.().catch(() => {})
+}
+function onFullscreen() {
+  fullscreen.value = !!document.fullscreenElement
 }
 function zoom(by) {
   const cam = renderer?.getCamera()
@@ -489,6 +585,12 @@ async function click(node) {
   tip.show = false
   if (attrs.kind === 'folder') {
     const f = node.slice(0, -1)
+    // A closed folder with a single note: open that note instead of a branch with one leaf.
+    const inside = !expanded.has(f) && notes.value.filter(n => n.id.startsWith(`${f}/`))
+    if (inside && inside.length === 1) {
+      await showPreview(inside[0].id, node)
+      return
+    }
     if (expanded.has(f)) for (const e of [...expanded]) { if (e === f || e.startsWith(`${f}/`)) expanded.delete(e) }
     else expanded.add(f)
     selected.value = null
@@ -499,15 +601,19 @@ async function click(node) {
     return
   }
   if (attrs.kind === 'root') { openNote('_index.md'); return }
+  await showPreview(node, node)
+}
+
+async function showPreview(path, node) {
   selected.value = node
   setFocus(node)
   renderer.refresh()
-  preview.value = { path: node, loading: true }
+  preview.value = { path, loading: true }
   try {
-    const n = await get(`/note?path=${encodeURIComponent(node)}`)
+    const n = await get(`/note?path=${encodeURIComponent(path)}`)
     if (selected.value === node) preview.value = n
   } catch (e) {
-    preview.value = { path: node, error: e.message }
+    preview.value = { path, error: e.message }
   }
 }
 
@@ -542,6 +648,8 @@ function collapseAll() {
 }
 function recentre() {
   rot = tilt()
+  pivotId = '_index.md'
+  spin.yaw = spin.pitch = spin.vyaw = spin.vpitch = 0
   lastTouch = performance.now()
   renderer?.getCamera().animate({ x: 0.5, y: 0.5, ratio: 1, angle: 0 }, { duration: 500 })
 }
@@ -564,6 +672,7 @@ onMounted(async () => {
     })
     loadPalette()
     palette.dim = rgba(palette.label, 0.07)
+    palette.pill = cssColor('bg-elevated')
     data.value = d
     const asked = (route.query.open || '').split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean)
     if (asked.includes('all')) { showGenerated.value = true }
@@ -596,16 +705,20 @@ onMounted(async () => {
       enableCameraRotation: false,
       // Nodes grow a little as you zoom in, so zooming reveals labels instead of only spreading dots.
       zoomToSizeRatioFunction: r => Math.pow(r, 0.6),
+      // Sigma's hover label is a white box with the label colour on it (white in dark mode, so it
+      // can't be read): a pill in the theme's colours instead.
+      defaultDrawNodeHover: drawHover,
       nodeReducer,
       edgeReducer,
     })
-    renderer.on('clickNode', ({ node }) => click(node))
-    renderer.on('doubleClickNode', e => e.preventSigmaDefault())
+
     box.value.addEventListener('mousedown', turnStart, true)
     box.value.addEventListener('contextmenu', e => e.preventDefault())
     window.addEventListener('keydown', onKey)
+    document.addEventListener('fullscreenchange', onFullscreen)
+    if (import.meta.env.DEV) window.__brainGraph = { graph, renderer, setPivot, rot: () => rot }
     renderer.on('rightClickNode', e => e.preventSigmaDefault?.())
-    renderer.on('clickStage', () => { selected.value = null; preview.value = null; setFocus(null); renderer.refresh() })
+
     renderer.on('enterNode', ({ node, event }) => {
       hovered = node
       setFocus(node)
@@ -625,7 +738,7 @@ onMounted(async () => {
     anim = requestAnimationFrame(loop)
     // Light or dark changed: recolour.
     scheme = window.matchMedia('(prefers-color-scheme: dark)')
-    scheme.onchange = () => { loadPalette(); palette.dim = rgba(palette.label, 0.07); renderer.setSetting('labelColor', { color: palette.label }); sync(false) }
+    scheme.onchange = () => { loadPalette(); palette.dim = rgba(palette.label, 0.07); palette.pill = cssColor('bg-elevated'); renderer.setSetting('labelColor', { color: palette.label }); sync(false) }
   } catch (e) {
     error.value = e.message
     loading.value = false
@@ -636,6 +749,7 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(anim)
   turnEnd()
   window.removeEventListener('keydown', onKey)
+  document.removeEventListener('fullscreenchange', onFullscreen)
   if (scheme) scheme.onchange = null
   renderer?.kill()
   renderer = null
@@ -663,6 +777,7 @@ onBeforeUnmount(() => {
         <button type="button" class="btn btn-plain small" @click="openLevel">{{ t('Open', 'Abrir') }}</button>
         <button type="button" class="btn btn-plain small" @click="collapseAll">{{ t('Close', 'Cerrar') }}</button>
         <button type="button" class="icon-btn" :title="t('Centre', 'Centrar')" @click="recentre"><Icon name="location" :size="17" /></button>
+        <button v-if="canFullscreen" type="button" class="icon-btn" :title="fullscreen ? t('Exit full screen', 'Salir de pantalla completa') : t('Full screen', 'Pantalla completa')" @click="toggleFullscreen"><Icon :name="fullscreen ? 'fullscreen-exit' : 'fullscreen'" :size="17" /></button>
       </div>
     </div>
     <div class="zoom glass">
@@ -676,11 +791,6 @@ onBeforeUnmount(() => {
     <div v-if="tip.show" class="tip glass" :style="{ left: `${tip.x}px`, top: `${tip.y}px` }">
       <p class="tip-title">{{ tip.title }}</p>
       <p class="tip-text">{{ tip.text }}</p>
-    </div>
-
-    <div v-if="legend.length" class="legend glass">
-      <span v-for="b in legend" :key="b.id"><i :style="{ background: `var(--${b.tint})`, color: `var(--${b.tint})` }" />{{ b.name }} <em>{{ b.count }}</em></span>
-      <span class="hint">{{ t('click a folder to open it · right-drag to turn it in 3D · scroll to zoom', 'pulsa una carpeta para abrirla · clic derecho y arrastra para girarlo en 3D · rueda para zoom') }}</span>
     </div>
 
     <aside v-if="preview" class="preview glass">
@@ -708,7 +818,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.graph-view { position: relative; height: 100%; min-height: 100dvh; overflow: hidden; }
+.graph-view { position: relative; height: 100%; min-height: 100dvh; overflow: hidden; background: var(--bg); }
 .canvas {
   position: absolute; inset: 0;
   background:
@@ -739,11 +849,6 @@ onBeforeUnmount(() => {
 .tip { position: absolute; z-index: 8; max-width: 280px; padding: 9px 12px; border-radius: 12px; pointer-events: none; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2), 0 0 0 0.5px var(--separator); }
 .tip-title { font-size: 13.5px; font-weight: 600; color: var(--label); }
 .tip-text { margin-top: 2px; font-size: 12.5px; color: var(--label-2); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-.legend { position: absolute; left: 16px; bottom: 16px; z-index: 5; display: flex; flex-wrap: wrap; gap: 6px 14px; max-width: min(680px, calc(100% - 32px)); padding: 9px 14px; border-radius: 16px; font-size: 12px; color: var(--label-2); box-shadow: 0 0 0 0.5px var(--separator); }
-.legend span { display: inline-flex; align-items: center; gap: 6px; }
-.legend i { width: 9px; height: 9px; border-radius: 50%; box-shadow: 0 0 8px currentColor; }
-.legend em { font-style: normal; color: var(--label-3); }
-.legend .hint { color: var(--label-3); }
 .preview { position: absolute; top: 66px; right: 16px; z-index: 6; width: min(340px, calc(100% - 32px)); max-height: calc(100% - 100px); overflow: auto; padding: 16px 18px; border-radius: 20px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--separator); }
 .preview .close { position: absolute; top: 10px; right: 10px; width: 28px; height: 28px; }
 .preview h2 { padding-right: 26px; }
@@ -756,9 +861,7 @@ onBeforeUnmount(() => {
 @media (max-width: 820px) {
   .graph-view { min-height: calc(100dvh - 84px); }
   .actions .btn, .gen span { display: none; }
-  .legend { bottom: 92px; right: 72px; }
-  .legend .hint { display: none; }
-  .zoom { bottom: 92px; }
+      .zoom { bottom: 92px; }
   .preview { top: auto; bottom: 92px; }
 }
 </style>
