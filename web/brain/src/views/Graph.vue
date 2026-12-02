@@ -45,8 +45,11 @@ let extent = 600
 let lastTouch = -1e9     // when the person last turned the map (the slow spin waits after it)
 let lastFrame = 0
 const spin = { yaw: 0, pitch: 0, vyaw: 0, vpitch: 0 }  // drag still to apply, and the throw after release
-let pivotId = '_index.md'                           // what the map turns around (right-click a node)
-let pivot = { x: 0, y: 0, z: 0 }                    // where that is now (glides to a new one)
+let pivot = { x: 0, y: 0, z: 0 }                    // the centre, gliding to the root's place
+// Entered into a node (right click): the map starts from it instead of the brain. A folder shows
+// what it holds; a note, the notes it links to and that link to it.
+const focus = shallowRef(null)                      // null | { id: 'udc/ec/' | 'udc/ec/p4.md', kind: 'folder' | 'note' }
+const rootId = () => focus.value?.id || '_index.md'
 const fullscreen = ref(false)
 const canFullscreen = typeof document !== 'undefined' && !!document.documentElement.requestFullscreen
 const FOCAL = 1700
@@ -130,7 +133,9 @@ const col = id => palette[tintOf(id.endsWith('/') ? `${id}x` : id)] || palette.g
 
 // What stands for a note right now: the outermost closed folder around it, or the note itself.
 function rep(path) {
-  for (const a of ancestors(path)) if (!expanded.has(a)) return `${a}/`
+  if (focus.value?.kind === 'note') return path
+  const inside = focus.value?.kind === 'folder' ? focus.value.id.slice(0, -1) : ''
+  for (const a of ancestors(path)) if (a.length > inside.length && !expanded.has(a)) return `${a}/`
   return path
 }
 
@@ -143,18 +148,31 @@ function visibleTree() {
       tree.get(parent).children.push(id)
     }
   }
-  for (const n of notes.value) {
-    if (n.id === '_index.md') continue
-    let parent = ''
-    const anc = ancestors(n.id)
-    let shown = true
-    for (let i = 0; i < anc.length; i++) {
-      const f = anc[i]
-      addChild(parent, `${f}/`, i + 1)
-      if (!expanded.has(f)) { shown = false; break }
-      parent = `${f}/`
+  const fo = focus.value
+  if (fo?.kind === 'note') {
+    // A note in the middle, the notes it links with (either way) around it.
+    const around = new Set()
+    for (const e of data.value.edges) {
+      if (e.source === fo.id && e.target !== fo.id) around.add(e.target)
+      if (e.target === fo.id && e.source !== fo.id) around.add(e.source)
     }
-    if (shown) addChild(parent, n.id, anc.length + 1)
+    for (const id of around) if (byId.value.has(id)) addChild('', id, 1)
+  } else {
+    // The whole brain, or the inside of one folder with the folder as the root.
+    const inside = fo ? fo.id.slice(0, -1) : ''
+    for (const n of notes.value) {
+      if (n.id === '_index.md' || (fo && (!n.id.startsWith(`${inside}/`) || n.id === `${inside}/_index.md`))) continue
+      let parent = ''
+      const anc = ancestors(n.id).filter(a => a.length > inside.length)
+      let shown = true
+      for (let i = 0; i < anc.length; i++) {
+        const f = anc[i]
+        addChild(parent, `${f}/`, i + 1)
+        if (!expanded.has(f)) { shown = false; break }
+        parent = `${f}/`
+      }
+      if (shown) addChild(parent, n.id, anc.length + 1)
+    }
   }
   const weigh = id => {
     const node = tree.get(id)
@@ -255,7 +273,11 @@ function sync(animate = true) {
   const pos = layout(tree)
   const want = new Map()
   const rootNote = byId.value.get('_index.md')
-  want.set('_index.md', { kind: 'root', label: t('Brain', 'Cerebro'), size: 26, color: palette.purple, borderColor: 'rgba(255,255,255,0.9)', borderSize: 0.08, haloColor: rgba(palette.purple, 0.25), haloSize: 0.4, forceLabel: true, ...pos.get('') })
+  const root = rootId()
+  const rc = focus.value ? col(root) : palette.purple
+  const rootLabel = !focus.value ? t('Brain', 'Cerebro')
+    : focus.value.kind === 'folder' ? folderName(root.slice(0, -1)) : noteName(byId.value.get(root) || { title: root })
+  want.set(root, { kind: 'root', label: rootLabel, size: 26, color: rc, borderColor: 'rgba(255,255,255,0.9)', borderSize: 0.08, haloColor: rgba(rc, 0.25), haloSize: 0.4, forceLabel: true, ...pos.get('') })
   for (const [id, node] of tree) {
     if (!id) continue
     const p = pos.get(id)
@@ -281,7 +303,7 @@ function sync(animate = true) {
       })
     }
   }
-  if (!rootNote) want.get('_index.md').label = t('Brain', 'Cerebro')
+  if (!rootNote && !focus.value) want.get('_index.md').label = t('Brain', 'Cerebro')
   // What the projection scales or fades every frame starts from these.
   // Sigma sizes are in pixels: on a phone the same nodes would crowd the screen.
   const shrink = Math.min(1, Math.pow((box.value?.clientWidth || 900) / 900, 0.7))
@@ -308,7 +330,7 @@ function sync(animate = true) {
   graph.clearEdges()
   for (const [id, node] of tree) {
     for (const c of node.children) {
-      const src = id || '_index.md'
+      const src = id || root
       if (!graph.hasEdge(src, c)) graph.addEdge(src, c, { kind: 'tree', type: 'curved', curvature: (hash(c, 3) - 0.5) * 0.5, size: id ? 0.7 : 1.3, color: rgba(col(c), id ? 0.45 : 0.6) })
     }
   }
@@ -384,7 +406,8 @@ function step(now) {
   if (yaw || pitch) rot = matmul(rotX(pitch), matmul(rotY(yaw), rot))
   if (!calm && !turning && !hovered && !selected.value && now - lastTouch > 6000) rot = matmul(rotY(dt * 0.12), rot)
   // The centre glides to the node it turns around.
-  const target = base.get(pivotId) || { x: 0, y: 0, z: 0 }
+  const centre = rootId()
+  const target = base.get(centre) || { x: 0, y: 0, z: 0 }
   const g = 1 - Math.exp(-dt * 6)
   pivot = { x: pivot.x + (target.x - pivot.x) * g, y: pivot.y + (target.y - pivot.y) * g, z: pivot.z + (target.z - pivot.z) * g }
   const s = now / 1000
@@ -394,8 +417,8 @@ function step(now) {
     const b = base.get(id)
     if (!b) return a
     const ph = phase.get(id) || 0
-    const root = id === '_index.md'
-    const still = root || id === pivotId
+    const root = id === centre
+    const still = root
     const px = b.x - pivot.x + (still ? 0 : Math.cos(s * 0.55 + ph) * amp)
     const py = b.y - pivot.y + (still ? 0 : Math.sin(s * 0.42 + ph * 1.3) * amp)
     const pz = b.z - pivot.z + (still ? 0 : Math.sin(s * 0.5 + ph * 0.7) * amp)
@@ -414,13 +437,17 @@ function step(now) {
     a.haloColor = fade(a.halo0, f)
     a.zIndex = 1 - d
     a.label = d > 0.62 && !root ? '' : a.label0
-    if (id === pivotId) a.haloSize = calm ? 0.4 : 0.38 + Math.sin(s * 1.6) * 0.1
+    if (root) a.haloSize = calm ? 0.4 : 0.38 + Math.sin(s * 1.6) * 0.1
     else if (a.halo0 && a.haloSize !== a.haloSize0) a.haloSize = a.haloSize0
     return a
   })
 }
+const perf = { steps: 0, ms: 0 }
 function loop(now) {
+  const t0 = performance.now()
   step(now)
+  perf.steps++
+  perf.ms += performance.now() - t0
   anim = requestAnimationFrame(loop)
 }
 
@@ -450,6 +477,10 @@ function turnStart(e) {
 }
 function turnMove(e) {
   if (!turning) return
+  // Sigma doesn't see the moves of a drag: on each one it would look for the node under the mouse
+  // by reading pixels back from the GPU, a stall that was most of the cost of turning the map
+  // (worse the bigger the canvas, so full screen lagged).
+  e.stopPropagation()
   if (Math.hypot(e.clientX - turning.x0, e.clientY - turning.y0) > 4) {
     tip.show = false
     box.value.classList.add('turning')
@@ -482,7 +513,7 @@ function turnEnd(e) {
   if (!t0 || !e || Math.hypot(e.clientX - t0.x0, e.clientY - t0.y0) >= 5) return
   spin.vyaw = spin.vpitch = 0
   const node = t0.node && graph?.hasNode(t0.node) ? t0.node : null
-  if (t0.button === 2) setPivot(node || '_index.md')
+  if (t0.button === 2) enter(node)
   else if (node) click(node)
   else clearSelection()
 }
@@ -508,13 +539,37 @@ function clearSelection() {
   setFocus(null)
   renderer?.refresh()
 }
-function setPivot(node) {
-  pivotId = node
-  // Back to the middle of the screen too, if it had been slid away.
-  renderer.getCamera().animate({ x: 0.5, y: 0.5 }, { duration: 450 })
-  const name = node === '_index.md' ? t('the brain', 'el cerebro') : String(graph.getNodeAttribute(node, 'label0') || '').replace(/ · \d+$/, '')
-  toast(t(`Turning around ${name}`, `Girando alrededor de ${name}`))
+// Right click: enter a folder or a note (the map starts from it); on the node already in the
+// middle, go up a level; on empty space, back to the brain.
+function enter(node) {
+  const here = rootId()
+  let next = null
+  if (!node) next = null
+  else if (node === here) {
+    const up = ancestors(node.replace(/\/$/, '')).pop()
+    next = up ? { id: `${up}/`, kind: 'folder' } : null
+  } else if (node === '_index.md') next = null
+  else if (node.endsWith('/')) next = { id: node, kind: 'folder' }
+  else next = { id: node, kind: 'note' }
+  if ((next?.id || null) === (focus.value?.id || null)) return
+  // Entering a folder that isn't huge opens what's directly inside it, so it shows its contents.
+  if (next?.kind === 'folder') {
+    const f = next.id.slice(0, -1)
+    if ((counts.value.get(f) || 0) <= 80) for (const sub of folderSet.value) if (ancestors(`${sub}/x`).at(-2) === f) expanded.add(sub)
+  }
+  focus.value = next
+  clearSelection()
+  hovered = null
+  tip.show = false
+  spin.vyaw = spin.vpitch = 0
+  renderer.getCamera().animate({ x: 0.5, y: 0.5, ratio: 1 }, { duration: 450 })
+  sync()
 }
+const focusName = computed(() => {
+  const f = focus.value
+  if (!f) return ''
+  return f.kind === 'folder' ? folderName(f.id.slice(0, -1)) : noteName(byId.value.get(f.id) || { title: f.id })
+})
 function toggleFullscreen() {
   const el = box.value?.parentElement
   if (!el) return
@@ -600,7 +655,13 @@ async function click(node) {
     sync()
     return
   }
-  if (attrs.kind === 'root') { openNote('_index.md'); return }
+  if (attrs.kind === 'root') {
+    const f = focus.value
+    if (!f) openNote('_index.md')
+    else if (f.kind === 'note') await showPreview(f.id, node)
+    else if (byId.value.has(`${f.id}_index.md`)) await showPreview(`${f.id}_index.md`, node)
+    return
+  }
   await showPreview(node, node)
 }
 
@@ -619,6 +680,8 @@ async function showPreview(path, node) {
 
 function focusNote(path) {
   query.value = ''
+  const f = focus.value
+  if (f && !(f.kind === 'folder' ? path.startsWith(f.id) : path === f.id)) focus.value = null
   const n = byId.value.get(path)
   if (n && isGenerated(n)) showGenerated.value = true
   for (const a of ancestors(path)) expanded.add(a)
@@ -648,7 +711,6 @@ function collapseAll() {
 }
 function recentre() {
   rot = tilt()
-  pivotId = '_index.md'
   spin.yaw = spin.pitch = spin.vyaw = spin.vpitch = 0
   lastTouch = performance.now()
   renderer?.getCamera().animate({ x: 0.5, y: 0.5, ratio: 1, angle: 0 }, { duration: 500 })
@@ -716,7 +778,7 @@ onMounted(async () => {
     box.value.addEventListener('contextmenu', e => e.preventDefault())
     window.addEventListener('keydown', onKey)
     document.addEventListener('fullscreenchange', onFullscreen)
-    if (import.meta.env.DEV) window.__brainGraph = { graph, renderer, setPivot, rot: () => rot }
+    if (import.meta.env.DEV) window.__brainGraph = { graph, renderer, enter, focus: () => focus.value, rot: () => rot, perf }
     renderer.on('rightClickNode', e => e.preventSigmaDefault?.())
 
     renderer.on('enterNode', ({ node, event }) => {
@@ -760,6 +822,9 @@ onBeforeUnmount(() => {
   <div class="graph-view">
     <div ref="box" class="canvas" />
     <div class="toolbar">
+      <button v-if="focus" type="button" class="back glass" :title="t('Back to the brain', 'Volver al cerebro')" @click="enter(null)">
+        <Icon name="chevron-left" :size="16" :weight="2.4" /><span class="back-brain">{{ t('Brain', 'Cerebro') }}</span><span class="back-here">{{ focusName }}</span>
+      </button>
       <div class="search glass">
         <Icon name="magnifyingglass" :size="16" :weight="2.2" class="tertiary" />
         <input v-model="query" type="search" :placeholder="t('Find a note', 'Buscar una nota')" @keydown.enter="suggestions[0] && focusNote(suggestions[0].id)" />
@@ -827,12 +892,20 @@ onBeforeUnmount(() => {
     radial-gradient(ellipse at 80% 20%, color-mix(in srgb, var(--indigo) 7%, transparent) 0, transparent 38%);
 }
 .canvas.turning { cursor: grabbing !important; }
+/* No backdrop blur over the map: it redraws every frame, so the browser would have to blur what's
+   behind each panel every frame too (measured: the main cost of moving it, worse in full screen).
+   Nearly opaque panels instead. */
+.graph-view .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: color-mix(in srgb, var(--bg-elevated) 90%, transparent); }
+.graph-view .icon-btn { -webkit-backdrop-filter: none; backdrop-filter: none; }
 .zoom { position: absolute; right: 16px; bottom: 16px; z-index: 5; display: flex; flex-direction: column; border-radius: 16px; overflow: hidden; box-shadow: 0 0 0 0.5px var(--separator); }
 .zoom button { width: 40px; height: 38px; font-size: 20px; font-weight: 500; color: var(--label); }
 .zoom button + button { border-top: 0.5px solid var(--separator); }
 .zoom button:hover { background: var(--fill-3); }
 .toolbar { position: absolute; top: 14px; left: 16px; right: 16px; z-index: 5; display: flex; gap: 10px; align-items: flex-start; pointer-events: none; }
 .toolbar > * { pointer-events: auto; }
+.back { display: flex; align-items: center; gap: 7px; height: 40px; padding: 0 16px 0 12px; border-radius: 20px; box-shadow: 0 0 0 0.5px var(--separator); color: var(--accent); font-size: 15px; font-weight: 500; white-space: nowrap; max-width: 46vw; }
+.back-here { color: var(--label-2); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
+.back-here::before { content: '·'; margin-right: 7px; color: var(--label-3); }
 .search { position: relative; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 20px; width: min(360px, 100%); box-shadow: 0 0 0 0.5px var(--separator); }
 .search input { flex: 1; min-width: 0; border: 0; background: none; font: inherit; font-size: 15px; color: var(--label); outline: none; }
 .suggestions { position: absolute; top: 46px; left: 0; right: 0; border-radius: 16px; padding: 6px; display: flex; flex-direction: column; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18); }
