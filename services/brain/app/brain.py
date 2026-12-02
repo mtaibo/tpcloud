@@ -140,7 +140,7 @@ class Brain:
         inbox = sum(1 for r in rows if r["path"].startswith("inbox/") and not r["path"].endswith("_index.md"))
         if inbox:
             out += [f"{inbox} item(s) waiting in `inbox/`.", ""]
-        out += ["Tools: `search`, `read`, `list`, `context` to read; `remember`, `save_session`, `write`, `edit` to write; "
+        out += ["Tools: `search`, `read`, `list`, `context` to read; `remember`, `save_session`, `write`, `edit`, `move` to write (`delete` for sorted inbox captures); "
                 "`request_access` to ask the owner for a permission you don't have."]
         self._log(access, "overview")
         return "\n".join(out)
@@ -236,7 +236,7 @@ class Brain:
         visible = {r["path"] for r in rows}
         nodes, edges, folders = [], [], set()
         for r in rows:
-            nodes.append({"id": r["path"], "kind": "note", "title": r["title"], "type": r["type"],
+            nodes.append({"id": r["path"], "kind": "note", "title": r["title"], "label": r["label"], "type": r["type"],
                           "sensitivity": r["sensitivity"], "folder": _folder(r["path"]), "words": r["words"],
                           "updated": r["updated"], "summary": (r["summary"] or "")[:200], "status": r["status"],
                           "tags": r["tags"]})
@@ -245,7 +245,9 @@ class Brain:
                 folders.add(f)
                 f = _folder(f)
         for f in sorted(folders):
-            nodes.append({"id": f + "/", "kind": "folder", "title": self._title_of(f), "folder": _folder(f)})
+            idx = self.index.get(f"{f}/_index.md")
+            nodes.append({"id": f + "/", "kind": "folder", "title": self._title_of(f), "folder": _folder(f),
+                          "label": (idx["label"] if idx and self._visible(access, idx) else "")})
         for link in self.index.all_links():
             if link["src"] in visible and link["dst"] in visible and link["src"] != link["dst"]:
                 edges.append({"source": link["src"], "target": link["dst"], "kind": "link"})
@@ -452,19 +454,48 @@ class Brain:
             raise BrainError("The text to replace appears more than once. Include more around it.")
         return self.write(access, path, text.replace(old, new, 1), N.version_of(text), message)
 
-    def delete(self, access: Access, path: str, base_version: str | None = None) -> str:
-        if not access.is_owner:
-            raise Denied("Only the owner deletes notes.")
+    def delete(self, access: Access, path: str, base_version: str | None = None, message: str | None = None) -> str:
+        """The owner deletes anything; an AI with `write` only inbox captures it has already sorted.
+        Nothing is lost: the note stays in the history."""
         path = check_path(path)
+        if not access.is_owner and not (path.startswith("inbox/") and path != "inbox/_index.md"
+                                        and access.grant.write == "write"):
+            raise Denied("Only the owner deletes notes. An AI with write access can delete inbox captures "
+                         "once their content is in the right notes; ask with `request_access` for anything else.")
         with self.vault.lock:
             text = self.vault.read(path)
-            if text is None:
+            row = self.index.get(path)
+            if text is None or (row is not None and not self._visible(access, row)):
                 raise NotFound(f"No note at `{path}`.")
             if base_version and N.version_of(text) != base_version:
                 raise Conflict(f"`{path}` changed since you read it.", text, N.version_of(text))
-            commit = self.vault.apply({path: None}, f"docs: remove {path}", access.author)
+            commit = self.vault.apply({path: None}, _message(message, f"docs: remove {path}"), access.author)
         self.index.sync([path])
+        self._log(access, "delete", [path], message or "")
         return commit
+
+    def move(self, access: Access, ref: str, to: str, message: str | None = None) -> WriteResult:
+        """Move or rename a note. Its id stays, so links by id or title keep working."""
+        src = self._resolve(access, ref)
+        dst = check_path(to)
+        if not dst.endswith(".md"):
+            raise BrainError("Notes are Markdown files: the new path must end in .md.")
+        if src == dst:
+            raise BrainError("The note is already there.")
+        for p in (src, dst):
+            if access.write_level(p) != "write":
+                raise Denied(f"Your access doesn't let you move `{src}` to `{dst}`.")
+        with self.vault.lock:
+            text = self.vault.read(src)
+            if text is None:
+                raise NotFound(f"No note at `{src}`.")
+            if self.vault.exists(dst):
+                raise Conflict(f"`{dst}` already exists.", self.vault.read(dst), N.version_of(self.vault.read(dst)))
+            new = self._prepare(access, dst, text, text)
+            commit = self.vault.apply({src: None, dst: new}, _message(message, f"docs: move {src} to {dst}"), access.author)
+        self.index.sync([src, dst])
+        self._log(access, "move", [src, dst], message or "")
+        return WriteResult(dst, "written", N.version_of(new), commit)
 
     def revert(self, access: Access, path: str, rev: str) -> WriteResult:
         """Bring a note back to how it was at `rev` (as a new change, so nothing is lost)."""

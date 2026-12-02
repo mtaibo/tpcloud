@@ -678,3 +678,42 @@ def test_due_sources_and_dashboard(client):
     assert soon in res["content"][0]["text"]
     res = rpc(client, tok, "tools/call", {"name": "read", "arguments": {"note": "SO"}}).json()["result"]
     assert "sources: repo:mtaibo/udc-so" in res["content"][0]["text"]
+
+
+# ── labels, moving notes and sorting the inbox ──
+
+def test_label_reaches_the_graph(brains, me):
+    b = seed(brains, me)
+    b.write(me, "projects/tpcloud/design.md", "---\ntitle: \"TPCloud's look: the Apple-style design system\"\nlabel: Design system\n---\n\nBody.\n")
+    b.write(me, "projects/_index.md", "---\ntitle: Projects\nlabel: Proyectos\n---\n\n# Projects\n")
+    g = b.graph(me)
+    by = {n["id"]: n for n in g["nodes"]}
+    assert by["projects/tpcloud/design.md"]["label"] == "Design system"
+    assert by["projects/"]["label"] == "Proyectos"
+    assert by["projects/tpcloud/store.md"]["label"] == ""
+
+
+def test_ai_moves_notes_and_deletes_only_sorted_captures(brains, me):
+    b = seed(brains, me)
+    writer, _ = ai(brains, name="Writer", allow=["**"], write="write")
+    b.remember(writer, "Trains three days a week.", "Gym")
+    capture = next(r["path"] for r in b.index.all() if r["path"].startswith("inbox/2"))
+    note_id = N.parse(capture, b.vault.read(capture)).meta["id"]
+    r = b.move(writer, capture, "me/gym.md")
+    assert r.path == "me/gym.md" and not b.vault.exists(capture)
+    assert N.parse("me/gym.md", b.vault.read("me/gym.md")).meta["id"] == note_id
+    b.remember(writer, "Old capture.", "Old")
+    capture = next(r["path"] for r in b.index.all() if r["path"].startswith("inbox/2"))
+    b.delete(writer, capture, message="merged into me/gym.md")
+    assert not b.vault.exists(capture)
+    with pytest.raises(Denied):
+        b.delete(writer, "projects/tpcloud/store.md")
+    with pytest.raises(Denied):
+        b.delete(writer, "inbox/_index.md")
+    appender, _ = ai(brains, name="Appender", allow=["**"], write="append")
+    b.remember(appender, "Another.", "Another")
+    capture = next(r["path"] for r in b.index.all() if r["path"].startswith("inbox/2"))
+    with pytest.raises(Denied):
+        b.delete(appender, capture)
+    with pytest.raises(Denied):
+        b.move(appender, capture, "projects/x.md")

@@ -31,7 +31,8 @@ create table if not exists notes (
     status text not null default 'current',
     superseded_by text,
     due text,
-    sources text not null default '[]'
+    sources text not null default '[]',
+    label text not null default ''
 );
 create index if not exists notes_id on notes(id);
 create table if not exists links (
@@ -59,7 +60,7 @@ class Index:
         self.db.row_factory = sqlite3.Row
         self.db.execute("pragma journal_mode=wal")
         cols = {r["name"] for r in self.db.execute("pragma table_info(notes)")}
-        if cols and not {"status", "due", "sources"} <= cols:
+        if cols and not {"status", "due", "sources", "label"} <= cols:
             # An index made before notes had a status: it's only a cache, so make it again.
             self.db.executescript("drop table notes; drop table links; drop table notes_fts; delete from meta;")
         self.db.executescript(SCHEMA)
@@ -101,11 +102,11 @@ class Index:
         self._drop(note.path)
         m = note.meta
         self.db.execute(
-            "insert into notes values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "insert into notes values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (note.path, m.get("id"), note.title, note.type, json.dumps(note.tags, ensure_ascii=False),
              note.sensitivity, note.summary, _s(m.get("created")), _s(m.get("updated")), _s(m.get("by")),
              mtime, len(_WORD.findall(note.body)), note.status, _s(m.get("superseded_by")), note.due,
-             json.dumps(note.sources, ensure_ascii=False)),
+             json.dumps(note.sources, ensure_ascii=False), note.label),
         )
         self.db.execute(
             "insert into notes_fts (path, title, summary, tags, body) values (?,?,?,?,?)",

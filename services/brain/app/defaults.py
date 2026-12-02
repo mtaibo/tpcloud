@@ -90,6 +90,7 @@ type: project      # project, topic, person, decision, session, profile, journal
 tags: [udc, os]
 sensitivity: normal   # public, normal, private, secret
 summary: One line that says what this note is about
+label: Scheduler     # optional: a short name for the graph when the title is long
 ---
 ```
 

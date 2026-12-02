@@ -72,6 +72,12 @@ class Note:
         return name.replace("-", " ").replace("_", " ").strip() or name
 
     @property
+    def label(self) -> str:
+        """A short display name for the graph and lists ('Design system'), when the title is long."""
+        value = self.meta.get("label")
+        return str(value).strip() if value else ""
+
+    @property
     def sensitivity(self) -> str:
         value = str(self.meta.get("sensitivity", "normal")).lower()
         return value if value in SENSITIVITIES else "normal"
