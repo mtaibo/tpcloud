@@ -98,9 +98,11 @@ def begin(request: Request):
     local = None
     if not _is_local(here) and request.cookies.get(LOCAL_SEEN_COOKIE) and home_ip.at_home(get_client_ip(request)):
         local = next((a["origin"] for a in addresses if a["kind"] == "local"), None)
-    # On a local address the browser is at home: it reaches the public addresses when the home has
-    # internet, which the page can't check itself (its policy only lets it talk to its own address).
-    online = _is_local(here) and home_ip.online()
+    # On a local address the browser is at home: whether it can open the public address, which the
+    # page can't check itself (its policy only lets it talk to its own address). Sending it there
+    # when it can't leaves it on a page that never loads instead of this login.
+    public = next((a["origin"] for a in addresses if a["kind"] == "public" and a["origin"] != here), None)
+    online = _is_local(here) and public is not None and home_ip.reaches(public)
     from config import passkey_address_for
 
     response = JSONResponse({

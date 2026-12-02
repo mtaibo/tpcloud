@@ -16,7 +16,6 @@ _lock = threading.Lock()
 _v4: ipaddress.IPv4Address | None = None
 _v6_net: ipaddress.IPv6Network | None = None
 _started = False
-_last_ok = 0.0
 
 TRACES = {
     4: "https://1.1.1.1/cdn-cgi/trace",
@@ -36,13 +35,11 @@ def _ask(url: str):
 
 
 def _refresh_forever():
-    global _v4, _v6_net, _last_ok
+    global _v4, _v6_net
     while True:
         v4 = _ask(TRACES[4])
         v6 = _ask(TRACES[6])
         with _lock:
-            if v4 or v6:
-                _last_ok = time.time()
             if isinstance(v4, ipaddress.IPv4Address):
                 _v4 = v4
             if isinstance(v6, ipaddress.IPv6Address):
@@ -70,13 +67,33 @@ def at_home(client_ip: str) -> bool:
         return _v6_net is not None and ip in _v6_net
 
 
-def online() -> bool:
-    """Whether the home has internet now, so a browser at home (on a local address) can reach the
-    public one: Cloudflare answered in the last quarter of an hour, or answers a quick ask now."""
-    global _last_ok
-    if time.time() - _last_ok < 900:
-        return True
-    if _ask(TRACES[4]) is not None or _ask(TRACES[6]) is not None:
-        _last_ok = time.time()
-        return True
-    return False
+_reach: dict[str, tuple[float, bool]] = {}
+REACH_TTL = 120
+
+
+def reaches(origin: str) -> bool:
+    """Whether a browser at home (on a local address) can open the public address `origin`: asked
+    of that very address from here, which shares the home's connection. Having internet isn't
+    enough: Spanish ISPs block some Cloudflare IPs during football matches, the public name among
+    them, while 1.1.1.1 still answers. A failed ask takes seconds, so only the first one is waited
+    for: after that the last answer is given and renewed in the background every two minutes."""
+    with _lock:
+        hit = _reach.get(origin)
+        stale = hit is None or time.time() - hit[0] >= REACH_TTL
+        if stale and hit is not None:
+            _reach[origin] = (time.time(), hit[1])  # one renewal at a time
+    if hit is None:
+        return _check(origin)
+    if stale:
+        threading.Thread(target=_check, args=(origin,), daemon=True).start()
+    return hit[1]
+
+
+def _check(origin: str) -> bool:
+    try:
+        ok = httpx.get(f"{origin}/.well-known/tpcloud", timeout=3).status_code < 500
+    except Exception:
+        ok = False
+    with _lock:
+        _reach[origin] = (time.time(), ok)
+    return ok
