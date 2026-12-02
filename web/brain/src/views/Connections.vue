@@ -1,0 +1,259 @@
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import Icon from '@ui/Icon.vue'
+import ListRow from '@ui/ListRow.vue'
+import ListSection from '@ui/ListSection.vue'
+import Segmented from '@ui/Segmented.vue'
+import Sheet from '@ui/Sheet.vue'
+import Toggle from '@ui/Toggle.vue'
+import { confirmDestructive, toast } from '@ui/dialog.js'
+import { ago, formatDateTime } from '@ui/format.js'
+import { t } from '@ui/i18n.js'
+
+import { get, send } from '../api.js'
+import { route } from '../router.js'
+import { refreshStatus, state } from '../state.js'
+
+const grants = ref([])
+const loading = ref(true)
+const detail = ref(null)
+const activity = ref([])
+const edit = reactive({ name: '', allow: '', deny: '', ceiling: 'normal', write: 'append', system: false })
+const busy = ref(false)
+const creating = ref(false)
+const created = ref(null)
+const form = reactive({ name: '', kind: 'claude-code', allow: 'projects/**\ntopics/**\nudc/**', deny: '', ceiling: 'normal', write: 'append', system: false })
+
+const active = computed(() => grants.value.filter(g => g.active))
+const revoked = computed(() => grants.value.filter(g => !g.active).slice(0, 10))
+
+const writeOptions = computed(() => [
+  { value: 'none', label: t('Read', 'Leer') },
+  { value: 'append', label: t('Add', 'Añadir') },
+  { value: 'propose', label: t('Propose', 'Proponer') },
+  { value: 'write', label: t('Write', 'Escribir') },
+])
+const ceilingOptions = computed(() => [
+  { value: 'normal', label: t('Normal notes', 'Notas normales') },
+  { value: 'private', label: t('Also private', 'También privadas') },
+])
+const writeHelp = computed(() => ({
+  none: t('Only reads.', 'Solo lee.'),
+  append: t('Saves captures and sessions («guarda el progreso»), changes nothing else.', 'Guarda capturas y sesiones («guarda el progreso»), no cambia nada más.'),
+  propose: t('Its changes wait for you in Requests.', 'Sus cambios te esperan en Peticiones.'),
+  write: t('Writes and changes notes; each change can be undone.', 'Escribe y cambia notas; cada cambio se puede deshacer.'),
+}))
+
+const KIND_ICON = { claude: 'bolt', 'claude-code': 'terminal', chatgpt: 'globe', gemini: 'globe', codex: 'terminal', cursor: 'terminal', local: 'desktop', other: 'app' }
+const KIND_TINT = { claude: 'orange', 'claude-code': 'orange', chatgpt: 'green', gemini: 'blue', codex: 'gray', cursor: 'indigo', local: 'teal', other: 'purple' }
+
+function summary(g) {
+  const parts = [g.allow.join(', ') || t('only the map', 'solo el mapa')]
+  parts.push(writeOptions.value.find(o => o.value === g.write)?.label || g.write)
+  if (g.ceiling === 'private') parts.push(t('private too', 'también privadas'))
+  if (g.system) parts.push(t('may edit the rules', 'puede editar las reglas'))
+  if (g.elevations?.length) parts.push(t(`${g.elevations.length} temporary`, `${g.elevations.length} temporales`))
+  return parts.join(' · ')
+}
+function lastUse(g) {
+  return g.last_used ? ago(g.last_used * 1000) : t('never', 'nunca')
+}
+const lines = text => text.split(/[\n,]/).map(s => s.trim()).filter(Boolean)
+
+async function load() {
+  try { grants.value = await get('/grants') } finally { loading.value = false }
+}
+
+async function open(g) {
+  detail.value = g
+  Object.assign(edit, { name: g.name, allow: g.allow.join('\n'), deny: g.deny.join('\n'), ceiling: g.ceiling, write: g.write, system: g.system })
+  activity.value = []
+  activity.value = await get(`/activity?grant=${g.id}&limit=60`)
+}
+
+async function saveDetail() {
+  busy.value = true
+  try {
+    await send('PATCH', `/grants/${detail.value.id}`, {
+      name: edit.name, allow: lines(edit.allow), deny: lines(edit.deny), ceiling: edit.ceiling, write: edit.write, system: edit.system,
+    })
+    toast(t('Saved', 'Guardado'))
+    detail.value = null
+    await load()
+  } catch (e) {
+    toast(e.message, 'warning')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function revoke(g) {
+  if (!(await confirmDestructive(t(`Disconnect ${g.name}?`, `¿Desconectar ${g.name}?`), t('Its tokens stop working now. Its past changes stay in the history.', 'Sus tokens dejan de funcionar ya. Sus cambios anteriores se quedan en el historial.'), t('Disconnect', 'Desconectar')))) return
+  await send('DELETE', `/grants/${g.id}`)
+  detail.value = null
+  toast(t('Disconnected', 'Desconectada'))
+  await load()
+  refreshStatus()
+}
+
+async function dropElevation(e) {
+  await send('DELETE', `/elevations/${e.id}`)
+  detail.value.elevations = detail.value.elevations.filter(x => x.id !== e.id)
+  load()
+}
+
+function startCreate() {
+  created.value = null
+  Object.assign(form, { name: '', kind: 'claude-code', allow: 'projects/**\ntopics/**\nudc/**', deny: '', ceiling: 'normal', write: 'append', system: false })
+  creating.value = true
+}
+
+async function create() {
+  busy.value = true
+  try {
+    const g = await send('POST', '/grants', {
+      name: form.name.trim(), kind: form.kind, allow: lines(form.allow), deny: lines(form.deny),
+      ceiling: form.ceiling, write: form.write, system: form.system,
+    })
+    created.value = g
+    await load()
+    refreshStatus()
+  } catch (e) {
+    toast(e.message, 'warning')
+  } finally {
+    busy.value = false
+  }
+}
+
+const mcpUrl = computed(() => state.status?.mcp_url || `${location.origin}/brain/mcp`)
+const snippets = computed(() => {
+  if (!created.value) return []
+  const tok = created.value.token
+  const url = mcpUrl.value
+  return [
+    { name: 'Claude Code', code: `claude mcp add --scope user --transport http brain ${url} --header "Authorization: Bearer ${tok}"` },
+    { name: 'Codex (~/.codex/config.toml)', code: `[mcp_servers.brain]\nurl = "${url}"\nbearer_token_env_var = "BRAIN_TOKEN"\n\n# and in your shell: export BRAIN_TOKEN=${tok}` },
+    { name: 'Gemini CLI (~/.gemini/settings.json)', code: `"mcpServers": {\n  "brain": { "httpUrl": "${url}", "headers": { "Authorization": "Bearer ${tok}" } }\n}` },
+  ]
+})
+
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); toast(t('Copied', 'Copiado')) } catch { /* selectable anyway */ }
+}
+
+const ACTIONS = {
+  overview: ['Read the map', 'Leyó el mapa'], search: ['Searched', 'Buscó'], read: ['Read', 'Leyó'], list: ['Listed', 'Listó'],
+  context: ['Read a branch', 'Leyó una rama'], remember: ['Captured', 'Capturó'], save_session: ['Saved a session', 'Guardó una sesión'],
+  write: ['Wrote', 'Escribió'], propose: ['Proposed a change', 'Propuso un cambio'], request_access: ['Asked for access', 'Pidió acceso'],
+  access_given: ['Was given access', 'Recibió acceso'], connect: ['Connected', 'Se conectó'],
+}
+const actionName = a => t(...(ACTIONS[a] || [a, a]))
+
+onMounted(async () => {
+  await load()
+  if (route.query.new) startCreate()
+})
+</script>
+
+<template>
+  <div class="page">
+    <header class="page-header head">
+      <div>
+        <h1 class="large-title">{{ t('Connections', 'Conexiones') }}</h1>
+        <p class="subheadline secondary">{{ t('Which AI sees what, and what it may write.', 'Qué IA ve qué, y qué puede escribir.') }}</p>
+      </div>
+      <button type="button" class="btn btn-prominent" @click="startCreate"><Icon name="plus" :size="17" :weight="2.4" />{{ t('Connect an AI', 'Conectar una IA') }}</button>
+    </header>
+
+    <ListSection v-if="active.length" :header="t('Connected', 'Conectadas')" icons>
+      <ListRow v-for="g in active" :key="g.id" :icon="KIND_ICON[g.kind] || 'app'" :tint="KIND_TINT[g.kind] || 'purple'"
+        :title="g.name" :subtitle="summary(g)" :value="lastUse(g)" small-subtitle clickable chevron @click="open(g)" />
+    </ListSection>
+    <ListSection v-else-if="!loading" :footer="t('Nothing connected yet. Connect Claude Code or another tool with a token, or add the MCP address as a connector in claude.ai, ChatGPT or Gemini.', 'Aún no hay nada conectado. Conecta Claude Code u otra herramienta con un token, o añade la dirección MCP como conector en claude.ai, ChatGPT o Gemini.')">
+      <ListRow icon="link" tint="purple" :title="t('Connect an AI', 'Conectar una IA')" clickable chevron @click="startCreate" />
+    </ListSection>
+
+    <ListSection v-if="revoked.length" :header="t('Disconnected', 'Desconectadas')" icons>
+      <ListRow v-for="g in revoked" :key="g.id" icon="xmark" tint="gray" :title="g.name" :subtitle="g.revoked ? formatDateTime(g.revoked * 1000) : t('Expired', 'Caducada')" small-subtitle />
+    </ListSection>
+
+    <!-- One connection -->
+    <Sheet :open="!!detail" :title="detail?.name || ''" confirmable :busy="busy" @update:open="v => { if (!v) detail = null }" @confirm="saveDetail">
+      <template v-if="detail">
+        <p v-if="detail.client" class="footnote secondary pad">{{ t('Signed in with OAuth as', 'Conectada con OAuth como') }} «{{ detail.client.name }}»</p>
+        <label class="field"><span>{{ t('Name', 'Nombre') }}</span><input v-model="edit.name" /></label>
+        <label class="field"><span>{{ t('Branches it may see (one per line)', 'Ramas que puede ver (una por línea)') }}</span>
+          <textarea v-model="edit.allow" rows="3" placeholder="projects/**" /></label>
+        <label class="field"><span>{{ t('Kept from it, even inside those', 'Vetadas, aunque estén dentro') }}</span>
+          <textarea v-model="edit.deny" rows="2" placeholder="projects/fichaje/**" /></label>
+        <div class="field"><span>{{ t('What it sees', 'Qué ve') }}</span><Segmented v-model="edit.ceiling" :options="ceilingOptions" /></div>
+        <div class="field"><span>{{ t('What it may write', 'Qué puede escribir') }}</span><Segmented v-model="edit.write" :options="writeOptions" />
+          <p class="footnote secondary">{{ writeHelp[edit.write] }}</p></div>
+        <div class="field row-toggle"><span>{{ t('May change the brain’s rules (_system)', 'Puede cambiar las reglas del cerebro (_system)') }}</span><Toggle v-model="edit.system" /></div>
+
+        <ListSection v-if="detail.elevations?.length" :header="t('Temporary permissions', 'Permisos temporales')" icons>
+          <ListRow v-for="e in detail.elevations" :key="e.id" icon="clock" tint="orange" :title="`${e.kind}: ${e.value}`"
+            :subtitle="e.expires ? t(`until ${formatDateTime(e.expires * 1000)}`, `hasta ${formatDateTime(e.expires * 1000)}`) : ''" small-subtitle>
+            <template #trailing><button type="button" class="btn btn-plain small danger" @click.stop="dropElevation(e)">{{ t('Remove', 'Quitar') }}</button></template>
+          </ListRow>
+        </ListSection>
+
+        <ListSection :header="t('Activity', 'Actividad')">
+          <div v-if="!activity.length" class="footnote tertiary pad">{{ t('Nothing yet.', 'Nada todavía.') }}</div>
+          <div v-for="a in activity" :key="a.ts + a.action" class="act">
+            <span class="act-what">{{ actionName(a.action) }}</span>
+            <span class="act-detail">{{ a.paths?.length ? a.paths.slice(0, 3).join(', ') + (a.paths.length > 3 ? ` +${a.paths.length - 3}` : '') : a.detail }}</span>
+            <span class="act-when">{{ ago(a.ts * 1000) }}</span>
+          </div>
+        </ListSection>
+
+        <ListSection>
+          <ListRow :title="t('Disconnect', 'Desconectar')" destructive centered clickable @click="revoke(detail)" />
+        </ListSection>
+      </template>
+    </Sheet>
+
+    <!-- A new connection -->
+    <Sheet v-model:open="creating" :title="created ? t('Connected', 'Conectada') : t('Connect an AI', 'Conectar una IA')"
+      :confirmable="!created" :can-confirm="!!form.name.trim()" :busy="busy" @confirm="create">
+      <template v-if="!created">
+        <p class="footnote secondary pad">{{ t('For tools that take a token: Claude Code, Codex, Gemini CLI, local models. Apps like claude.ai or ChatGPT only need the MCP address: they sign in and you choose there.', 'Para herramientas que usan un token: Claude Code, Codex, Gemini CLI, modelos locales. Apps como claude.ai o ChatGPT solo necesitan la dirección MCP: inician sesión y eliges ahí.') }}</p>
+        <label class="field"><span>{{ t('Name', 'Nombre') }}</span><input v-model="form.name" :placeholder="t('Claude Code on the Mac', 'Claude Code en el Mac')" /></label>
+        <label class="field"><span>{{ t('Kind', 'Tipo') }}</span>
+          <select v-model="form.kind"><option value="claude-code">Claude Code</option><option value="codex">Codex</option><option value="gemini">Gemini CLI</option><option value="cursor">Cursor</option><option value="local">{{ t('Local model', 'Modelo local') }}</option><option value="other">{{ t('Other', 'Otra') }}</option></select></label>
+        <label class="field"><span>{{ t('Branches it may see (one per line)', 'Ramas que puede ver (una por línea)') }}</span><textarea v-model="form.allow" rows="3" /></label>
+        <div class="field"><span>{{ t('What it sees', 'Qué ve') }}</span><Segmented v-model="form.ceiling" :options="ceilingOptions" /></div>
+        <div class="field"><span>{{ t('What it may write', 'Qué puede escribir') }}</span><Segmented v-model="form.write" :options="writeOptions" />
+          <p class="footnote secondary">{{ writeHelp[form.write] }}</p></div>
+        <div class="field row-toggle"><span>{{ t('May change the brain’s rules (_system)', 'Puede cambiar las reglas del cerebro (_system)') }}</span><Toggle v-model="form.system" /></div>
+      </template>
+      <template v-else>
+        <p class="callout pad">{{ t('Copy the token now: it isn’t shown again. Whoever has it gets this access, so keep it like a password.', 'Copia el token ahora: no se vuelve a mostrar. Quien lo tenga obtiene este acceso, así que guárdalo como una contraseña.') }}</p>
+        <div class="code"><div class="code-head"><span>{{ t('Address', 'Dirección') }}</span><button type="button" class="btn btn-plain small" @click="copy(mcpUrl)">{{ t('Copy', 'Copiar') }}</button></div><pre>{{ mcpUrl }}</pre></div>
+        <div class="code"><div class="code-head"><span>Token</span><button type="button" class="btn btn-plain small" @click="copy(created.token)">{{ t('Copy', 'Copiar') }}</button></div><pre>{{ created.token }}</pre></div>
+        <div v-for="s in snippets" :key="s.name" class="code"><div class="code-head"><span>{{ s.name }}</span><button type="button" class="btn btn-plain small" @click="copy(s.code)">{{ t('Copy', 'Copiar') }}</button></div><pre>{{ s.code }}</pre></div>
+      </template>
+    </Sheet>
+  </div>
+</template>
+
+<style scoped>
+.head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.head .btn { gap: 6px; height: 40px; padding: 0 18px; font-size: 15px; }
+.pad { padding: 0 4px 12px; }
+.field { display: flex; flex-direction: column; gap: 7px; margin: 0 0 16px; }
+.field > span { font-size: 13px; font-weight: 600; color: var(--label-2); padding: 0 4px; }
+.field input, .field textarea, .field select { width: 100%; padding: 10px 13px; border: 0; border-radius: 12px; background: var(--cell); font: inherit; font-size: 15px; color: var(--label); outline: none; box-shadow: 0 0 0 0.5px var(--separator); }
+.field textarea { font: 13.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; resize: vertical; }
+.field .footnote { padding: 0 4px; }
+.row-toggle { flex-direction: row; align-items: center; justify-content: space-between; }
+.btn.small { height: 28px; padding: 0 10px; font-size: 13px; }
+.act { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: baseline; padding: 9px 16px; border-bottom: 0.5px solid var(--separator); font-size: 13px; }
+.act:last-child { border-bottom: 0; }
+.act-what { font-weight: 600; white-space: nowrap; }
+.act-detail { color: var(--label-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-when { color: var(--label-3); white-space: nowrap; font-size: 12px; }
+.code { margin: 0 0 12px; border-radius: 14px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); overflow: hidden; }
+.code-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 0 14px; font-size: 12.5px; font-weight: 600; color: var(--label-2); }
+.code pre { margin: 0; padding: 6px 14px 12px; white-space: pre-wrap; word-break: break-all; font: 12.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; color: var(--label); user-select: all; }
+</style>

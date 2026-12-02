@@ -200,25 +200,38 @@
 	}
 
 	# Brain, the second brain. /brain/mcp is where AIs connect: it skips the session check
-	# because MCP clients bring their own grant token, which brain-api checks on every request
-	# (the owner's session is never accepted there, so secret notes can't reach an AI). The API
-	# under /brain/api is the panel's and needs a session like everything else.
+	# because MCP clients bring their own grant token (or OAuth access token), which brain-api
+	# checks on every request (the owner's session is never accepted there, so secret notes can't
+	# reach an AI). So do the OAuth endpoints apps call from their servers (metadata,
+	# registration, tokens). /brain/oauth/authorize, the API and the panel need a session.
 	redir /brain /brain/ 308
 	handle /brain/* {
 		route {
-			@brain_mcp path /brain/mcp /brain/mcp/*
-			handle @brain_mcp {
+			@brain_public path /brain/mcp /brain/mcp/* /brain/oauth/token /brain/oauth/register /brain/oauth/revoke /brain/.well-known/*
+			handle @brain_public {
 				uri strip_prefix /brain
 				header Cache-Control "no-store"
 				reverse_proxy {$TPCLOUD_BRAIN_UPSTREAM:brain-api:8000}
 			}
 			import protected
 			uri strip_prefix /brain
-			header /api/* Cache-Control "no-store"
-			reverse_proxy /api/* {$TPCLOUD_BRAIN_UPSTREAM:brain-api:8000}
-			# The panel (web/brain) comes in a later phase; until then the module is its API and MCP.
-			respond "Brain is on. Its panel isn't here yet: connect an AI at /brain/mcp." 200
+			@brain_api path /api/* /oauth/authorize
+			header @brain_api Cache-Control "no-store"
+			reverse_proxy @brain_api {$TPCLOUD_BRAIN_UPSTREAM:brain-api:8000}
+			import app brain
 		}
+	}
+	# Where OAuth clients look for Brain's metadata when they only know its address (RFC 9728
+	# and RFC 8414 put the path after /.well-known/…).
+	@brain_resource path /.well-known/oauth-protected-resource/brain/mcp /.well-known/oauth-protected-resource/brain
+	handle @brain_resource {
+		rewrite * /.well-known/oauth-protected-resource
+		reverse_proxy {$TPCLOUD_BRAIN_UPSTREAM:brain-api:8000}
+	}
+	@brain_server path /.well-known/oauth-authorization-server/brain /.well-known/openid-configuration/brain
+	handle @brain_server {
+		rewrite * /.well-known/oauth-authorization-server
+		reverse_proxy {$TPCLOUD_BRAIN_UPSTREAM:brain-api:8000}
 	}
 
 	handle {

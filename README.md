@@ -96,9 +96,9 @@ Home automation with my own Wi-Fi switches for lights and blinds: firmware, MQTT
 <td width="50%" valign="top">
 
 ### 🧠 [`services/brain`](services/brain/)
-A second brain: everything about me, my projects and my thinking, as Markdown notes under git on my own server, read and written by any AI (Claude, ChatGPT, Gemini, local models) through MCP. Each AI only sees the branches I give it, `secret` notes reach none of them, every change is a commit I can undo, and «save progress» in any chat leaves a summary of what I decided.
+A second brain: everything about me, my projects and my thinking, as Markdown notes under git on my own server, read and written by any AI (Claude, ChatGPT, Gemini, local models) through MCP. Apps connect by signing in (OAuth, with a consent screen where I choose what they see), tools with a token. Each AI only sees the branches I give it and asks me for more from the panel, `secret` notes reach none of them, every change is a commit I can undo, and «save progress» in any chat leaves a summary of what I decided. Its panel, [`web/brain`](web/brain/), draws it all as a graph whose folders open and close.
 
-**Python · FastAPI · MCP · git (dulwich) · SQLite FTS5**
+**Python · FastAPI · MCP · OAuth 2.1 · git (dulwich) · SQLite FTS5 · Vue 3 · sigma.js**
 
 </td>
 </tr>
@@ -139,7 +139,8 @@ tpcloud/
 │   ├── ui/             shared design system for every web app
 │   ├── login/  accounts/  cloud/
 │   ├── store/  photos/  share/
-│   └── home/           tphome's control panel
+│   ├── home/           tphome's control panel
+│   └── brain/          Brain's panel: the graph, notes, connections, requests
 ├── cli/                the `tpcloud` command: the server in one file, and the client for any computer
 ├── site/               tpcloud.migueltaibo.com, where it's downloaded (+ the /install and /get scripts)
 ├── data/               what the services write when run with Docker (not in git)
@@ -178,7 +179,7 @@ tpcloud/
 | `/share` | [Public share links](web/share/) (only the share endpoints of the Store API) | — |
 | `/photos` | [Gallery](web/photos/) of the photos backed up from the iPhone (data from `/store/api`) | ✅ |
 | `/home` | [Home control panel](web/home/), API at `/home/api` from [tphome](https://github.com/mtaibo/tphome) | ✅ |
-| `/brain` | [Brain](services/brain/): its API at `/brain/api`, and `/brain/mcp`, where AIs connect with a grant's token | ✅ (MCP: a token) |
+| `/brain` | [Brain's panel](web/brain/), API at `/brain/api`, and `/brain/mcp`, where AIs connect (signing in with OAuth, or with a token) | ✅ (MCP: OAuth or a token) |
 | `/auth` | The auth API every client signs in against | — |
 
 The gateway strips each module's prefix, so the services behind it still see the `/api/...` paths they always had. On a server everything above runs as plain processes under one systemd service: the services listen only on `127.0.0.1`, and the gateway is the only way in (with Home, the switches also reach the MQTT broker on the local network).

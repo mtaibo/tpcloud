@@ -20,6 +20,7 @@ const allServices = () => [
   { module: 'store', name: t('Photos', 'Galería'), description: t('The photos from your iPhone', 'Las fotos de tu iPhone'), icon: 'photo', tint: 'pink', url: '/photos/' },
   { module: 'store', name: t('Shared', 'Compartido'), description: t('Folders open with a link', 'Carpetas abiertas con enlace'), icon: 'link', tint: 'teal', url: '/share/' },
   { module: 'home', name: t('Home', 'Casa'), description: t('Lights, blinds and plugs', 'Luces, persianas y enchufes'), icon: 'house', tint: 'orange', url: '/home/' },
+  { module: 'brain', name: t('Brain', 'Cerebro'), description: t('Your second brain, for every AI', 'Tu segundo cerebro, para cualquier IA'), icon: 'brain', tint: 'purple', url: '/brain/' },
   { module: null, name: t('Account', 'Cuenta'), description: t('Security and devices', 'Seguridad y dispositivos'), icon: 'person', tint: 'gray', url: '/accounts' },
 ]
 const services = computed(() => allServices().filter(s => !s.module || user.value?.modules?.includes(s.module)))
