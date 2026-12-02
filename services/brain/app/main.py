@@ -11,6 +11,7 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import asyncio
 import json
 import time
 import urllib.parse
@@ -24,6 +25,7 @@ from .access import Access
 from .auth import get_current_user
 from .brain import Brains, BrainError, Conflict, Denied, NotFound
 from .oauth import OAuth, OAuthError
+from .sources import SourceError
 from .vault import VaultError
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
@@ -41,8 +43,10 @@ mcp_app = mcp_server.http_app(mcp)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    fresh = asyncio.create_task(brains.repos.keep_fresh())
     async with mcp.session_manager.run():
         yield
+    fresh.cancel()
 
 
 app = FastAPI(title="Brain API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -62,6 +66,11 @@ async def brain_error(request: Request, exc: BrainError):
 @app.exception_handler(OAuthError)
 async def oauth_error(request: Request, exc: OAuthError):
     return JSONResponse(exc.body(), status_code=exc.status, headers={"Cache-Control": "no-store"})
+
+
+@app.exception_handler(SourceError)
+async def source_error(request: Request, exc: SourceError):
+    return JSONResponse({"detail": str(exc)}, status_code=404 if str(exc).startswith(("Not found", "No ")) else 400)
 
 
 @app.exception_handler(VaultError)
@@ -191,6 +200,8 @@ class GrantIn(BaseModel):
     system: bool = False
     share: bool = False
     expires: float | None = None
+    files: list[str] | None = None
+    repos: list[str] | None = None
 
 
 class GrantPatch(BaseModel):
@@ -202,6 +213,8 @@ class GrantPatch(BaseModel):
     system: bool | None = None
     share: bool | None = None
     expires: float | None = Field(default=None)
+    files: list[str] | None = None
+    repos: list[str] | None = None
 
 
 @app.get("/api/grants")
@@ -217,7 +230,7 @@ def create_grant(body: GrantIn, access: Access = Depends(owner)):
     try:
         g = brains.grants.create(access.owner, body.name, kind=body.kind, allow=body.allow, deny=body.deny,
                                  ceiling=body.ceiling, write=body.write, system=body.system, share=body.share,
-                                 expires=body.expires)
+                                 expires=body.expires, files=body.files, repos=body.repos)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return g.public() | {"token": brains.grants.new_token(access.owner, g.id)}
@@ -462,4 +475,210 @@ def status(access: Access = Depends(owner)):
         "pending": len(brains.grants.proposals(access.owner)),
         "mcp_url": oauth.resource,
         "now": time.time(),
+    }
+
+
+# ── sources: the owner's Store files and git repos ──
+
+@app.get("/api/sources")
+def sources(access: Access = Depends(owner)):
+    return {
+        "files": brains.files.available,
+        "github_token": bool(brains.repos.token(access.owner)),
+        "repos": [r.__dict__ for r in brains.repos.list(access.owner)],
+    }
+
+
+class TokenIn(BaseModel):
+    token: str | None = None
+
+
+@app.put("/api/sources/github-token")
+def github_token(body: TokenIn, access: Access = Depends(owner)):
+    brains.repos.set_token(access.owner, body.token)
+    return {"github_token": bool(body.token)}
+
+
+class RepoIn(BaseModel):
+    name: str
+    url: str | None = None
+
+
+@app.post("/api/sources/repos")
+async def add_repo(body: RepoIn, access: Access = Depends(owner)):
+    brains.repos.add(access.owner, body.name.strip(), body.url)
+    asyncio.create_task(asyncio.to_thread(brains.repos.fetch, access.owner, body.name.strip()))
+    return {"added": body.name}
+
+
+@app.post("/api/sources/discover")
+async def discover(access: Access = Depends(owner)):
+    names = await brains.repos.discover(access.owner)
+    known = {r.name for r in brains.repos.list(access.owner)}
+    for n in names:
+        if n not in known:
+            brains.repos.add(access.owner, n)
+    return {"found": names, "added": [n for n in names if n not in known]}
+
+
+@app.delete("/api/sources/repos/{name:path}")
+def remove_repo(name: str, access: Access = Depends(owner)):
+    brains.repos.remove(access.owner, name)
+    return {"removed": name}
+
+
+@app.post("/api/sources/repos/{name:path}/refresh")
+async def refresh_repo(name: str, access: Access = Depends(owner)):
+    await asyncio.to_thread(brains.repos.fetch, access.owner, name)
+    return next((r.__dict__ for r in brains.repos.list(access.owner) if r.name == name), {})
+
+
+@app.get("/api/repos/{name:path}/browse")
+def repo_browse(name: str, path: str = "", ref: str | None = None, access: Access = Depends(owner)):
+    return brains.repos.browse(access.owner, name, path, ref)
+
+
+@app.get("/api/repos/{name:path}/log")
+def repo_log(name: str, path: str | None = None, limit: int = 50, access: Access = Depends(owner)):
+    return brains.repos.log(access.owner, name, path, limit)
+
+
+@app.get("/api/files/list")
+async def files_list(path: str = "", access: Access = Depends(owner)):
+    return await brains.files.list(access.owner, path)
+
+
+@app.get("/api/files/search")
+async def files_search(q: str, path: str = "", access: Access = Depends(owner)):
+    return await brains.files.search(access.owner, q, path)
+
+
+# ── share links (public) and their management ──
+
+@app.get("/b/{token}", response_class=PlainTextResponse)
+def open_link(token: str, request: Request):
+    if brains.shares.limited(client_ip(request)):
+        raise HTTPException(429, "Too many requests.")
+    found = brains.shares.find(token)
+    if not found:
+        raise HTTPException(404, "This link doesn't exist, expired or was revoked.")
+    share, snapshot = found
+    text = brains.get(share.owner).share_pack(share, snapshot)
+    brains.grants.log(share.owner, None, "share_view", [share.branch], f"{share.code} · {client_ip(request) or ''}")
+    return PlainTextResponse(text, media_type="text/markdown; charset=utf-8",
+                             headers={"X-Robots-Tag": "noindex, nofollow", "Cache-Control": "no-store"})
+
+
+class ShareIn(BaseModel):
+    branch: str
+    title: str | None = None
+    intro: str = ""
+    days: float | None = None
+    max_views: int | None = None
+    frozen: bool = False
+
+
+@app.get("/api/shares")
+def list_shares(access: Access = Depends(owner)):
+    return [s.public() for s in brains.shares.list(access.owner)]
+
+
+@app.get("/api/shares/preview", response_class=PlainTextResponse)
+def preview_share(branch: str, intro: str = "", access: Access = Depends(owner)):
+    from .shares import Share
+    fake = Share("preview", access.owner, "PREVIEW", branch.strip("/"), "", intro, time.time(), None, None, 0, None, None, False)
+    return brain_of(access).share_pack(fake)
+
+
+@app.post("/api/shares")
+def create_share(body: ShareIn, access: Access = Depends(owner)):
+    brain = brain_of(access)
+    branch = body.branch.strip("/")
+    if branch:
+        brain.list(access, branch)  # refuses a branch that doesn't exist
+    from .shares import Share
+    snapshot = None
+    if body.frozen:
+        fake = Share("x", access.owner, "x", branch, "", body.intro, time.time(), None, None, 0, None, None, False)
+        snapshot = brain.share_pack(fake)
+    expires = time.time() + body.days * 86400 if body.days else None
+    title = (body.title or brain._title_of(branch)).strip()
+    share, token = brains.shares.create(access.owner, branch, title, body.intro, expires, body.max_views, snapshot)
+    return share.public() | {"url": f"{PUBLIC_URL}/share/b/{token}", "token": token}
+
+
+@app.delete("/api/shares/{sid}")
+def revoke_share(sid: str, access: Access = Depends(owner)):
+    brains.shares.revoke(access.owner, sid)
+    return {"revoked": sid}
+
+
+# ── the local copy and the AI tools on each computer ──
+
+@app.get("/api/export")
+def export(access: Access = Depends(owner)):
+    return brain_of(access).export(access)
+
+
+@app.get("/api/agent-instructions", response_class=PlainTextResponse)
+def agent_instructions(access: Access = Depends(owner)):
+    return brain_of(access).agent_instructions()
+
+
+# ── the panel's first screen: everything at a glance ──
+
+_activity_cache: dict[tuple[str, str], tuple[float, dict]] = {}
+
+
+def _repo_activity(owner_: str, name: str) -> dict | None:
+    """Last commit and commits per week (12 weeks) of a mirrored repo, cached 10 minutes."""
+    hit = _activity_cache.get((owner_, name))
+    if hit and hit[0] > time.time():
+        return hit[1]
+    try:
+        log = brains.repos.log(owner_, name, None, 400)
+    except Exception:
+        return None
+    weeks = [0] * 12
+    now = time.time()
+    for c in log:
+        t = time.mktime(time.strptime(c["date"], "%Y-%m-%d"))
+        w = int((now - t) // (7 * 86400))
+        if 0 <= w < 12:
+            weeks[11 - w] += 1
+    out = {"repo": name, "last": log[0] if log else None, "weeks": weeks, "total": len(log)}
+    _activity_cache[(owner_, name)] = (time.time() + 600, out)
+    return out
+
+
+@app.get("/api/dashboard")
+def dashboard(access: Access = Depends(owner)):
+    brain = brain_of(access)
+    rows = brain.index.all()
+    by_path = {r["path"]: r for r in rows}
+    mirrored = {r.name for r in brains.repos.list(access.owner) if r.head}
+    groups = []
+    for parent in ("projects", "udc"):
+        for r in rows:
+            parts = r["path"].split("/")
+            if len(parts) != 3 or parts[0] != parent or parts[2] != "_index.md":
+                continue
+            folder = f"{parts[0]}/{parts[1]}"
+            inside = [x for x in rows if x["path"].startswith(folder + "/")]
+            sources = json.loads(r["sources"] or "[]")
+            repo = next((s[5:] for s in sources if s.startswith("repo:")), None)
+            groups.append({
+                "kind": parent, "path": folder, "title": r["title"], "summary": r["summary"], "notes": len(inside),
+                "updated": max((x["updated"] or "" for x in inside), default=""),
+                "sources": sources, "activity": _repo_activity(access.owner, repo) if repo in mirrored else None,
+            })
+    groups.sort(key=lambda g: ((g["activity"] or {}).get("last") or {}).get("date") or g["updated"] or "", reverse=True)
+    return {
+        "status": status(access),
+        "upcoming": brain.upcoming(access, 30),
+        "groups": groups,
+        "recent": [r.__dict__ for r in brain.vault.history(limit=14)],
+        "ais": [{"id": g.id, "name": g.name, "kind": g.kind, "last_used": g.last_used} for g in brains.grants.list(access.owner) if g.active],
+        "inbox": sum(1 for r in rows if r["path"].startswith("inbox/") and not r["path"].endswith("_index.md") and r["status"] != "superseded"),
+        "me": by_path.get("me/_index.md")["summary"] if by_path.get("me/_index.md") else None,
     }

@@ -77,6 +77,26 @@ class Note:
         return value if value in SENSITIVITIES else "normal"
 
     @property
+    def due(self) -> str | None:
+        """A deadline (YYYY-MM-DD), for practices, deliveries and anything with a date to meet."""
+        value = self.meta.get("due")
+        return str(value)[:10] if value and re.match(r"\d{4}-\d{2}-\d{2}", str(value)) else None
+
+    @property
+    def sources(self) -> list[str]:
+        """What this note's subject lives in besides the brain: 'repo:owner/name', 'store:Folder/…'."""
+        value = self.meta.get("sources") or []
+        if isinstance(value, str):
+            value = [value]
+        return [str(v).strip() for v in value if str(v).strip()]
+
+    @property
+    def status(self) -> str:
+        """current (default), superseded (kept for history; something newer replaced it), draft."""
+        value = str(self.meta.get("status", "current")).lower()
+        return value if value in ("current", "superseded", "draft") else "current"
+
+    @property
     def type(self) -> str:
         value = str(self.meta.get("type", "")).lower()
         if value in TYPES:

@@ -4,6 +4,7 @@ Run from services/brain: `python -m pytest -q tests`.
 """
 
 import importlib
+import re
 import json
 import subprocess
 import sys
@@ -461,3 +462,219 @@ def test_redirect_rules():
     assert redirect_allowed("cursor://anysphere.cursor-retrieval/oauth/callback")
     for bad in ("javascript:alert(1)", "data:text/html,x", "http://example.com/cb", "https://x.com/cb#frag", "file:///etc/passwd"):
         assert not redirect_allowed(bad), bad
+
+
+# ── sources: Store files and git repos ──
+
+def test_old_grants_db_gets_new_columns(tmp_path):
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "brain.db")
+    db.executescript("""create table grants (id text primary key, owner text not null, name text not null, kind text not null default 'other',
+        allow text not null default '[]', deny text not null default '[]', ceiling text not null default 'normal',
+        write text not null default 'none', system integer not null default 0, share integer not null default 0,
+        created real not null, last_used real, expires real, revoked real);
+        insert into grants (id, owner, name, created) values ('g_old', 'a@b.co', 'Old', 1);""")
+    db.commit()
+    db.close()
+    from app.grants import Grants
+    g = Grants(tmp_path / "brain.db").get("a@b.co", "g_old")
+    assert g.files == [] and g.repos == []
+
+
+def _repo(tmp_path):
+    src = tmp_path / "udc-so"
+    src.mkdir()
+    run = lambda *a: subprocess.run(["git", "-C", str(src), *a], check=True, capture_output=True)
+    run("init", "-b", "main")
+    run("config", "user.email", "dev@example.com")
+    run("config", "user.name", "Miguel")
+    (src / "P3").mkdir()
+    (src / "P3" / "p3.c").write_text("int main() {\n  // the shell's main loop\n  return 0;\n}\n")
+    run("add", ".")
+    run("commit", "-m", "feat: p3 shell")
+    return src, run
+
+
+def test_repos_mirror_browse_search_log(tmp_path, client):
+    import app.main as main
+    src, run = _repo(tmp_path)
+    owner = {"cookie": "session=ok"}
+    assert client.post("/api/sources/repos", headers=owner, json={"name": "mtaibo/udc-so", "url": str(src)}).status_code == 200
+    main.brains.repos.fetch(OWNER, "mtaibo/udc-so")
+    info = client.get("/api/sources", headers=owner).json()["repos"][0]
+    assert info["head"] and info["branch"] == "main" and not info["last_error"], info
+    assert client.get("/api/repos/mtaibo/udc-so/browse?path=P3/p3.c", headers=owner).json()["text"].startswith("int main")
+    # A new commit upstream shows after the next fetch.
+    (src / "P3" / "p3.c").write_text("int main() {\n  // the shell's main loop, with processes\n  return 0;\n}\n")
+    run("commit", "-am", "feat: processes")
+    main.brains.repos.fetch(OWNER, "mtaibo/udc-so")
+    assert "processes" in client.get("/api/repos/mtaibo/udc-so/browse?path=P3/p3.c", headers=owner).json()["text"]
+
+    g = client.post("/api/grants", headers=owner, json={"name": "Gemini", "allow": ["udc/**"], "repos": ["udc-*"]}).json()
+    none = client.post("/api/grants", headers=owner, json={"name": "Other", "allow": ["udc/**"]}).json()
+
+    def call(token, name, args):
+        res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res, "".join(c.get("text", "") for c in res["content"])
+
+    _, text = call(g["token"], "repos", {})
+    assert "mtaibo/udc-so" in text
+    _, text = call(g["token"], "repo_read", {"repo": "udc-so", "path": "P3"})
+    assert "P3/p3.c" in text
+    _, text = call(g["token"], "repo_read", {"repo": "udc-so", "path": "P3/p3.c"})
+    assert "with processes" in text
+    _, text = call(g["token"], "repo_search", {"repo": "udc-so", "query": "MAIN LOOP"})
+    assert "P3/p3.c:2" in text
+    _, text = call(g["token"], "repo_log", {"repo": "udc-so"})
+    assert "feat: processes" in text and "feat: p3 shell" in text
+    res, text = call(none["token"], "repo_read", {"repo": "udc-so"})
+    assert res.get("isError") and "No repo" in text
+    _, text = call(none["token"], "repos", {})
+    assert "No repos" in text
+
+
+def test_files_through_store(client, monkeypatch):
+    import httpx
+    import app.main as main
+    from app import sources
+    monkeypatch.setattr(sources, "STORE_SERVICE_URL", "http://store")
+    monkeypatch.setattr(sources, "INTERNAL_KEY", "k")
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        assert request.headers["x-tpcloud-internal-key"] == "k" and request.headers["x-tpcloud-internal-user"] == OWNER
+        path = request.url.params.get("path")
+        if request.url.path == "/api/files/list":
+            listing = {f"users/{OWNER}": [{"name": "UDC", "type": "directory"}, {"name": "Personal", "type": "directory"}],
+                       f"users/{OWNER}/UDC": [{"name": "enunciado.txt", "type": "file", "size": 30, "modified": 1}]}
+            return httpx.Response(200, json={"path": path, "entries": listing.get(path, [])})
+        if request.url.path == "/api/files/search":
+            return httpx.Response(200, json={"results": [{"name": "enunciado.txt", "type": "file", "dir": f"users/{OWNER}/UDC", "size": 30},
+                                                         {"name": "diario.txt", "type": "file", "dir": f"users/{OWNER}/Personal", "size": 9}]})
+        if request.url.path == "/api/files/download":
+            return httpx.Response(200, content="Práctica 3: procesos.\nEntrega el viernes.".encode())
+        return httpx.Response(404)
+
+    main.brains.files.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    owner = {"cookie": "session=ok"}
+    g = client.post("/api/grants", headers=owner, json={"name": "Gemini", "files": ["UDC/**"]}).json()
+
+    def call(name, args):
+        res = rpc(client, g["token"], "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res, "".join(c.get("text", "") for c in res["content"])
+
+    _, text = call("files_list", {})
+    assert "`UDC`" in text and "Personal" not in text
+    _, text = call("files_search", {"query": "txt"})
+    assert "UDC/enunciado.txt" in text and "diario" not in text
+    _, text = call("files_read", {"path": "UDC/enunciado.txt"})
+    assert "Práctica 3" in text
+    downloads = sum(1 for r in seen if r.url.path == "/api/files/download")
+    call("files_read", {"path": "UDC/enunciado.txt"})
+    assert sum(1 for r in seen if r.url.path == "/api/files/download") == downloads  # cached
+    res, text = call("files_read", {"path": "Personal/diario.txt"})
+    assert res.get("isError") and "request_access" in text
+
+
+def test_store_internal_identity():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("store_auth", Path(__file__).resolve().parents[2] / "store/app/auth.py")
+    store_auth = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(store_auth)
+    store_auth.INTERNAL_KEY = "secret"
+    from fastapi import HTTPException
+
+    class Req:
+        def __init__(self, host, headers):
+            self.client = type("C", (), {"host": host})()
+            self.headers = headers
+
+    ok = {"x-tpcloud-internal-key": "secret", "x-tpcloud-internal-user": "A@B.co"}
+    assert store_auth._internal_user(Req("127.0.0.1", ok))["email"] == "a@b.co"
+    assert store_auth._internal_user(Req("127.0.0.1", {})) is None
+    for host, headers in (("127.0.0.1", ok | {"x-tpcloud-internal-key": "wrong"}),
+                          ("10.0.0.5", ok),
+                          ("127.0.0.1", ok | {"x-forwarded-for": "1.2.3.4"})):
+        with pytest.raises(HTTPException):
+            store_auth._internal_user(Req(host, headers))
+    store_auth.INTERNAL_KEY = ""
+    with pytest.raises(HTTPException):
+        store_auth._internal_user(Req("127.0.0.1", ok))
+
+
+# ── shares, validity, task context, export ──
+
+def test_share_links(client):
+    owner = {"cookie": "session=ok"}
+    client.put("/api/note", headers=owner, json={"path": "udc/so/_index.md", "content": "---\ntitle: SO\n---\n\nThe shell. See [[Diary]].\n"})
+    client.put("/api/note", headers=owner, json={"path": "udc/so/p3.md", "content": "---\ntitle: P3\n---\n\nProcesses.\n"})
+    client.put("/api/note", headers=owner, json={"path": "udc/so/marks.md", "content": "---\nsensitivity: private\n---\n\nMy marks 4.5\n"})
+    client.put("/api/note", headers=owner, json={"path": "me/diary.md", "content": "---\ntitle: Diary\n---\n\nPersonal diary.\n"})
+    s = client.post("/api/shares", headers=owner, json={"branch": "udc/so", "intro": "Help me with OS.", "max_views": 3}).json()
+    assert s["url"].endswith(s["token"]) and "/share/b/" in s["url"] and re.match(r"^SO-[A-Z0-9]{4}-[A-Z0-9]{4}$", s["code"])
+    r = client.get(f"/b/{s['token']}")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/markdown") and "noindex" in r.headers["x-robots-tag"]
+    assert "Processes." in r.text and "Help me with OS." in r.text and "4.5" not in r.text and "Personal diary" not in r.text
+    assert "[[Diary]]" not in r.text and "See Diary." in r.text
+    assert client.get(f"/b/{s['code'].lower()}").status_code == 200
+    assert client.get(f"/b/{s['token']}").status_code == 200  # third view
+    assert client.get(f"/b/{s['token']}").status_code == 404  # over max_views
+    s2 = client.post("/api/shares", headers=owner, json={"branch": "udc/so"}).json()
+    client.delete(f"/api/shares/{s2['id']}", headers=owner)
+    assert client.get(f"/b/{s2['token']}").status_code == 404
+    assert client.post("/api/shares", headers=owner, json={"branch": "nope"}).status_code == 404
+    frozen = client.post("/api/shares", headers=owner, json={"branch": "udc/so", "frozen": True}).json()
+    client.put("/api/note", headers=owner, json={"path": "udc/so/p4.md", "content": "New practice.\n"})
+    assert "New practice" not in client.get(f"/b/{frozen['token']}").text
+    tok = client.post("/api/grants", headers=owner, json={"name": "x", "allow": ["projects/**"]}).json()["token"]
+    res = rpc(client, tok, "tools/call", {"name": "open_share", "arguments": {"code": frozen["code"]}}).json()["result"]
+    assert "Processes." in res["content"][0]["text"]
+
+
+def test_superseded_and_task_context(brains, me):
+    b = seed(brains, me)
+    b.write(me, "projects/tpcloud/old-plan.md", "---\ntitle: Old plan\nstatus: superseded\nsuperseded_by: projects/tpcloud/store.md\n---\n\nUse ffmpeg everywhere.\n")
+    b.write(me, "projects/tpcloud/pipes.md", "---\ntitle: Pipes\n---\n\nHow the shell pipes processes.\n")
+    hits = [h["path"] for h in b.search(me, "ffmpeg")]
+    assert hits[-1] == "projects/tpcloud/old-plan.md"
+    pack = b.context(me, "projects/tpcloud", 50000)
+    assert "## Superseded" in pack and "Use ffmpeg everywhere" not in pack
+    pack = b.context(me, "projects/tpcloud", 50000, task="pipes processes")
+    assert pack.index("## Pipes") < pack.index("## Store")
+    assert b.read(me, "Old plan")["status"] == "superseded"
+
+
+def test_export_and_instructions(client):
+    owner = {"cookie": "session=ok"}
+    client.put("/api/note", headers=owner, json={"path": "me/keys.md", "content": "---\nsensitivity: secret\n---\n\nhunter2\n"})
+    client.put("/api/note", headers=owner, json={"path": "me/health.md", "content": "---\nsensitivity: private\n---\n\nok\n"})
+    e = client.get("/api/export", headers=owner).json()
+    paths = {n["path"] for n in e["notes"]}
+    assert "me/health.md" in paths and "me/keys.md" not in paths and e["head"]
+    assert "Agent context" in client.get("/api/agent-instructions", headers=owner).text or client.get("/api/agent-instructions", headers=owner).text
+
+
+def test_remember_summary_skips_title(brains, me):
+    b = brains.get(OWNER)
+    a, _ = ai(brains, write="append")
+    r = b.remember(a, "# Big idea\n\nA second brain for everything.")
+    meta = N.parse("x.md", b.vault.read(r.path)).meta
+    assert meta["title"] == "Big idea" and meta["summary"] == "A second brain for everything."
+
+
+def test_due_sources_and_dashboard(client):
+    owner = {"cookie": "session=ok"}
+    from datetime import date, timedelta
+    soon = (date.today() + timedelta(days=5)).isoformat()
+    client.put("/api/note", headers=owner, json={"path": "udc/so/_index.md", "content": "---\ntitle: SO\nsources: [repo:mtaibo/udc-so, 'store:UDC/Q3/Sistemas Operativos']\n---\n\nThe shell.\n"})
+    client.put("/api/note", headers=owner, json={"path": "udc/so/p3.md", "content": f"---\ntitle: P3\ndue: {soon}\n---\n\nProcesses.\n"})
+    d = client.get("/api/dashboard", headers=owner).json()
+    assert d["upcoming"][0]["path"] == "udc/so/p3.md" and d["upcoming"][0]["due"] == soon
+    so = next(g for g in d["groups"] if g["path"] == "udc/so")
+    assert "repo:mtaibo/udc-so" in so["sources"] and so["notes"] == 2
+    tok = client.post("/api/grants", headers=owner, json={"name": "x", "allow": ["udc/**"]}).json()["token"]
+    res = rpc(client, tok, "tools/call", {"name": "upcoming", "arguments": {}}).json()["result"]
+    assert soon in res["content"][0]["text"]
+    res = rpc(client, tok, "tools/call", {"name": "read", "arguments": {"note": "SO"}}).json()["result"]
+    assert "sources: repo:mtaibo/udc-so" in res["content"][0]["text"]

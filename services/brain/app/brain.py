@@ -131,7 +131,7 @@ class Brain:
             out.append(line + (f": {summary}" if summary else ""))
         out.append("")
 
-        recent = sorted(rows, key=lambda r: (r["updated"] or "", r["mtime"]), reverse=True)[:8]
+        recent = sorted((r for r in rows if r["status"] != "superseded"), key=lambda r: (r["updated"] or "", r["mtime"]), reverse=True)[:8]
         if recent:
             out += ["## Recently changed", ""]
             out += [f"- `{r['path']}` {r['title']}" + (f" ({r['updated']})" if r["updated"] else "") for r in recent]
@@ -171,7 +171,8 @@ class Brain:
         text = self.vault.read(path) or ""
         note = N.parse(path, text)
         out = {"path": path, "version": N.version_of(text), "title": note.title, "meta": note.meta,
-               "body": note.body, "text": text}
+               "body": note.body, "text": text, "status": note.status, "superseded_by": note.meta.get("superseded_by"),
+               "due": note.due, "sources": note.sources}
         if with_links:
             links, seen = [], set()
             for link in self.index.links_from(path):
@@ -212,10 +213,21 @@ class Brain:
         self._log(access, "list", [branch or "/"])
         return {"branch": branch, "folders": out_folders, "notes": notes}
 
+    def upcoming(self, access: Access, days: int = 21) -> list[dict]:
+        """What has a deadline from yesterday to `days` ahead, soonest first."""
+        from datetime import date as _date, timedelta
+
+        start = (_date.today() - timedelta(days=1)).isoformat()
+        end = (_date.today() + timedelta(days=days)).isoformat()
+        rows = [r for r in self.index.all() if r["due"] and start <= r["due"] <= end and r["status"] != "superseded"
+                and self._visible(access, r)]
+        return [{"path": r["path"], "title": r["title"], "due": r["due"], "summary": r["summary"]}
+                for r in sorted(rows, key=lambda r: r["due"])]
+
     def tree(self, access: Access) -> list[dict]:
         """Every visible note with its folder, for the panel's sidebar."""
         return [{"path": r["path"], "title": r["title"], "type": r["type"], "sensitivity": r["sensitivity"],
-                 "summary": r["summary"], "updated": r["updated"], "tags": r["tags"]}
+                 "summary": r["summary"], "updated": r["updated"], "tags": r["tags"], "status": r["status"], "due": r["due"]}
                 for r in self.index.all() if self._visible(access, r)]
 
     def graph(self, access: Access) -> dict:
@@ -226,7 +238,8 @@ class Brain:
         for r in rows:
             nodes.append({"id": r["path"], "kind": "note", "title": r["title"], "type": r["type"],
                           "sensitivity": r["sensitivity"], "folder": _folder(r["path"]), "words": r["words"],
-                          "updated": r["updated"], "summary": (r["summary"] or "")[:200]})
+                          "updated": r["updated"], "summary": (r["summary"] or "")[:200], "status": r["status"],
+                          "tags": r["tags"]})
             f = _folder(r["path"])
             while f:
                 folders.add(f)
@@ -239,7 +252,7 @@ class Brain:
         return {"nodes": nodes, "edges": edges}
 
     def context(self, access: Access, branch: str, budget: int = 8000, contained: bool = False,
-                intro: str | None = None) -> str:
+                intro: str | None = None, task: str | None = None) -> str:
         """Everything needed about one branch, as one Markdown text that fits `budget` tokens.
 
         Built without any AI, so the same branch always gives the same pack. `contained` (shares)
@@ -258,10 +271,18 @@ class Brain:
         inside = {r["path"] for r in rows}
         index_path = f"{branch}/_index.md" if branch else "_index.md"
         backlinks = {p: len(self.index.links_to(p)) for p in inside}
+        superseded = [r for r in rows if r["status"] == "superseded"]
+        rows = [r for r in rows if r["status"] != "superseded"]
+        # With a task, the notes about it come first (full-text relevance), after the branch's index.
+        relevance = {}
+        if task and task.strip():
+            for i, hit in enumerate(self.index.search(task, access.sensitivities(), limit=400, any_word=True)):
+                if hit["path"] in inside:
+                    relevance.setdefault(hit["path"], i)
 
         def order(r):
-            return (r["path"] != index_path, _depth(r["path"]), -backlinks.get(r["path"], 0),
-                    (r["updated"] or ""), r["path"])
+            return (r["path"] != index_path, relevance.get(r["path"], 10_000), _depth(r["path"]),
+                    -backlinks.get(r["path"], 0), (r["updated"] or ""), r["path"])
 
         rows.sort(key=order)
         title = self._title_of(branch)
@@ -291,12 +312,48 @@ class Brain:
                 continue
             parts.append(section)
             used += cost
+        if superseded:
+            parts.append("\n---\n\n## Superseded (history, not the current state)\n\n" +
+                         "\n".join(f"- {r['title']} (`{r['path']}`)" + (f" → replaced by `{r['superseded_by']}`" if r["superseded_by"] else "")
+                                   for r in superseded))
         if left_out:
             parts.append("\n---\n\n## Not included (over the size limit)\n\n" +
                          "\n".join(f"- {r['title']} (`{r['path']}`)" + (f": {r['summary']}" if r["summary"] else "")
                                    for r in left_out))
         self._log(access, "context", sorted(inside)[:50], f"branch={branch or '/'}")
         return "\n".join(parts) + "\n"
+
+    def share_pack(self, share, snapshot: str | None = None) -> str:
+        """What a share link returns: its branch, contained, never private or secret."""
+        if snapshot is not None:
+            return snapshot
+        from .grants import Grant
+
+        viewer = Grant(id="share", owner=self.owner, name=f"share {share.code}",
+                       allow=[f"{share.branch}/**", f"{share.branch}.md"] if share.branch else ["**"], ceiling="normal")
+        intro = share.intro or ("The owner shared this so you can help them with it. Use it as background; ask them "
+                                "about anything it doesn't cover.")
+        return self.context(Access(owner=self.owner, grant=viewer), share.branch, 80_000, contained=True, intro=intro)
+
+    def export(self, access: Access) -> dict:
+        """Every note the caller may have on their own computer (never secret ones), for the local copy."""
+        notes = []
+        for r in self.index.all():
+            if r["sensitivity"] == "secret" or not self._visible(access, r):
+                continue
+            text = self.vault.read(r["path"])
+            if text is not None:
+                notes.append({"path": r["path"], "text": text})
+        return {"head": self.vault.head(), "notes": notes}
+
+    def agent_instructions(self) -> str:
+        """The pointer every AI tool on a computer gets (the canonical block in the conventions)."""
+        text = self.vault.read("_system/conventions.md") or ""
+        m = re.search(r"~~~markdown\n(.*?)\n~~~", text, re.S)
+        if m:
+            return m.group(1).strip() + "\n"
+        return ("# Agent context\n\nThe user's context lives in their brain, the `brain` MCP server. Start every task "
+                "with its `overview`, follow the rules it returns, and save progress with `save_session`.\n")
 
     def history(self, access: Access, path: str | None = None, limit: int = 50) -> list[dict]:
         if path:
@@ -432,9 +489,11 @@ class Brain:
         text = text.strip()
         if not text:
             raise BrainError("Nothing to remember.")
-        title = about.strip() if about else text.split("\n", 1)[0][:60]
+        first = next((l.strip().lstrip("#").strip() for l in text.split("\n") if l.strip()), text[:60])
+        body_line = next((l.strip() for l in text.split("\n") if l.strip() and not l.strip().startswith("#")), first)
+        title = about.strip() if about else first[:60]
         path = self._free_path(f"inbox/{N.today()}-{N.slug(title, 40)}.md")
-        meta = {"title": title, "type": "note", "summary": text.split("\n", 1)[0][:200]}
+        meta = {"title": title, "type": "note", "summary": body_line[:200]}
         if kind:
             meta["tags"] = [kind]
         content = N.Note(path, meta, text + "\n").render()
@@ -567,8 +626,14 @@ class Brain:
             kind = "write"
         elif what == "system":
             kind, value = "system", "true"
+        elif what in ("files", "repo"):
+            if not value or not value.strip():
+                raise BrainError("Say which folder (e.g. 'UDC/**') or repo (e.g. 'udc-so').")
+            kind, value = ("files" if what == "files" else "repos"), value.strip().strip("/")
+            if ".." in value.split("/"):
+                raise BrainError("Not a valid pattern.")
         else:
-            raise BrainError("what is branch, private, write or system.")
+            raise BrainError("what is branch, private, write, system, files or repo.")
         pending = [p for p in self.grants.proposals(self.owner) if p["kind"] == "access" and p["grant_id"] == g.id
                    and p["path"] == f"{kind}:{value}"]
         if pending:
@@ -682,6 +747,13 @@ class Brains:
         self.data_dir = data_dir
         data_dir.mkdir(parents=True, exist_ok=True)
         self.grants = Grants(data_dir / "brain.db")
+        from .sources import Files, Repos
+
+        self.files = Files(data_dir / "cache" / "files")
+        self.repos = Repos(data_dir / "repos", self.grants.db, self.grants.lock)
+        from .shares import Shares
+
+        self.shares = Shares(self.grants.db, self.grants.lock)
         self._open: dict[str, Brain] = {}
         self._lock = threading.Lock()
 

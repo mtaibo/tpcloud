@@ -27,7 +27,11 @@ create table if not exists notes (
     updated text,
     by text,
     mtime real not null,
-    words integer not null default 0
+    words integer not null default 0,
+    status text not null default 'current',
+    superseded_by text,
+    due text,
+    sources text not null default '[]'
 );
 create index if not exists notes_id on notes(id);
 create table if not exists links (
@@ -54,6 +58,10 @@ class Index:
         self.db = sqlite3.connect(str(file), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("pragma journal_mode=wal")
+        cols = {r["name"] for r in self.db.execute("pragma table_info(notes)")}
+        if cols and not {"status", "due", "sources"} <= cols:
+            # An index made before notes had a status: it's only a cache, so make it again.
+            self.db.executescript("drop table notes; drop table links; drop table notes_fts; delete from meta;")
         self.db.executescript(SCHEMA)
         self.sync()
 
@@ -93,10 +101,11 @@ class Index:
         self._drop(note.path)
         m = note.meta
         self.db.execute(
-            "insert into notes values (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "insert into notes values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (note.path, m.get("id"), note.title, note.type, json.dumps(note.tags, ensure_ascii=False),
              note.sensitivity, note.summary, _s(m.get("created")), _s(m.get("updated")), _s(m.get("by")),
-             mtime, len(_WORD.findall(note.body))),
+             mtime, len(_WORD.findall(note.body)), note.status, _s(m.get("superseded_by")), note.due,
+             json.dumps(note.sources, ensure_ascii=False)),
         )
         self.db.execute(
             "insert into notes_fts (path, title, summary, tags, body) values (?,?,?,?,?)",
@@ -165,8 +174,8 @@ class Index:
         with self.lock:
             return self.db.execute("select src, dst from links where dst is not null").fetchall()
 
-    def search(self, query: str, sensitivities: list[str], limit: int = 200) -> list[sqlite3.Row]:
-        match = fts_query(query)
+    def search(self, query: str, sensitivities: list[str], limit: int = 200, any_word: bool = False) -> list[sqlite3.Row]:
+        match = fts_query(query, any_word)
         if not match:
             return []
         marks = ",".join("?" * len(sensitivities))
@@ -176,15 +185,15 @@ class Index:
                            bm25(notes_fts, 0, 10.0, 4.0, 4.0, 1.0) as rank
                     from notes_fts join notes n on n.path = notes_fts.path
                     where notes_fts match ? and n.sensitivity in ({marks})
-                    order by rank limit ?""",
+                    order by (n.status = 'superseded'), rank limit ?""",
                 (match, *sensitivities, limit),
             ).fetchall()
 
 
-def fts_query(text: str) -> str:
-    """User text → an FTS5 query: every word must appear, as a prefix, in any field."""
-    words = _WORD.findall(text)
-    return " ".join(f'"{w}"*' for w in words[:16])
+def fts_query(text: str, any_word: bool = False) -> str:
+    """User text → an FTS5 query: every word (or, with any_word, any of them) as a prefix, in any field."""
+    words = [w for w in _WORD.findall(text) if len(w) > 1][:16]
+    return (" OR " if any_word else " ").join(f'"{w}"*' for w in words)
 
 
 def _s(value) -> str | None:
