@@ -44,6 +44,7 @@ let rot = tilt()         // the view's rotation, a 3×3 matrix (row-major)
 let extent = 600
 let lastTouch = -1e9     // when the person last turned the map (the slow spin waits after it)
 let lastFrame = 0
+let few = false          // few nodes on screen (a small branch entered): every one gets its name
 const spin = { yaw: 0, pitch: 0, vyaw: 0, vpitch: 0 }  // drag still to apply, and the throw after release
 let pivot = { x: 0, y: 0, z: 0 }                    // the centre, gliding to the root's place
 // Entered into a node (right click): the map starts from it instead of the brain. A folder shows
@@ -104,6 +105,11 @@ const counts = computed(() => {
   for (const n of notes.value) for (const a of ancestors(n.id)) c.set(a, (c.get(a) || 0) + 1)
   return c
 })
+// A folder holding a single note is never opened into a branch of one: clicking it opens the note.
+const canOpen = f => (counts.value.get(f) || 0) > 1
+function openFolder(f) {
+  if (canOpen(f)) expanded.add(f)
+}
 const suggestions = computed(() => {
   const q = query.value.trim().toLowerCase()
   if (!q) return []
@@ -271,6 +277,7 @@ function fade(color, f) {
 function sync(animate = true) {
   const tree = visibleTree()
   const pos = layout(tree)
+  few = tree.size <= 45
   const want = new Map()
   const rootNote = byId.value.get('_index.md')
   const root = rootId()
@@ -299,7 +306,7 @@ function sync(animate = true) {
       want.set(id, {
         kind: 'note', label: noteName(n), size: 4.5 + Math.min(8, Math.sqrt(n.words || 0) / 7),
         color: n.status === 'superseded' ? rgba(c, 0.35) : c, borderColor: rgba(c, 0.5), borderSize: 0.1,
-        haloColor: rgba(c, 0.18), haloSize: 0.4, forceLabel: false, ...p,
+        haloColor: rgba(c, 0.18), haloSize: 0.4, forceLabel: few, ...p,
       })
     }
   }
@@ -436,7 +443,7 @@ function step(now) {
     a.borderColor = fade(a.border0, f)
     a.haloColor = fade(a.halo0, f)
     a.zIndex = 1 - d
-    a.label = d > 0.62 && !root ? '' : a.label0
+    a.label = !few && d > 0.62 && !root ? '' : a.label0
     if (root) a.haloSize = calm ? 0.4 : 0.38 + Math.sin(s * 1.6) * 0.1
     else if (a.halo0 && a.haloSize !== a.haloSize0) a.haloSize = a.haloSize0
     return a
@@ -555,7 +562,7 @@ function enter(node) {
   // Entering a folder that isn't huge opens what's directly inside it, so it shows its contents.
   if (next?.kind === 'folder') {
     const f = next.id.slice(0, -1)
-    if ((counts.value.get(f) || 0) <= 80) for (const sub of folderSet.value) if (ancestors(`${sub}/x`).at(-2) === f) expanded.add(sub)
+    if ((counts.value.get(f) || 0) <= 80) for (const sub of folderSet.value) if (ancestors(`${sub}/x`).at(-2) === f) openFolder(sub)
   }
   focus.value = next
   clearSelection()
@@ -684,13 +691,16 @@ function focusNote(path) {
   if (f && !(f.kind === 'folder' ? path.startsWith(f.id) : path === f.id)) focus.value = null
   const n = byId.value.get(path)
   if (n && isGenerated(n)) showGenerated.value = true
-  for (const a of ancestors(path)) expanded.add(a)
+  for (const a of ancestors(path)) openFolder(a)
   sync()
   setTimeout(() => {
-    if (!graph.hasNode(path)) return
-    const d = renderer.getNodeDisplayData(path)
+    // The note itself, or the single-note folder standing for it.
+    const node = graph.hasNode(path) ? path : rep(path)
+    if (!graph.hasNode(node)) return
+    const d = renderer.getNodeDisplayData(node)
     if (d) renderer.getCamera().animate({ x: d.x, y: d.y, ratio: 0.35 }, { duration: 600 })
-    click(path)
+    if (node === path) click(path)
+    else showPreview(path, node)
   }, 520)
 }
 
@@ -699,7 +709,7 @@ function toggleGenerated(v) {
   sync()
 }
 function openLevel() {
-  for (const f of folderSet.value) if (f.split('/').length <= 2) expanded.add(f)
+  for (const f of folderSet.value) if (f.split('/').length <= 2) openFolder(f)
   sync()
 }
 function collapseAll() {
@@ -739,10 +749,10 @@ onMounted(async () => {
     const asked = (route.query.open || '').split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean)
     if (asked.includes('all')) { showGenerated.value = true }
     for (const f of folderSet.value) {
-      if (asked.includes('all')) expanded.add(f)
-      else if (asked.some(a => a === f || a.startsWith(`${f}/`))) expanded.add(f)
+      if (asked.includes('all')) openFolder(f)
+      else if (asked.some(a => a === f || a.startsWith(`${f}/`))) openFolder(f)
     }
-    if (!asked.length) for (const f of folderSet.value) if (!f.includes('/') && !['_system', 'inbox', 'journal'].includes(f)) expanded.add(f)
+    if (!asked.length) for (const f of folderSet.value) if (!f.includes('/') && !['_system', 'inbox', 'journal'].includes(f)) openFolder(f)
     graph = new Graph({ type: 'undirected' })
     loading.value = false
     await new Promise(r => requestAnimationFrame(r))
