@@ -237,6 +237,14 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         env.insert("TPCLOUD_URL".into(), url.clone());
         env.insert("AUTH_SERVICE_URL".into(), format!("http://127.0.0.1:{AUTH_PORT}"));
         env.insert("DATA_DIR".into(), state.join("data/brain").display().to_string());
+        // The panel shows whether the brain is backed up, and where.
+        env.insert("BRAIN_BACKUP_STATUS".into(), state.join("run/backup.json").display().to_string());
+        if let Some(dir) = settings.get("TPCLOUD_BACKUP_DIR") {
+            env.insert("BRAIN_BACKUP_DIR".into(), dir.to_string());
+        }
+        if let Some(dir) = settings.get("TPCLOUD_BACKUP_COPY") {
+            env.insert("BRAIN_BACKUP_COPY".into(), dir.to_string());
+        }
         services.push(Service {
             name: "brain-api",
             program: python.clone(),

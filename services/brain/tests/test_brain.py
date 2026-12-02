@@ -317,3 +317,147 @@ def test_mcp_over_http(client):
 
     client.delete(f"/api/grants/{g['id']}", headers=owner)
     assert rpc(client, token, "tools/list").status_code == 401
+
+
+# ── phase 2: OAuth, permission requests, deleted accounts ──
+
+def _pkce():
+    import base64, hashlib, os
+    verifier = base64.urlsafe_b64encode(os.urandom(40)).decode().rstrip("=")
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    return verifier, challenge
+
+
+def test_oauth_flow(client):
+    import urllib.parse
+    owner = {"cookie": "session=ok"}
+    meta = client.get("/.well-known/oauth-protected-resource").json()
+    assert meta["resource"].endswith("/brain/mcp") and meta["authorization_servers"][0].endswith("/brain")
+    asm = client.get("/.well-known/oauth-authorization-server").json()
+    assert asm["code_challenge_methods_supported"] == ["S256"] and asm["registration_endpoint"].endswith("/brain/oauth/register")
+    r = client.post("/mcp", json={})
+    assert 'resource_metadata="' in r.headers["WWW-Authenticate"]
+
+    # Registration checks redirect addresses.
+    assert client.post("/oauth/register", json={"redirect_uris": ["javascript:alert(1)"]}).status_code == 400
+    assert client.post("/oauth/register", json={"redirect_uris": ["http://evil.example/cb"]}).status_code == 400
+    reg = client.post("/oauth/register", json={"client_name": "Claude", "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"]})
+    assert reg.status_code == 201, reg.text
+    cid = reg.json()["client_id"]
+
+    verifier, challenge = _pkce()
+    q = {"response_type": "code", "client_id": cid, "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+         "code_challenge": challenge, "code_challenge_method": "S256", "state": "xyz", "resource": meta["resource"]}
+    assert client.get("/oauth/authorize", params=q, follow_redirects=False).status_code == 401  # no session
+    bad = client.get("/oauth/authorize", params=q | {"redirect_uri": "https://evil.example/cb"}, headers=owner, follow_redirects=False)
+    assert bad.status_code == 400 and "location" not in bad.headers  # never redirected to an unknown address
+    no_pkce = client.get("/oauth/authorize", params={k: v for k, v in q.items() if k != "code_challenge"}, headers=owner, follow_redirects=False)
+    assert no_pkce.status_code == 400
+    r = client.get("/oauth/authorize", params=q, headers=owner, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"].startswith("/brain/connect?r=")
+    rid = urllib.parse.parse_qs(urllib.parse.urlsplit(r.headers["location"]).query)["r"][0]
+    info = client.get(f"/api/oauth/requests/{rid}", headers=owner).json()
+    assert info["client"]["name"] == "Claude" and info["kind"] == "claude" and info["redirect_host"] == "claude.ai"
+
+    done = client.post(f"/api/oauth/requests/{rid}/approve", headers=owner,
+                       json={"allow": ["projects/**"], "write": "append"}).json()
+    back = urllib.parse.urlsplit(done["redirect"])
+    params = urllib.parse.parse_qs(back.query)
+    assert back.netloc == "claude.ai" and params["state"] == ["xyz"] and params["iss"][0].endswith("/brain")
+    code = params["code"][0]
+
+    form = {"grant_type": "authorization_code", "code": code, "client_id": cid,
+            "redirect_uri": "https://claude.ai/api/mcp/auth_callback", "code_verifier": "wrong" * 10}
+    assert client.post("/oauth/token", data=form).json()["error"] == "invalid_grant"
+    # A code is single-use, even after a failed try: start again.
+    r = client.get("/oauth/authorize", params=q, headers=owner, follow_redirects=False)
+    rid = urllib.parse.parse_qs(urllib.parse.urlsplit(r.headers["location"]).query)["r"][0]
+    code = urllib.parse.parse_qs(urllib.parse.urlsplit(client.post(
+        f"/api/oauth/requests/{rid}/approve", headers=owner, json={"allow": ["projects/**"], "write": "append"}).json()["redirect"]).query)["code"][0]
+    tok = client.post("/oauth/token", data=form | {"code": code, "code_verifier": verifier}).json()
+    assert tok["token_type"] == "Bearer" and tok["access_token"].startswith("tpb_at_") and tok["refresh_token"].startswith("tpb_rt_")
+    assert client.post("/oauth/token", data=form | {"code": code, "code_verifier": verifier}).json()["error"] == "invalid_grant"
+
+    # The access token works on MCP; the refresh token doesn't.
+    assert rpc(client, tok["access_token"], "tools/list").status_code == 200
+    assert rpc(client, tok["refresh_token"], "tools/list").status_code == 401
+    # Re-consenting the same app reuses its grant.
+    grants = [g for g in client.get("/api/grants", headers=owner).json() if g["active"]]
+    assert len(grants) == 1 and grants[0]["client"]["name"] == "Claude" and grants[0]["kind"] == "claude"
+
+    # Refresh rotates; replaying an old refresh token kills the family.
+    new = client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": tok["refresh_token"], "client_id": cid}).json()
+    assert new["access_token"] != tok["access_token"]
+    replay = client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": tok["refresh_token"], "client_id": cid}).json()
+    assert replay["error"] == "invalid_grant"
+    assert rpc(client, new["access_token"], "tools/list").status_code == 401
+    again = client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": new["refresh_token"], "client_id": cid}).json()
+    assert again["error"] == "invalid_grant"
+
+    # Denying sends the app an access_denied.
+    r = client.get("/oauth/authorize", params=q, headers=owner, follow_redirects=False)
+    rid = urllib.parse.parse_qs(urllib.parse.urlsplit(r.headers["location"]).query)["r"][0]
+    assert "error=access_denied" in client.post(f"/api/oauth/requests/{rid}/deny", headers=owner).json()["redirect"]
+
+
+def test_request_access_and_elevation(client):
+    owner = {"cookie": "session=ok"}
+    client.put("/api/note", headers=owner, json={"path": "_system/extra.md", "content": "# Extra\n\nrules\n"})
+    client.put("/api/note", headers=owner, json={"path": "me/health.md", "content": "---\nsensitivity: private\n---\n\nprivate thing\n"})
+    g = client.post("/api/grants", headers=owner, json={"name": "Gemini", "allow": ["projects/**"], "write": "write"}).json()
+    token = g["token"]
+
+    def call(name, args):
+        res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res, "".join(c.get("text", "") for c in res["content"])
+
+    res, text = call("write", {"path": "_system/rules2.md", "content": "x"})
+    assert res.get("isError") and "request_access" in text
+    _, text = call("request_access", {"what": "system", "reason": "Fix a typo in the rules"})
+    assert "Request sent" in text
+    _, text = call("request_access", {"what": "system", "reason": "again"})
+    assert "already waiting" in text
+    _, text = call("request_access", {"what": "private", "reason": "Needs health notes for the plan"})
+    reqs = client.get("/api/proposals", headers=owner).json()
+    assert {r["path"] for r in reqs} == {"system:true", "ceiling:private"} and reqs[0]["grant_name"] == "Gemini"
+
+    sys_req = next(r for r in reqs if r["path"] == "system:true")
+    assert client.post(f"/api/requests/{sys_req['id']}/approve", headers=owner, json={"duration": "hour"}).status_code == 200
+    res, text = call("write", {"path": "_system/rules2.md", "content": "# Rules 2\n"})
+    assert not res.get("isError"), text
+    els = client.get(f"/api/grants/{g['id']}/elevations", headers=owner).json()
+    assert len(els) == 1 and els[0]["kind"] == "system" and els[0]["expires"]
+    client.delete(f"/api/elevations/{els[0]['id']}", headers=owner)
+    res, _ = call("write", {"path": "_system/rules3.md", "content": "x"})
+    assert res.get("isError")
+
+    priv = next(r for r in reqs if r["path"] == "ceiling:private")
+    client.post(f"/api/requests/{priv['id']}/approve", headers=owner, json={"duration": "forever"})
+    assert next(x for x in client.get("/api/grants", headers=owner).json() if x["id"] == g["id"])["ceiling"] == "private"
+
+
+def test_deleted_account_loses_its_tokens(client, monkeypatch):
+    owner = {"cookie": "session=ok"}
+    token = client.post("/api/grants", headers=owner, json={"name": "x"}).json()["token"]
+    assert rpc(client, token, "tools/list").status_code == 200
+    from app import owners
+
+    async def gone(owner):
+        return False
+
+    monkeypatch.setattr(owners, "exists", gone)
+    assert rpc(client, token, "tools/list").status_code == 401
+
+
+def test_status(client):
+    s = client.get("/api/status", headers={"cookie": "session=ok"}).json()
+    assert s["notes"] >= 3 and s["commits"] >= 1 and s["stored_at"].endswith("/vault") and s["mcp_url"].endswith("/brain/mcp")
+
+
+def test_redirect_rules():
+    from app.oauth import redirect_allowed
+    assert redirect_allowed("https://claude.ai/api/mcp/auth_callback")
+    assert redirect_allowed("http://localhost:33418/callback") and redirect_allowed("http://127.0.0.1:5000/cb")
+    assert redirect_allowed("cursor://anysphere.cursor-retrieval/oauth/callback")
+    for bad in ("javascript:alert(1)", "data:text/html,x", "http://example.com/cb", "https://x.com/cb#frag", "file:///etc/passwd"):
+        assert not redirect_allowed(bad), bad

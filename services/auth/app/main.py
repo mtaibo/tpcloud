@@ -1,8 +1,9 @@
 import asyncio
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
-from sqlmodel import Session as DBSession
+from fastapi import FastAPI, HTTPException, Request
+from sqlmodel import Session as DBSession, select
 from database import engine, init_db
+from models import User
 from sessions import delete_expired_sessions
 from routes.passkey import router as passkey_router
 from routes.account import router as account_router
@@ -61,3 +62,16 @@ app.include_router(handoff_router)
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/internal/accounts/{email}")
+def account_exists(email: str, request: Request):
+    """For other services on this machine (Brain): whether an account still exists, so the grants
+    and tokens of a deleted one stop working. Outside /auth on purpose: the gateway only forwards
+    /auth/*, and anything that came through a proxy is refused."""
+    if request.client is None or request.client.host not in ("127.0.0.1", "::1") \
+            or request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip"):
+        raise HTTPException(status_code=404)
+    with DBSession(engine) as db:
+        user = db.exec(select(User).where(User.email == email.strip().lower())).first()
+    return {"exists": user is not None}

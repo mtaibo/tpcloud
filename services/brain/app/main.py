@@ -11,20 +11,30 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import json
+import time
+import urllib.parse
+
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import mcp_server
+from . import mcp_server, owners
 from .access import Access
 from .auth import get_current_user
 from .brain import Brains, BrainError, Conflict, Denied, NotFound
+from .oauth import OAuth, OAuthError
 from .vault import VaultError
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
 MAX_IMPORT = 200 * 1024 * 1024
 
+PUBLIC_URL = os.getenv("TPCLOUD_URL", "").rstrip("/") or "http://localhost"
+BACKUP_STATUS = os.getenv("BRAIN_BACKUP_STATUS", "")
+BACKUP_DIRS = [d for d in (os.getenv("BRAIN_BACKUP_DIR", ""), os.getenv("BRAIN_BACKUP_COPY", "")) if d]
+
 brains = Brains(DATA_DIR)
+oauth = OAuth(brains.grants, PUBLIC_URL)
 mcp = mcp_server.build(brains)
 mcp_app = mcp_server.http_app(mcp)
 
@@ -36,7 +46,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Brain API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-app.mount("/mcp", mcp_server.RequireToken(mcp_app, brains))
+app.mount("/mcp", mcp_server.RequireToken(mcp_app, brains, lambda: oauth.resource_metadata_url))
 app.add_middleware(mcp_server.ExactPath)
 
 
@@ -47,6 +57,11 @@ async def brain_error(request: Request, exc: BrainError):
     if isinstance(exc, Conflict):
         body |= {"current": exc.current, "version": exc.version}
     return JSONResponse(body, status_code=status)
+
+
+@app.exception_handler(OAuthError)
+async def oauth_error(request: Request, exc: OAuthError):
+    return JSONResponse(exc.body(), status_code=exc.status, headers={"Cache-Control": "no-store"})
 
 
 @app.exception_handler(VaultError)
@@ -191,7 +206,9 @@ class GrantPatch(BaseModel):
 
 @app.get("/api/grants")
 def list_grants(access: Access = Depends(owner)):
-    return [g.public() | {"tokens": brains.grants.tokens(access.owner, g.id)} for g in brains.grants.list(access.owner)]
+    return [g.public() | {"tokens": brains.grants.tokens(access.owner, g.id), "elevations": brains.grants.elevations(g.id),
+                          "client": oauth.client_of_grant(access.owner, g.id)}
+            for g in brains.grants.list(access.owner)]
 
 
 @app.post("/api/grants")
@@ -222,6 +239,7 @@ def revoke_grant(grant_id: str, access: Access = Depends(owner)):
     if not brains.grants.get(access.owner, grant_id):
         raise HTTPException(404, "No such grant.")
     brains.grants.revoke(access.owner, grant_id)
+    oauth.forget_client(access.owner, grant_id)
     return {"revoked": grant_id}
 
 
@@ -242,7 +260,14 @@ def activity(grant: str | None = None, limit: int = Query(200, le=1000), access:
 
 @app.get("/api/proposals")
 def proposals(status: str | None = "pending", access: Access = Depends(owner)):
-    return brains.grants.proposals(access.owner, status or None)
+    names = {g.id: g.name for g in brains.grants.list(access.owner)}
+    out = []
+    for p in brains.grants.proposals(access.owner, status or None):
+        p = dict(p) | {"grant_name": names.get(p["grant_id"])}
+        if p["kind"] == "edit":
+            p["current"] = brain_of(access).vault.read(p["path"])
+        out.append(p)
+    return out
 
 
 class AcceptIn(BaseModel):
@@ -258,3 +283,183 @@ def accept(pid: str, body: AcceptIn | None = None, access: Access = Depends(owne
 def reject(pid: str, access: Access = Depends(owner)):
     brain_of(access).reject(access, pid)
     return {"rejected": pid}
+
+
+# ── OAuth: how apps sign in instead of taking a token ──
+# Public (no session at the gateway): the metadata, registration, token and revocation endpoints.
+# /oauth/authorize goes through the gateway's session check like the panel, so the owner is
+# signed in when the consent screen shows.
+
+@app.get("/.well-known/oauth-protected-resource")
+@app.get("/.well-known/oauth-protected-resource/mcp")
+def protected_resource():
+    return JSONResponse(oauth.resource_metadata(), headers={"Access-Control-Allow-Origin": "*"})
+
+
+@app.get("/.well-known/oauth-authorization-server")
+@app.get("/.well-known/openid-configuration")
+def authorization_server():
+    return JSONResponse(oauth.server_metadata(), headers={"Access-Control-Allow-Origin": "*"})
+
+
+@app.post("/oauth/register", status_code=201)
+async def register(request: Request):
+    try:
+        body = await request.json()
+    except ValueError:
+        raise OAuthError("invalid_client_metadata", "Send the client's metadata as JSON.")
+    if not isinstance(body, dict):
+        raise OAuthError("invalid_client_metadata", "Send the client's metadata as JSON.")
+    return JSONResponse(oauth.register(body, client_ip(request)), status_code=201,
+                        headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"})
+
+
+def client_ip(request: Request) -> str | None:
+    return request.headers.get("x-real-ip") or request.headers.get("x-forwarded-for", "").split(",")[0].strip() or None
+
+
+@app.get("/oauth/authorize")
+async def authorize(request: Request, access: Access = Depends(owner)):
+    try:
+        rid = oauth.start(access.owner, dict(request.query_params))
+    except OAuthError as e:
+        return HTMLResponse(_error_page(e.description or e.error), status_code=400)
+    return RedirectResponse(f"/brain/connect?r={urllib.parse.quote(rid)}", status_code=302)
+
+
+def _error_page(message: str) -> str:
+    import html
+    return ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+            "<title>Brain</title><body style='font:16px -apple-system,system-ui,sans-serif;max-width:32rem;margin:15vh auto;"
+            "padding:0 1rem;color:#1d1d1f'><h1 style='font-size:1.4rem'>This app can't connect</h1>"
+            f"<p>{html.escape(message)}</p><p><a href='/brain/'>Open Brain</a></p>")
+
+
+@app.post("/oauth/token")
+async def token(request: Request):
+    form = dict(await request.form())
+    return JSONResponse(oauth.token({k: str(v) for k, v in form.items()}),
+                        headers={"Cache-Control": "no-store", "Pragma": "no-cache", "Access-Control-Allow-Origin": "*"})
+
+
+@app.post("/oauth/revoke")
+async def revoke(request: Request):
+    form = dict(await request.form())
+    oauth.revoke(str(form.get("token") or ""))
+    return JSONResponse({}, headers={"Access-Control-Allow-Origin": "*"})
+
+
+@app.get("/api/oauth/requests/{rid}")
+def oauth_request(rid: str, access: Access = Depends(owner)):
+    return oauth.request(access.owner, rid)
+
+
+class ConsentIn(BaseModel):
+    name: str | None = None
+    allow: list[str] | None = None
+    deny: list[str] | None = None
+    ceiling: str = "normal"
+    write: str = "append"
+    system: bool = False
+
+
+@app.post("/api/oauth/requests/{rid}/approve")
+def oauth_approve(rid: str, body: ConsentIn, access: Access = Depends(owner)):
+    try:
+        return {"redirect": oauth.approve(access.owner, rid, body.model_dump())}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/oauth/requests/{rid}/deny")
+def oauth_deny(rid: str, access: Access = Depends(owner)):
+    return {"redirect": oauth.deny(access.owner, rid)}
+
+
+# ── requests for more access, and the extra permissions they gave ──
+
+class DecideIn(BaseModel):
+    # For access requests: how long the permission lasts. "hour", "day" or "forever".
+    duration: str = "hour"
+    content: str | None = None
+
+
+DURATIONS = {"hour": 3600, "day": 86400, "week": 7 * 86400, "forever": None}
+
+
+@app.post("/api/requests/{pid}/approve")
+def approve_request(pid: str, body: DecideIn, access: Access = Depends(owner)):
+    p = brains.grants.proposal(access.owner, pid)
+    if not p or p["status"] != "pending":
+        raise HTTPException(404, "No pending request with that id.")
+    if p["kind"] != "access":
+        return brain_of(access).accept(access, pid, body.content).__dict__
+    if body.duration not in DURATIONS:
+        raise HTTPException(400, f"duration is one of {', '.join(DURATIONS)}")
+    want = json.loads(p["content"])
+    try:
+        brains.grants.elevate(access.owner, p["grant_id"], want["kind"], want["value"], DURATIONS[body.duration],
+                              p["reason"])
+    except KeyError:
+        raise HTTPException(409, "That AI's access was revoked meanwhile.")
+    brains.grants.decide(access.owner, pid, "accepted")
+    brains.grants.log(access.owner, p["grant_id"], "access_given", [], f"{p['path']} for {body.duration}")
+    return {"accepted": pid, "duration": body.duration}
+
+
+@app.get("/api/grants/{grant_id}/elevations")
+def elevations(grant_id: str, access: Access = Depends(owner)):
+    if not brains.grants.get(access.owner, grant_id):
+        raise HTTPException(404, "No such grant.")
+    return brains.grants.elevations(grant_id)
+
+
+@app.delete("/api/elevations/{eid}")
+def drop_elevation(eid: str, access: Access = Depends(owner)):
+    brains.grants.drop_elevation(access.owner, eid)
+    return {"removed": eid}
+
+
+# ── the state of it all, for the panel's first screen ──
+
+@app.get("/api/status")
+def status(access: Access = Depends(owner)):
+    brain = brain_of(access)
+    vault = brain.vault
+    head = vault.history(limit=1)
+    size = 0
+    for dirpath, _, filenames in os.walk(vault.root):
+        for f in filenames:
+            try:
+                size += os.path.getsize(os.path.join(dirpath, f))
+            except OSError:
+                pass
+    commits = sum(1 for _ in vault.repo.get_walker(include=[vault.head().encode()])) if vault.head() else 0
+    rows = brain.index.all()
+    by_sens: dict[str, int] = {}
+    for r in rows:
+        by_sens[r["sensitivity"]] = by_sens.get(r["sensitivity"], 0) + 1
+    backup = None
+    if BACKUP_STATUS:
+        try:
+            with open(BACKUP_STATUS) as f:
+                b = json.load(f)
+            backup = {"at": b.get("at"), "ok": b.get("ok"), "last_ok": b.get("last_ok"), "detail": b.get("detail"),
+                      "dirs": BACKUP_DIRS}
+        except (OSError, ValueError):
+            backup = {"at": None, "ok": None, "dirs": BACKUP_DIRS}
+    grants = [g for g in brains.grants.list(access.owner) if g.active]
+    return {
+        "owner": access.owner,
+        "notes": len(rows),
+        "by_sensitivity": by_sens,
+        "commits": commits,
+        "size": size,
+        "last_change": head[0].__dict__ if head else None,
+        "stored_at": str(vault.root),
+        "backup": backup,
+        "connections": len(grants),
+        "pending": len(brains.grants.proposals(access.owner)),
+        "mcp_url": oauth.resource,
+        "now": time.time(),
+    }

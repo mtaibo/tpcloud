@@ -21,7 +21,8 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
 from .access import Access
-from .brain import Brains, BrainError, Conflict
+from . import owners
+from .brain import Brains, BrainError, Conflict, Denied
 from .vault import VaultError
 
 INSTRUCTIONS = """This server is the user's second brain: their own notes about themselves, their projects, their
@@ -51,6 +52,8 @@ def _guard(fn):
             return fn(*args, **kwargs)
         except Conflict as e:
             raise ToolError(_conflict_text(e)) from e
+        except Denied as e:
+            raise ToolError(f"{e} If you need it, ask the owner with `request_access`.") from e
         except (BrainError, VaultError) as e:
             raise ToolError(str(e)) from e
 
@@ -194,6 +197,19 @@ def build(brains: Brains) -> MCPServer:
         return text
 
     @tool(annotations=WRITE)
+    def request_access(
+        ctx: Context,
+        what: Annotated[str, Field(description="What you need: 'branch' (a folder you can't see or write), 'private' (private notes), 'write' (to write more than you may now) or 'system' (to change the brain's rules in _system/).")],
+        reason: Annotated[str, Field(description="Why, in a sentence or two: the owner reads it before deciding.")],
+        value: Annotated[str | None, Field(description="For 'branch': the folder pattern, e.g. 'me/**'. For 'write': append, propose or write.")] = None,
+    ) -> str:
+        """Ask the owner for a permission your access doesn't have. They see the request in the
+        brain's panel and may allow it for an hour, a day or for good. Use it only when the task
+        really needs it, and never to reach notes marked secret (nobody can)."""
+        access, brain = access_of(ctx)
+        return brain.request_access(access, what, value, reason)
+
+    @tool(annotations=WRITE)
     def write(
         ctx: Context,
         path: Annotated[str, Field(description="Where the note lives, ending in .md, e.g. 'projects/grade/decisions.md'.")],
@@ -252,9 +268,10 @@ class ExactPath:
 class RequireToken:
     """Refuse MCP requests without a valid grant token before they reach the MCP machinery."""
 
-    def __init__(self, app: ASGIApp, brains: Brains, resource_metadata: str | None = None):
+    def __init__(self, app: ASGIApp, brains: Brains, resource_metadata=None):
         self.app = app
         self.brains = brains
+        # The address of the protected-resource metadata, so an app can find how to sign in.
         self.resource_metadata = resource_metadata
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -262,10 +279,13 @@ class RequireToken:
             await self.app(scope, receive, send)
             return
         headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
-        if self.brains.grants.by_token(_bearer(headers)) is None:
+        grant = self.brains.grants.by_token(_bearer(headers))
+        # A deleted account's grants stop working (asked to auth, cached for minutes).
+        if grant is None or not await owners.exists(grant.owner):
             challenge = 'Bearer realm="brain"'
-            if self.resource_metadata:
-                challenge += f', resource_metadata="{self.resource_metadata}"'
+            metadata = self.resource_metadata() if callable(self.resource_metadata) else self.resource_metadata
+            if metadata:
+                challenge += f', resource_metadata="{metadata}"'
             response = JSONResponse({"error": "invalid_token", "error_description": "A valid brain access token is required."},
                                     status_code=401, headers={"WWW-Authenticate": challenge})
             await response(scope, receive, send)

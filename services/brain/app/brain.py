@@ -6,6 +6,7 @@ so the rules about who sees and changes what live in one place.
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 from dataclasses import dataclass
@@ -139,7 +140,8 @@ class Brain:
         inbox = sum(1 for r in rows if r["path"].startswith("inbox/") and not r["path"].endswith("_index.md"))
         if inbox:
             out += [f"{inbox} item(s) waiting in `inbox/`.", ""]
-        out += ["Tools: `search`, `read`, `list`, `context` to read; `remember`, `save_session`, `write`, `edit` to write."]
+        out += ["Tools: `search`, `read`, `list`, `context` to read; `remember`, `save_session`, `write`, `edit` to write; "
+                "`request_access` to ask the owner for a permission you don't have."]
         self._log(access, "overview")
         return "\n".join(out)
 
@@ -541,6 +543,41 @@ class Brain:
         self.index.sync([path])
         self.grants.decide(self.owner, pid, "accepted")
         return WriteResult(path, "written", N.version_of(text), commit)
+
+    def request_access(self, access: Access, what: str, value: str | None, reason: str) -> str:
+        """An AI asks for more than its grant allows; the owner decides in the panel."""
+        if access.grant is None:
+            raise BrainError("The owner already has every permission.")
+        what = (what or "").strip().lower()
+        reason = (reason or "").strip()
+        if not reason:
+            raise BrainError("Say why you need it: the owner reads it before deciding.")
+        g = access.grant
+        if what == "branch":
+            if not value or not value.strip():
+                raise BrainError("Say which branch, e.g. 'me/**' or 'udc/sistemas-operativos'.")
+            kind, value = "allow", value.strip().strip("/")
+            if ".." in value.split("/"):
+                raise BrainError("Not a branch.")
+        elif what == "private":
+            kind, value = "ceiling", "private"
+        elif what == "write":
+            if value not in ("append", "propose", "write"):
+                raise BrainError("For write, value is append, propose or write.")
+            kind = "write"
+        elif what == "system":
+            kind, value = "system", "true"
+        else:
+            raise BrainError("what is branch, private, write or system.")
+        pending = [p for p in self.grants.proposals(self.owner) if p["kind"] == "access" and p["grant_id"] == g.id
+                   and p["path"] == f"{kind}:{value}"]
+        if pending:
+            return "That request is already waiting for the owner. They decide in the panel (Brain → Requests)."
+        self.grants.propose(self.owner, g, access.author, "access", f"{kind}:{value}",
+                            json.dumps({"kind": kind, "value": value}), reason=reason)
+        self._log(access, "request_access", [], f"{kind}:{value}")
+        return ("Request sent. The owner sees it in the panel (Brain → Requests) and can allow it for an hour, a "
+                "day or for good. Tell them you asked, and carry on with what you can do meanwhile.")
 
     def reject(self, access: Access, pid: str) -> None:
         if not access.is_owner:

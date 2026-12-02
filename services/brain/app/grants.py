@@ -46,6 +46,16 @@ create table if not exists tokens (
     created real not null,
     last_used real
 );
+create table if not exists elevations (
+    id text primary key,
+    grant_id text not null,
+    kind text not null,
+    value text not null,
+    expires real,
+    created real not null,
+    reason text not null default ''
+);
+create index if not exists elevations_grant on elevations(grant_id);
 create table if not exists audit (
     ts real not null,
     owner text not null,
@@ -74,6 +84,9 @@ create index if not exists proposals_owner on proposals(owner, status);
 """
 
 AUDIT_DAYS = 180
+# Columns added after the first release, put on older databases at start.
+TOKEN_COLUMNS = {"kind": "text not null default 'personal'", "expires": "real", "client_id": "text", "family": "text"}
+ELEVATION_KINDS = ("allow", "ceiling", "write", "system")
 
 
 @dataclass
@@ -143,7 +156,14 @@ class Grants:
         self.db.row_factory = sqlite3.Row
         self.db.execute("pragma journal_mode=wal")
         self.db.executescript(SCHEMA)
-        self.db.execute("delete from audit where ts < ?", (time.time() - AUDIT_DAYS * 86400,))
+        have = {r["name"] for r in self.db.execute("pragma table_info(tokens)")}
+        for col, decl in TOKEN_COLUMNS.items():
+            if col not in have:
+                self.db.execute(f"alter table tokens add column {col} {decl}")
+        now = time.time()
+        self.db.execute("delete from audit where ts < ?", (now - AUDIT_DAYS * 86400,))
+        self.db.execute("delete from tokens where expires is not null and expires < ?", (now - 86400,))
+        self.db.execute("delete from elevations where expires is not null and expires < ?", (now,))
         self.db.commit()
 
     # ── grants ──
@@ -222,36 +242,85 @@ class Grants:
 
     # ── tokens ──
 
-    def new_token(self, owner: str, grant_id: str) -> str:
+    def new_token(self, owner: str, grant_id: str, kind: str = "personal", ttl: float | None = None,
+                  client_id: str | None = None, family: str | None = None) -> str:
+        """A token for a grant: `personal` (no expiry, for CLIs), `access` (an OAuth access token,
+        short-lived) or `refresh` (exchanged for new ones at the token endpoint, never a bearer)."""
         g = self.get(owner, grant_id)
         if not g or not g.active:
             raise KeyError(grant_id)
-        token = TOKEN_PREFIX + base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+        prefix = {"personal": TOKEN_PREFIX, "access": TOKEN_PREFIX + "at_", "refresh": TOKEN_PREFIX + "rt_"}[kind]
+        token = prefix + base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+        now = time.time()
         with self.lock:
-            self.db.execute("insert into tokens values (?,?,?,?,null)",
-                            (hash_token(token), grant_id, token[:10] + "…", time.time()))
+            self.db.execute(
+                "insert into tokens (hash, grant_id, hint, created, last_used, kind, expires, client_id, family)"
+                " values (?,?,?,?,null,?,?,?,?)",
+                (hash_token(token), grant_id, token[:12] + "…", now, kind, now + ttl if ttl else None, client_id, family))
             self.db.commit()
         return token
+
+    def take_refresh(self, token: str, client_id: str) -> tuple[Grant, str] | None:
+        """Use a refresh token once (rotation): it's marked used, and the caller issues new ones in
+        the same family. A used one coming back means it leaked: the whole family is revoked."""
+        h = hash_token(token)
+        with self.lock:
+            r = self.db.execute("select * from tokens where hash = ? and kind in ('refresh', 'refresh_used')",
+                                (h,)).fetchone()
+            if r is None:
+                return None
+            if r["kind"] == "refresh_used":
+                if r["family"]:
+                    self.db.execute("delete from tokens where family = ?", (r["family"],))
+                self.db.commit()
+                return None
+            self.db.execute("update tokens set kind = 'refresh_used' where hash = ?", (h,))
+            self.db.commit()
+            if r["client_id"] != client_id or (r["expires"] and r["expires"] < time.time()):
+                return None
+            g = self.db.execute("select * from grants where id = ?", (r["grant_id"],)).fetchone()
+        if not g:
+            return None
+        grant = _row_to_grant(g)
+        return (grant, r["family"] or "") if grant.active else None
+
+    def revoke_family(self, family: str) -> None:
+        with self.lock:
+            self.db.execute("delete from tokens where family = ?", (family,))
+            self.db.commit()
+
+    def revoke_token(self, token: str) -> None:
+        with self.lock:
+            r = self.db.execute("select family from tokens where hash = ?", (hash_token(token),)).fetchone()
+            if r and r["family"]:
+                self.db.execute("delete from tokens where family = ?", (r["family"],))
+            self.db.execute("delete from tokens where hash = ?", (hash_token(token),))
+            self.db.commit()
 
     def tokens(self, owner: str, grant_id: str) -> list[dict]:
         with self.lock:
             rows = self.db.execute(
-                "select t.hint, t.created, t.last_used from tokens t join grants g on g.id = t.grant_id"
-                " where g.id = ? and g.owner = ?", (grant_id, owner)).fetchall()
+                "select t.hint, t.created, t.last_used, t.kind, t.expires from tokens t join grants g on g.id = t.grant_id"
+                " where g.id = ? and g.owner = ? and t.kind in ('personal', 'access')", (grant_id, owner)).fetchall()
         return [dict(r) for r in rows]
 
     def by_token(self, token: str) -> Grant | None:
-        if not token.startswith(TOKEN_PREFIX):
+        """The grant a bearer token carries, with any temporary permissions it was given applied."""
+        if not token.startswith(TOKEN_PREFIX) or token.startswith(TOKEN_PREFIX + "rt_"):
             return None
         h = hash_token(token)
         with self.lock:
             r = self.db.execute(
-                "select g.* from tokens t join grants g on g.id = t.grant_id where t.hash = ?", (h,)).fetchone()
+                "select g.*, t.expires as token_expires, t.kind as token_kind from tokens t"
+                " join grants g on g.id = t.grant_id where t.hash = ?", (h,)).fetchone()
             if not r:
+                return None
+            if r["token_kind"] in ("refresh", "refresh_used") or (r["token_expires"] and r["token_expires"] < time.time()):
                 return None
             g = _row_to_grant(r)
             if not g.active:
                 return None
+            self._elevate(g)
             now = time.time()
             # Last use is shown in the panel; a minute's precision is enough and saves writes.
             if not g.last_used or now - g.last_used > 60:
@@ -259,6 +328,60 @@ class Grants:
                 self.db.execute("update tokens set last_used = ? where hash = ?", (now, h))
                 self.db.commit()
         return g
+
+    # ── temporary (or permanent) extra permissions, given when the owner approves a request ──
+
+    def elevate(self, owner: str, grant_id: str, kind: str, value: str, ttl: float | None, reason: str = "") -> None:
+        """Give a grant one more permission. With `ttl`, only for that long (a «change token»);
+        without, for good (written into the grant itself)."""
+        g = self.get(owner, grant_id)
+        if not g or not g.active:
+            raise KeyError(grant_id)
+        if kind not in ELEVATION_KINDS:
+            raise ValueError(f"kind must be one of {ELEVATION_KINDS}")
+        if kind == "allow":
+            value = check_patterns([value])[0]
+        elif kind == "ceiling" and value not in CEILINGS:
+            raise ValueError(f"ceiling must be one of {CEILINGS}")
+        elif kind == "write" and value not in WRITE_MODES:
+            raise ValueError(f"write must be one of {WRITE_MODES}")
+        if ttl is None:
+            changes = {"allow": {"allow": g.allow + ([value] if value not in g.allow else [])},
+                       "ceiling": {"ceiling": value}, "write": {"write": value}, "system": {"system": True}}[kind]
+            self.update(owner, grant_id, **changes)
+            return
+        with self.lock:
+            self.db.execute("insert into elevations values (?,?,?,?,?,?,?)",
+                            (_new_id("e_"), grant_id, kind, value, time.time() + ttl, time.time(), reason[:300]))
+            self.db.commit()
+
+    def elevations(self, grant_id: str) -> list[dict]:
+        with self.lock:
+            rows = self.db.execute("select * from elevations where grant_id = ? and (expires is null or expires > ?)"
+                                   " order by created", (grant_id, time.time())).fetchall()
+        return [dict(r) for r in rows]
+
+    def drop_elevation(self, owner: str, elevation_id: str) -> None:
+        with self.lock:
+            self.db.execute("delete from elevations where id = ? and grant_id in (select id from grants where owner = ?)",
+                            (elevation_id, owner))
+            self.db.commit()
+
+    def _elevate(self, g: Grant) -> None:
+        rank = {m: i for i, m in enumerate(WRITE_MODES)}
+        for e in self.elevations(g.id):
+            if e["kind"] == "allow" and e["value"] not in g.allow:
+                g.allow = g.allow + [e["value"]]
+            elif e["kind"] == "ceiling":
+                g.ceiling = "private"
+            elif e["kind"] == "write" and rank.get(e["value"], 0) > rank.get(g.write, 0):
+                g.write = e["value"]
+            elif e["kind"] == "system":
+                g.system = True
+
+    def owners_with_grants(self) -> list[str]:
+        with self.lock:
+            return [r["owner"] for r in self.db.execute("select distinct owner from grants where revoked is null")]
 
     # ── activity ──
 
