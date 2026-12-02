@@ -359,6 +359,8 @@ Auth runs unprivileged and can't change the host, so it asks the supervisor over
 
 `backup.rs`: every night between 03:00 and 06:00 (or when the last good one is over 48 h old), the whole state folder except logs, run files and regenerable caches goes into `TPCLOUD_BACKUP_DIR/<date_time>/`, built as `.partial` and renamed, 14 kept. SQLite databases (recognised by their header, not their name) are copied with SQLite's online backup API and checked with `quick_check`, so the copy is consistent while everything runs. People's files aren't included: they live on their own disk, mirrored by the admin's rsync or the pool's RAID. `sudo tpcloud restore <copy>` makes a backup of the current state first, then puts the copy back.
 
+`TPCLOUD_BACKUP_COPY` (`sudo tpcloud backup --copy-to <folder>`) is a second folder, best on another disk: each finished copy is copied whole into it (again as `.partial`, renamed at the end) and pruned to the same 14, so losing the backup disk doesn't lose every copy. If the first folder can't be written, the copy is made straight into the second one. Either half failing marks the backup as failed in `status` and the web, with what happened. Naming both folders `tpcloud-backups` at the root of their disks keeps them out of Store's mirror between those disks, which skips `/tpcloud-backups/` on both sides.
+
 ### Who can read what
 
 The `tpcloud` user (no shell) runs auth, home-api and cloudflared; store-api and Caddy still run as root (Store writes the files disk; Caddy binds 80/443). The state folder is 751 root:tpcloud, settings 640, each service's data readable only by it, logs and run files by the group (so `tpcloud status` and `tpcloud logs` work without sudo for users in the group).

@@ -80,10 +80,12 @@ pub fn run() -> Result<()> {
 
     // The nightly backups: kept with a backup, asked about without.
     let nightly = backup::dir().filter(|d| !backup::list(d).is_empty());
+    let second = backup::copy_dir().filter(|d| !backup::list(d).is_empty());
     let delete_nightly = match (&nightly, keep_backup) {
         (Some(dir), false) => {
+            let also = second.as_ref().map(|c| format!(" (and the same in {})", c.display())).unwrap_or_default();
             setup::choose(
-                &format!("The nightly backups: {} in {}", backup::list(dir).len(), dir.display()),
+                &format!("The nightly backups: {} in {}{also}", backup::list(dir).len(), dir.display()),
                 &[("Keep them", "`tpcloud restore` can still bring TPCloud back from one"), ("Delete them", "")],
                 0,
             )? == 1
@@ -180,7 +182,7 @@ pub fn run() -> Result<()> {
     }
     ui::step(&format!("Removing {}", state.display()));
     remove_state(&state, files.as_deref().filter(|_| !delete_files))?;
-    if let Some(dir) = nightly.as_ref().filter(|_| delete_nightly) {
+    for dir in [&nightly, &second].into_iter().flatten().filter(|_| delete_nightly) {
         for copy in backup::list(dir) {
             std::fs::remove_dir_all(copy)?;
         }
@@ -279,7 +281,7 @@ fn program_only() -> Result<()> {
     if !files.is_empty() {
         println!("  {}", ui::dim(&format!("  {files}  everyone's files and photos")));
     }
-    if let Some(dir) = backup::dir() {
+    for dir in [backup::dir(), backup::copy_dir()].into_iter().flatten() {
         println!("  {}", ui::dim(&format!("  {}  backups", dir.display())));
     }
     if storage::configured(&paths::env_file()).is_some() {

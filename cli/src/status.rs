@@ -67,7 +67,10 @@ pub fn read() -> Status {
 fn backup_line() -> (String, bool) {
     let Some(dir) = backup::dir() else { return ("off (`sudo tpcloud backup --to <folder>`)".into(), false) };
     match backup::last() {
-        Some(l) if l.ok => (format!("{} ago → {}", ago(l.at), dir.display()), true),
+        Some(l) if l.ok => match backup::copy_dir() {
+            Some(copy) => (format!("{} ago → {} + {}", ago(l.at), dir.display(), copy.display()), true),
+            None => (format!("{} ago → {}", ago(l.at), dir.display()), true),
+        },
         Some(l) => (format!("failed {} ago: {}", ago(l.at), l.detail), false),
         None => (format!("none yet → {}", dir.display()), true),
     }

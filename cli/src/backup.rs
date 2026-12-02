@@ -3,6 +3,10 @@
 //! disk with their own backup, or left out when their folder is inside the state one) and not the caches (thumbnails and previews are made
 //! again). A few MB each, made every night by the service into TPCLOUD_BACKUP_DIR, which should
 //! be on another disk; the last TPCLOUD_BACKUP_KEEP (14) are kept.
+//!
+//! TPCLOUD_BACKUP_COPY, if set, is a second folder (best on a third disk, or the files disk) that
+//! gets the same copy right after, so a dead backup disk doesn't take every copy with it. If the
+//! first folder can't be written, the copy is made straight into the second one.
 
 use crate::{envfile, install, paths, ui};
 use anyhow::{bail, Context, Result};
@@ -18,6 +22,11 @@ const SKIP: [&str; 4] = ["logs", "run", "data/store/media", "data/store/thumbs"]
 
 pub fn dir() -> Option<PathBuf> {
     envfile::get(&paths::env_file(), "TPCLOUD_BACKUP_DIR").filter(|d| !d.is_empty()).map(PathBuf::from)
+}
+
+/// The second folder every copy also goes to.
+pub fn copy_dir() -> Option<PathBuf> {
+    envfile::get(&paths::env_file(), "TPCLOUD_BACKUP_COPY").filter(|d| !d.is_empty()).map(PathBuf::from)
 }
 
 fn keep() -> usize {
@@ -87,15 +96,77 @@ pub fn due() -> bool {
     (age > 20 * 3600 && (3..6).contains(&hour)) || age > 48 * 3600
 }
 
-/// Makes one now, if a folder is set. Returns the copy's folder.
+/// Makes one now, if a folder is set, and puts it in the second folder too. Returns the copy's
+/// folder (the first one's, or the second one's when the first couldn't be written).
 pub fn run() -> Result<PathBuf> {
     let Some(root) = dir() else { bail!("no backup folder set: `sudo tpcloud backup --to <folder>`") };
-    let result = make(&root);
-    match &result {
-        Ok(path) => record(true, &path.display().to_string()),
-        Err(err) => record(false, &format!("{err:#}")),
+    let first = make(&root);
+    let Some(second) = copy_dir() else {
+        match &first {
+            Ok(path) => record(true, &path.display().to_string()),
+            Err(err) => record(false, &format!("{err:#}")),
+        }
+        return first;
+    };
+    let other = match &first {
+        Ok(path) => mirror(path, &second),
+        Err(_) => make(&second),
+    };
+    match (&first, &other) {
+        (Ok(a), Ok(b)) => record(true, &format!("{} + {}", a.display(), b.display())),
+        (Ok(a), Err(e)) => record(false, &format!("{} made, but the copy to {} failed: {e:#}", a.display(), second.display())),
+        (Err(e), Ok(b)) => record(false, &format!("{} failed ({e:#}); made in {} only", root.display(), b.display())),
+        (Err(e), Err(_)) => record(false, &format!("{e:#}")),
     }
-    result
+    match (first, other) {
+        (Ok(a), _) => Ok(a),
+        (Err(_), Ok(b)) => Ok(b),
+        (Err(e), Err(_)) => Err(e),
+    }
+}
+
+/// A finished copy, copied whole into `root` (as a hidden folder renamed at the end, so a
+/// half-written one is never taken for a backup), then the oldest there pruned.
+fn mirror(copy: &Path, root: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    if root.starts_with(paths::state_dir()) {
+        bail!("the second backup folder can't be inside {}", paths::state_dir().display());
+    }
+    std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+    let name = copy.file_name().context("a backup without a name")?;
+    let done = root.join(name);
+    if done.exists() {
+        return Ok(done);
+    }
+    let tmp = root.join(format!(".{}.partial", name.to_string_lossy()));
+    if tmp.exists() {
+        std::fs::remove_dir_all(&tmp)?;
+    }
+    copy_all(copy, &tmp)?;
+    std::fs::rename(&tmp, &done)?;
+    prune(root)?;
+    Ok(done)
+}
+
+fn copy_all(src: &Path, dst: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dst)?;
+    let mode = std::fs::metadata(src)?.permissions().mode();
+    std::fs::set_permissions(dst, std::fs::Permissions::from_mode(mode))?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if kind.is_dir() {
+            copy_all(&entry.path(), &to)?;
+        } else if kind.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to).with_context(|| format!("copying {}", entry.path().display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// One copy into `root`, whatever folder is set (the uninstall's last backup).
@@ -251,8 +322,8 @@ fn prune(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `tpcloud backup`: sets the folder if asked, then makes one.
-pub fn command(to: Option<PathBuf>, off: bool) -> Result<()> {
+/// `tpcloud backup`: sets the folders if asked, then makes one.
+pub fn command(to: Option<PathBuf>, off: bool, copy_to: Option<PathBuf>, copy_off: bool) -> Result<()> {
     install::require_root("Backing up")?;
     let env = paths::env_file();
     if !env.exists() {
@@ -268,10 +339,29 @@ pub fn command(to: Option<PathBuf>, off: bool) -> Result<()> {
         envfile::set(&env, "TPCLOUD_BACKUP_DIR", &to.display().to_string())?;
         ui::step(&format!("Backups go to {} from now on, every night", to.display()));
     }
+    if copy_off {
+        envfile::set(&env, "TPCLOUD_BACKUP_COPY", "")?;
+        ui::step("Backups go to one folder only from now on (the copies in the second one are kept)");
+    }
+    if let Some(copy) = copy_to {
+        let copy = if copy.is_absolute() { copy } else { std::env::current_dir()?.join(copy) };
+        if dir().is_some_and(|d| d == copy) {
+            bail!("the second folder must be another one than {}", copy.display());
+        }
+        envfile::set(&env, "TPCLOUD_BACKUP_COPY", &copy.display().to_string())?;
+        ui::step(&format!("Every backup is copied to {} too", copy.display()));
+    }
     ui::step("Backing up TPCloud's data");
     let path = run()?;
     let size = du(&path);
-    ui::done(&format!("Backed up to {} ({}).", path.display(), human(size)));
+    match (copy_dir(), last()) {
+        (Some(_), Some(l)) if !l.ok => {
+            ui::warn(&l.detail);
+            bail!("only one of the two backup folders has this copy");
+        }
+        (Some(copy), _) => ui::done(&format!("Backed up to {} and {} ({}).", path.display(), copy.display(), human(size))),
+        (None, _) => ui::done(&format!("Backed up to {} ({}).", path.display(), human(size))),
+    }
     Ok(())
 }
 
@@ -283,6 +373,14 @@ pub fn print_list() -> Result<()> {
     }
     for c in copies.iter().rev() {
         println!("  {}  {}", c.display(), ui::dim(&human(du(c))));
+    }
+    if let Some(copy) = copy_dir() {
+        let copies = list(&copy);
+        println!();
+        println!("  {}", ui::dim(&format!("The same copies in {} ({}):", copy.display(), copies.len())));
+        for c in copies.iter().rev() {
+            println!("  {}  {}", c.display(), ui::dim(&human(du(c))));
+        }
     }
     Ok(())
 }
@@ -363,7 +461,32 @@ pub fn human(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::is_sqlite;
+    use super::{is_sqlite, list, mirror, MANIFEST};
+
+    #[test]
+    fn copies_a_backup_whole_into_the_second_folder_and_keeps_the_last_ones() {
+        let base = std::env::temp_dir().join(format!("tpcloud-mirror-test-{}", std::process::id()));
+        let (first, second) = (base.join("first"), base.join("second"));
+        let mut made = Vec::new();
+        for day in 1..=16 {
+            let copy = first.join(format!("2026-12-{day:02}_0300"));
+            std::fs::create_dir_all(copy.join("data/brain/users/a@b.c/vault/.git")).unwrap();
+            std::fs::write(copy.join(MANIFEST), "TPCloud test\n").unwrap();
+            std::fs::write(copy.join("data/brain/users/a@b.c/vault/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::write(copy.join("tpcloud.env"), format!("DAY={day}\n")).unwrap();
+            made.push(mirror(&copy, &second).unwrap());
+        }
+        let kept = list(&second);
+        assert_eq!(kept.len(), 14, "the oldest are pruned like in the first folder");
+        assert_eq!(kept.last().unwrap(), made.last().unwrap());
+        let newest = made.last().unwrap();
+        assert_eq!(std::fs::read_to_string(newest.join("tpcloud.env")).unwrap(), "DAY=16\n");
+        assert!(newest.join("data/brain/users/a@b.c/vault/.git/HEAD").is_file(), "hidden folders come along");
+        assert!(std::fs::read_dir(&second).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".partial")));
+        // Mirroring the same copy again is a no-op.
+        assert_eq!(&mirror(&first.join("2026-12-16_0300"), &second).unwrap(), newest);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn tells_sqlite_from_other_db_files() {

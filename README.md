@@ -276,7 +276,7 @@ Settings, databases and caches live in `/var/lib/tpcloud` (`tpcloud.env`, `data/
 
 **Deleting it.** `sudo tpcloud delete` asks what should go: only the program (every account, file, setting and backup stays, and installing again carries on), everything after a last backup to a folder you choose (`tpcloud restore` brings it back), or everything with nothing kept, the Cloudflare tunnel it made included. Everyone's files are asked about on their own, and nothing is touched until you type `delete`.
 
-**Backups.** Every night the service copies TPCloud's own data (settings, every database: accounts, the photo index, albums, share links, the house; Home's firmware) to the folder set by the guided setup or `sudo tpcloud backup --to <folder>`, best on another disk. They're a few MB each, made with SQLite's online backup while everything keeps running, and the last 14 are kept. Your files aren't in them (they're on their own disk, with Store's own mirror to a backup disk), nor are thumbnails and previews, which are made again. If the folder is inside that mirror's destination, the mirror leaves it alone. `sudo tpcloud restore <backup>` puts one back, after backing up what's there.
+**Backups.** Every night the service copies TPCloud's own data (settings, every database: accounts, the photo index, albums, share links, the house; Home's firmware) to the folder set by the guided setup or `sudo tpcloud backup --to <folder>`, best on another disk. They're a few MB each, made with SQLite's online backup while everything keeps running, and the last 14 are kept. Your files aren't in them (they're on their own disk, with Store's own mirror to a backup disk), nor are thumbnails and previews, which are made again. If the folder is inside that mirror's destination, the mirror leaves it alone. `sudo tpcloud restore <backup>` puts one back, after backing up what's there. `sudo tpcloud backup --copy-to <folder>` adds a second folder that gets every copy too, so one dead disk never takes all of them.
 
 | Command | What it does |
 |---|---|
@@ -285,7 +285,7 @@ Settings, databases and caches live in `/var/lib/tpcloud` (`tpcloud.env`, `data/
 | `tpcloud status` | What's running, the address, the modules and where files and data are |
 | `tpcloud setup` | The guided configuration again |
 | `tpcloud update [--force]` | Get the latest release from GitHub and install it |
-| `tpcloud backup [--to <folder>]` · `--list` · `--off` | Back up now (and set where), list the backups, or stop the nightly ones |
+| `tpcloud backup [--to <folder>] [--copy-to <folder>]` · `--list` · `--off` | Back up now (and set where, and a second folder for a copy of each), list the backups, or stop the nightly ones |
 | `tpcloud restore <backup>` | Put a backup's settings and databases back |
 | `tpcloud start` · `stop` · `restart` | Start everything, stop it (data is kept) or restart it |
 | `tpcloud logs [process] [-f]` | A process's log, or every one's |

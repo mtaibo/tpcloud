@@ -166,6 +166,7 @@ fn overview() -> Value {
         "files": { "path": files, "space": space, "pool": storage::status_line(&env).map(|(line, ok)| json!({ "line": line, "ok": ok })) },
         "backup": {
             "dir": backup::dir().map(|d| d.display().to_string()),
+            "copy": backup::copy_dir().map(|d| d.display().to_string()),
             "last": last.map(|l| json!({ "at": l.at, "ok": l.ok, "detail": l.detail })),
             "running": paths::state_dir().join("run/backup.lock").exists(),
         },

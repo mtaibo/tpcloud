@@ -144,8 +144,14 @@ enum Command {
         /// Stop the nightly backups (the copies made are kept).
         #[arg(long, conflicts_with = "to")]
         off: bool,
+        /// A second folder every backup is copied to as well (best on another disk than the first).
+        #[arg(long, value_name = "FOLDER", conflicts_with = "off")]
+        copy_to: Option<PathBuf>,
+        /// Stop copying backups to the second folder.
+        #[arg(long, conflicts_with = "copy_to")]
+        copy_off: bool,
         /// List the backups instead of making one.
-        #[arg(long, conflicts_with_all = ["to", "off"])]
+        #[arg(long, conflicts_with_all = ["to", "off", "copy_to", "copy_off"])]
         list: bool,
     },
     #[cfg(feature = "host")]
@@ -461,7 +467,7 @@ fn run() -> Result<()> {
         #[cfg(feature = "host")]
         Some(Command::Backup { list: true, .. }) => backup::print_list(),
         #[cfg(feature = "host")]
-        Some(Command::Backup { to, off, .. }) => backup::command(to, off),
+        Some(Command::Backup { to, off, copy_to, copy_off, .. }) => backup::command(to, off, copy_to, copy_off),
         #[cfg(feature = "host")]
         Some(Command::Restore { backup: copy }) => backup::restore(&copy),
         #[cfg(feature = "host")]
