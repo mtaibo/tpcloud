@@ -129,10 +129,11 @@ git push -q origin main
 sha="$(git rev-parse HEAD)"
 
 gh workflow run release.yml --ref main -f version="$next"
-# The run appears a moment later: the one for this commit.
+# The run appears a moment later: the one for this commit. (Filtered here, not with `--event`:
+# GitHub's event filter leaves out the newest runs.)
 id=""
 for _ in $(seq 1 20); do
-  id="$(gh run list --workflow release.yml --event workflow_dispatch --limit 5 --json databaseId,headSha --jq ".[] | select(.headSha == \"$sha\") | .databaseId" | head -1)"
+  id="$(gh run list --workflow release.yml --limit 10 --json databaseId,headSha,event --jq ".[] | select(.headSha == \"$sha\" and .event == \"workflow_dispatch\") | .databaseId" | head -1)"
   [[ -n "$id" ]] && break
   sleep 3
 done
