@@ -28,10 +28,8 @@ function handle(store, type, data) {
 
         case 'device_state':
             if (!category) return
-            store.storage[category][data.id].state = {
-                position:    data.state.position,
-                motor_state: data.state.motor_state,
-            }
+            // Blinds send { position, motor_state }, lights { on }
+            store.storage[category][data.id].state = { ...data.state }
             break
 
         case 'device_online':

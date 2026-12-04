@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Blinds, ChevronLeft, Cpu, Lightbulb } from 'lucide-vue-next'
 
 import ListSection from '@ui/ListSection.vue'
@@ -12,6 +12,7 @@ import DeviceLogs  from '@/components/DeviceLogs.vue'
 import { useDevices } from '@/config/devices'
 import { api } from '@/config/api'
 import { pendingDeviceId } from '@/config/sections'
+import { onEvent } from '@/config/socket'
 import { useDeviceDetail } from '@/config/useDeviceDetail'
 import { session } from '@/config/user'
 import { t } from '@ui/i18n.js'
@@ -33,6 +34,9 @@ async function fetchPending() {
 function onConfigDone() { selectedPending.value = null; fetchPending(); store.setup() }
 
 onMounted(fetchPending)
+
+// A new switch shows up as soon as it talks to the broker, no need to reopen the screen
+onUnmounted(onEvent('device_pending', fetchPending))
 
 const groups = computed(() => [
     { label: t('Blinds', 'Persianas'), icon: Blinds,    devices: Object.entries(store.storage.blinds ?? {}).map(([id, d]) => ({ id, ...d, category: 'blinds' })) },
