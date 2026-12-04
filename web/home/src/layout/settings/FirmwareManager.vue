@@ -36,8 +36,9 @@ async function load() {
 
 function onFile(e) {
     const file = e.target.files[0]
-    selectedFile.value = file && file.name.endsWith('.bin') ? file : null
-    if (file && !selectedFile.value) toast(tr('It has to be a .bin file', 'Tiene que ser un archivo .bin'), 'warning')
+    // .bin for the ESP8266 blinds, .uf2 for the BK7231N lights (their OTA only takes UF2)
+    selectedFile.value = file && /\.(bin|uf2)$/.test(file.name) ? file : null
+    if (file && !selectedFile.value) toast(tr('It has to be a .bin or .uf2 file', 'Tiene que ser un archivo .bin o .uf2'), 'warning')
     e.target.value = ''
 }
 
@@ -99,7 +100,7 @@ const when = d => new Date(d).toLocaleDateString(locale(), { day: 'numeric', mon
                     <ListSection :header="tr('Upload firmware', 'Subir firmware')">
                         <ListRow :title="tr('File', 'Archivo')" clickable @click="fileInput.click()">
                             <template #trailing>
-                                <span class="row-value file">{{ selectedFile ? selectedFile.name : tr('Choose .bin…', 'Elegir .bin…') }}</span>
+                                <span class="row-value file">{{ selectedFile ? selectedFile.name : tr('Choose .bin or .uf2…', 'Elegir .bin o .uf2…') }}</span>
                             </template>
                         </ListRow>
                         <ListRow :title="tr('Name', 'Nombre')">
@@ -118,7 +119,7 @@ const when = d => new Date(d).toLocaleDateString(locale(), { day: 'numeric', mon
                             <textarea v-model="form.notes" class="row-input" rows="2" :placeholder="tr('Notes or changes', 'Notas o cambios')" />
                         </div>
                     </ListSection>
-                    <input ref="fileInput" type="file" accept=".bin" hidden @change="onFile" />
+                    <input ref="fileInput" type="file" accept=".bin,.uf2" hidden @change="onFile" />
                     <button class="btn btn-prominent block upload" type="button" :disabled="!canUpload" @click="upload">
                         <Spinner v-if="uploading" :size="18" style="color: #fff" />
                         <span v-else>{{ tr('Upload', 'Subir') }}</span>
@@ -126,7 +127,7 @@ const when = d => new Date(d).toLocaleDateString(locale(), { day: 'numeric', mon
                 </section>
 
                 <section>
-                    <ListSection v-if="firmwares.length" :header="tr('Versions', 'Versiones')" :footer="tr('The active one is offered when installing from a device.', 'La activa es la que se ofrece al instalar desde un dispositivo.')">
+                    <ListSection v-if="firmwares.length" :header="tr('Versions', 'Versiones')" :footer="tr('The active one is what a device installs. Lights and blinds each have their own.', 'La activa es la que instala un dispositivo. Luces y persianas tienen cada una la suya.')">
                         <ListRow
                             v-for="fw in firmwares"
                             :key="fw.id"
@@ -146,7 +147,7 @@ const when = d => new Date(d).toLocaleDateString(locale(), { day: 'numeric', mon
                     <div v-else class="empty">
                         <HardDriveDownload :size="44" :stroke-width="1.5" class="empty-icon" />
                         <h3>{{ tr('No firmware', 'Sin firmwares') }}</h3>
-                        <p class="subheadline">{{ tr('Upload a .bin to be able to update the switches.', 'Sube un .bin para poder actualizar los interruptores.') }}</p>
+                        <p class="subheadline">{{ tr('Upload a .bin (blinds) or .uf2 (lights) to be able to update the switches.', 'Sube un .bin (persianas) o .uf2 (luces) para poder actualizar los interruptores.') }}</p>
                     </div>
                 </section>
             </div>
