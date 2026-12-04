@@ -52,6 +52,7 @@ export const useDevices = defineStore('devices', () => {
                     map:        device.map,
                     state:      device.state,
                     connection: device.connection,
+                    locked:     device.locked ?? false,
                 }
             }
         } catch (error) { console.error('TPHome - Setup error:', error) }
@@ -75,6 +76,7 @@ export const useDevices = defineStore('devices', () => {
                 if (!storage.lights?.[device.id]) continue
                 storage.lights[device.id].connection = device.connection
                 storage.lights[device.id].state      = device.state
+                storage.lights[device.id].locked     = device.locked ?? false
             }
         } catch (error) { console.error('TPHome - Update error:', error) }
     }

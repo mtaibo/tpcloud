@@ -3,8 +3,7 @@ import { computed } from 'vue'
 import { useDevices } from '@/config/devices'
 import { api } from '@/config/api'
 
-// Lights on the plan. Their firmware is still in development, so in control mode this only shows
-// what the API reports and sends a toggle.
+// Lights on the plan: in control mode a tap toggles the light, lit in yellow while it's on.
 const props = defineProps({
     mode:   { type: String, default: 'control' },
     picked: { type: String, default: null },
