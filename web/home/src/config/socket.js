@@ -22,30 +22,38 @@ export function onEvent(type, fn) {
 function handle(store, type, data) {
     if (_listeners[type]) _listeners[type].forEach(fn => fn(data))
 
-    const category = Object.keys(store.storage).find(cat => data.id in store.storage[cat])
+    const targets = Object.keys(store.storage)
+        .filter(cat => store.storage[cat] && data.id in store.storage[cat])
+        .map(cat => store.storage[cat][data.id])
 
     switch (type) {
 
         case 'device_state':
-            if (!category) return
-            // Blinds send { position, motor_state }, lights { on }
-            store.storage[category][data.id].state = { ...data.state }
+            for (const item of targets) {
+                // Blinds send { position, motor_state }, lights { on }
+                item.state = { ...data.state }
+            }
             break
 
         case 'device_online':
         case 'device_offline':
-            if (!category) return
-            store.storage[category][data.id].connection.online = type === 'device_online'
+            for (const item of targets) {
+                if (item.connection) item.connection.online = type === 'device_online'
+            }
             break
 
         case 'device_info':
-            if (!category) return
-            store.storage[category][data.id].prefs = { ...data.prefs }
+            for (const item of targets) {
+                if (data.prefs) item.prefs = { ...data.prefs }
+                if (data.hardware) item.hardware = { ...item.hardware, ...data.hardware }
+                if (data.channels) item.channels = data.channels
+            }
             break
 
         case 'device_lock':
-            if (!category) return
-            store.storage[category][data.id].locked = data.locked
+            for (const item of targets) {
+                item.locked = data.locked
+            }
             break
     }
 }

@@ -17,6 +17,26 @@ export const api = {
         return response.data
     },
 
+    async getSwitches() {
+        const response = await client.get('/devices/switches')
+        return response.data
+    },
+
+    async patchSwitch(switchId, data) {
+        const response = await client.patch(`/devices/switches/${switchId}`, data)
+        return response.data
+    },
+
+    async putSwitchChannel(switchId, channel, binding) {
+        const response = await client.put(`/devices/switches/${switchId}/channels/${channel}`, binding)
+        return response.data
+    },
+
+    async sendPins(id, pins) {
+        const response = await client.post(`/admin/${id}/pins`, pins)
+        return response.data
+    },
+
     async getPending() {
         const response = await client.get('/devices/pending')
         return response.data
@@ -40,11 +60,12 @@ export const api = {
         return client.patch(`/config/devices/${id}/${key}`, data)
     },
 
-    async sendCommand(id, command, value = null) {
+    async sendCommand(id, command, value = null, channel = null) {
         const path = command === 'set' && value !== null
             ? `/commands/${id}/set/${value}`
             : `/commands/${id}/${command}`
-        return client.post(path)
+        const params = channel !== null ? { channel } : undefined
+        return client.post(path, null, { params })
     },
 
     async sendPrefs(id, prefs) {
@@ -55,17 +76,22 @@ export const api = {
         return client.post(`/admin/${id}/set/50`)
     },
 
+    async rebootDevice(id) {
+        return client.post(`/admin/${id}/reboot`)
+    },
+
     // Admin only, checked by the API against tpcloud
-    async setLocked(id, locked) {
-        return client.post(`/admin/${id}/${locked ? 'lock' : 'unlock'}`)
+    async setLocked(id, locked, channel = null) {
+        const params = channel !== null ? { channel } : undefined
+        return client.post(`/admin/${id}/${locked ? 'lock' : 'unlock'}`, null, { params })
     },
 
     async getDeviceInfo(id) {
         return client.post(`/admin/${id}/info`)
     },
 
-    async configurePending(mac, id, prefs) {
-        return client.post('/devices/pending/configure', { mac, id, prefs })
+    async configurePending(mac, id, prefs = {}, extra = {}) {
+        return client.post('/devices/pending/configure', { mac, id, prefs, ...extra })
     },
 
     async deleteDevice(id) {

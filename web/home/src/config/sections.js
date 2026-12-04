@@ -1,17 +1,18 @@
 import { ref, computed, markRaw } from 'vue'
-import { Blinds, Cpu, HardDriveDownload, Map } from 'lucide-vue-next'
+import { Blinds, Cpu, HardDriveDownload, Lightbulb, Map } from 'lucide-vue-next'
 
 import Blueprint       from '@/layout/dashboard/Blueprint.vue'
 import BlindsSection   from '@/layout/dashboard/BlindsSection.vue'
+import LightsSection   from '@/layout/dashboard/LightsSection.vue'
 import Devices         from '@/layout/settings/Devices.vue'
 import FirmwareManager from '@/layout/settings/FirmwareManager.vue'
 import { t } from '@ui/i18n.js'
 
-// What the sidebar (and the phone's tab bar) can open. Lights and scenes come back once their
-// firmware works; until then they'd only be empty screens.
+// What the sidebar (and the phone's tab bar) can open.
 export const homeSections = [
-    { id: 'blueprint', get name() { return t('Map', 'Plano') }, icon: markRaw(Map),    component: markRaw(Blueprint) },
-    { id: 'blinds', get name() { return t('Blinds', 'Persianas') }, icon: markRaw(Blinds), component: markRaw(BlindsSection) },
+    { id: 'blueprint', get name() { return t('Map', 'Plano') },     icon: markRaw(Map),       component: markRaw(Blueprint) },
+    { id: 'blinds',    get name() { return t('Blinds', 'Persianas') }, icon: markRaw(Blinds), component: markRaw(BlindsSection) },
+    { id: 'lights',    get name() { return t('Lights', 'Luces') },  icon: markRaw(Lightbulb), component: markRaw(LightsSection) },
 ]
 
 export const settingsSections = [
@@ -24,7 +25,7 @@ export const allSections = [...homeSections, ...settingsSections]
 const activeSection = ref(homeSections[0].id)
 export const pendingDeviceId = ref(null)
 
-// Opens a device's settings from anywhere (a blind's sheet, the plan…).
+// Opens a device's settings from anywhere (a blind's sheet, a light tile, the plan…).
 export function navigateToDevice(deviceId) {
     pendingDeviceId.value = deviceId
     activeSection.value = 'devices'
