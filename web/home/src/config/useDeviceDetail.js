@@ -1,6 +1,7 @@
 import { ref, reactive, computed, nextTick } from 'vue'
 import { api } from '@/config/api'
 import { useDevices } from '@/config/devices'
+import { SWITCH_PRESETS, formToPins, pinsToForm, presetForChannels } from '@/config/presets'
 import { ask, toast } from '@ui/dialog.js'
 import { t } from '@ui/i18n.js'
 
@@ -26,10 +27,32 @@ const defaultBinding = ch => ({
     name:      '',
     light_id:  '',
     role:      ch === 0 ? 1 : 0,
-    relay_idx: ch === 0 ? 0 : 255,
+    relay_idx: ch === 0 ? 0 : 1,
     power_on:  2,
     locked:    false,
 })
+
+const cloneChannel = b => ({
+    channel:   Number(b.channel),
+    name:      b.name ?? '',
+    light_id:  b.light_id ?? '',
+    role:      Number(b.role ?? 0),
+    relay_idx: Number(b.relay_idx ?? b.channel ?? 0),
+    power_on:  Number(b.power_on ?? 2),
+    locked:    !!b.locked,
+})
+
+function channelEquals(a, b) {
+    if (!a || !b) return false
+    return (
+        a.name === b.name &&
+        (a.light_id || '') === (b.light_id || '') &&
+        Number(a.role) === Number(b.role) &&
+        (Number(a.role) !== 1 || Number(a.relay_idx) === Number(b.relay_idx)) &&
+        (Number(a.role) !== 1 || Number(a.power_on) === Number(b.power_on)) &&
+        !!a.locked === !!b.locked
+    )
+}
 
 export function useDeviceDetail() {
 
@@ -48,17 +71,19 @@ export function useDeviceDetail() {
     const focusedPrefKey   = ref(null)
 
     // Light switch (1G/2G) state
-    const switchName     = ref('')
-    const switchChannels = ref(1)
-    const savingSwitch   = ref(false)
-    const channelForms   = ref([])
-    const savingChannel  = reactive({})
-    const showPins       = ref(false)
-    const savingPins     = ref(false)
-    const pinsForm       = reactive({
-        channels: 1, led_net: 7, backlight: 9, zero_cross: 23,
-        btn0: 8, btn1: 255, led0: 20, led1: 255, relay0: 24, relay1: 255,
-    })
+    const switchName           = ref('')
+    const switchChannels       = ref(1)
+    const originalSwitchName   = ref('')
+    const originalSwitchCh     = ref(1)
+    const savingSwitch         = ref(false)
+    const activeChannel        = ref(0)
+    const channelForms         = ref([])
+    const originalChannels     = ref([])
+    const savingChannels       = ref(false)
+    const swappingRelays       = ref(false)
+    const showPins             = ref(false)
+    const savingPins           = ref(false)
+    const pinsForm             = reactive(pinsToForm(SWITCH_PRESETS[1].pins))
 
     const prefLabels  = reactive({})
     const mapLabels   = reactive({})
@@ -71,6 +96,14 @@ export function useDeviceDetail() {
     const mapChanged = computed(() =>
         Object.keys(deviceMap).some(k => String(deviceMap[k]) !== String(originalMap[k]))
     )
+    const switchModelChanged = computed(() => Number(switchChannels.value) !== Number(originalSwitchCh.value))
+    const switchMetaChanged = computed(() =>
+        switchName.value.trim() !== originalSwitchName.value.trim() || switchModelChanged.value
+    )
+    const dirtyChannels = computed(() =>
+        channelForms.value.filter((ch, i) => !channelEquals(ch, originalChannels.value[i]))
+    )
+    const channelsChanged = computed(() => dirtyChannels.value.length > 0)
 
     function formatPrefDisplay(key, value) {
         if (timeKeys.value.has(key))    return (Number(value) / 100).toFixed(2) + ' s'
@@ -89,26 +122,31 @@ export function useDeviceDetail() {
         Object.assign(obj, source)
     }
 
+    function applyPresetPins(channels) {
+        Object.assign(pinsForm, pinsToForm(presetForChannels(channels).pins))
+    }
+
     function syncSwitchForms(device) {
-        switchName.value     = device.name ?? device.id
-        switchChannels.value = device.channels ?? 1
-        pinsForm.channels    = switchChannels.value
+        const chCount = Number(device.channels ?? 1) === 2 ? 2 : 1
+        switchName.value         = device.name ?? device.id
+        switchChannels.value     = chCount
+        originalSwitchName.value = switchName.value
+        originalSwitchCh.value   = chCount
+        applyPresetPins(chCount)
 
         const byIdx = Object.fromEntries((device.bindings ?? []).map(b => [b.channel, b]))
         const list = []
-        for (let ch = 0; ch < switchChannels.value; ch++) {
+        for (let ch = 0; ch < chCount; ch++) {
             const b = byIdx[ch] ?? defaultBinding(ch)
-            list.push({
-                channel:   ch,
-                name:      b.name ?? '',
-                light_id:  b.light_id ?? '',
-                role:      b.role ?? (ch === 0 ? 1 : 0),
-                relay_idx: b.relay_idx ?? (ch === 0 ? 0 : 255),
-                power_on:  b.power_on ?? 2,
-                locked:    !!b.locked,
-            })
+            list.push(cloneChannel({
+                ...b,
+                channel: ch,
+                relay_idx: b.role === 1 ? (b.relay_idx === 255 ? ch : (b.relay_idx ?? ch)) : ch,
+            }))
         }
         channelForms.value = list
+        originalChannels.value = list.map(cloneChannel)
+        if (activeChannel.value >= chCount) activeChannel.value = 0
     }
 
     async function open(device) {
@@ -120,6 +158,7 @@ export function useDeviceDetail() {
         selectedFirmware.value = null
         firmwareList.value = []
         showPins.value = false
+        activeChannel.value = 0
 
         if (device.category === 'switches') {
             syncSwitchForms(device)
@@ -196,13 +235,30 @@ export function useDeviceDetail() {
     }
 
     async function saveSwitchMeta() {
+        const id = selectedDevice.value.id
+        const nextCh = Number(switchChannels.value)
+        const modelChanged = nextCh !== Number(originalSwitchCh.value)
+
+        if (modelChanged) {
+            const preset = presetForChannels(nextCh)
+            const ok = await confirmAction(
+                t(`Switch to ${preset.name}?`, `¿Cambiar a ${preset.name}?`),
+                t('This updates the model and sends the verified Bseed GPIO pin map to the switch, which will restart.', 'Se actualizará el modelo y se enviará el mapa de pines verificado de Bseed al interruptor, que se reiniciará.'),
+                t('Apply & restart', 'Aplicar y reiniciar')
+            )
+            if (!ok) return
+        }
+
         savingSwitch.value = true
         try {
-            const id = selectedDevice.value.id
             const res = await api.patchSwitch(id, {
-                name: switchName.value,
-                channels: Number(switchChannels.value),
+                name: switchName.value.trim() || id,
+                channels: nextCh,
             })
+            if (modelChanged) {
+                const preset = presetForChannels(nextCh)
+                await api.sendPins(id, preset.pins)
+            }
             await store.setup()
             const updated = store.storage.switches?.[id]
             if (updated) {
@@ -211,7 +267,9 @@ export function useDeviceDetail() {
             } else {
                 syncSwitchForms({ id, name: res.name, channels: res.channels, bindings: res.bindings })
             }
-            toast(t('Switch updated', 'Interruptor actualizado'))
+            toast(modelChanged
+                ? t('Model updated and pins sent', 'Modelo actualizado y pines enviados')
+                : t('Switch name saved', 'Nombre guardado'))
         } catch (e) {
             console.error('TPHome - Patch switch error:', e)
             toast(e.response?.data?.detail ?? t('Couldn’t save switch settings', 'No se pudieron guardar los ajustes'), 'warning')
@@ -220,27 +278,75 @@ export function useDeviceDetail() {
         }
     }
 
-    async function saveChannel(chForm) {
-        const ch = chForm.channel
-        savingChannel[ch] = true
+    async function saveChannels() {
+        const toSave = dirtyChannels.value
+        if (!toSave.length) return
+        savingChannels.value = true
         try {
             const id = selectedDevice.value.id
-            await api.putSwitchChannel(id, ch, {
-                channel:   ch,
-                name:      chForm.name ?? '',
-                light_id:  chForm.light_id || null,
-                role:      Number(chForm.role),
-                relay_idx: Number(chForm.role) === 1 ? Number(chForm.relay_idx) : 255,
-                power_on:  Number(chForm.power_on),
-                locked:    !!chForm.locked,
-            })
-            await store.update()
-            toast(t(`Button ${ch + 1} saved and sent`, `Botón ${ch + 1} guardado y enviado`))
+            for (const chForm of toSave) {
+                const role = chForm.light_id ? Number(chForm.role) : 0
+                await api.putSwitchChannel(id, chForm.channel, {
+                    channel:   chForm.channel,
+                    name:      chForm.name ?? '',
+                    light_id:  chForm.light_id || null,
+                    role,
+                    relay_idx: role === 1 ? Number(chForm.relay_idx) : 255,
+                    power_on:  Number(chForm.power_on),
+                    locked:    !!chForm.locked,
+                })
+            }
+            await store.setup()
+            const updated = store.storage.switches?.[id]
+            if (updated) {
+                selectedDevice.value = { id, ...updated, category: 'switches' }
+                syncSwitchForms(selectedDevice.value)
+            }
+            toast(t('Buttons saved and sent', 'Botones guardados y enviados'))
         } catch (e) {
-            console.error('TPHome - Save channel error:', e)
-            toast(e.response?.data?.detail ?? t('Couldn’t save channel', 'No se pudo guardar el canal'), 'warning')
+            console.error('TPHome - Save channels error:', e)
+            toast(e.response?.data?.detail ?? t('Couldn’t save button settings', 'No se pudieron guardar los botones'), 'warning')
         } finally {
-            savingChannel[ch] = false
+            savingChannels.value = false
+        }
+    }
+
+    // Swaps physical relay assignment between Button 1 and Button 2 on a 2G switch in 1 click.
+    async function swapRelays() {
+        if (channelForms.value.length < 2 || swappingRelays.value) return
+        swappingRelays.value = true
+        try {
+            const [c0, c1] = channelForms.value
+            const next0 = Number(c0.relay_idx) === 0 ? 1 : 0
+            const next1 = Number(c1.relay_idx) === 1 ? 0 : 1
+            c0.relay_idx = next0
+            c1.relay_idx = next1
+
+            const id = selectedDevice.value.id
+            for (const chForm of [c0, c1]) {
+                if (Number(chForm.role) !== 1 || !chForm.light_id) continue
+                await api.putSwitchChannel(id, chForm.channel, {
+                    channel:   chForm.channel,
+                    name:      chForm.name ?? '',
+                    light_id:  chForm.light_id,
+                    role:      1,
+                    relay_idx: Number(chForm.relay_idx),
+                    power_on:  Number(chForm.power_on),
+                    locked:    !!chForm.locked,
+                })
+            }
+            await store.setup()
+            const updated = store.storage.switches?.[id]
+            if (updated) {
+                selectedDevice.value = { id, ...updated, category: 'switches' }
+                syncSwitchForms(selectedDevice.value)
+            }
+            toast(t('Relays swapped', 'Relés invertidos'))
+        } catch (e) {
+            console.error('TPHome - Swap relays error:', e)
+            toast(e.response?.data?.detail ?? t('Couldn’t swap relays', 'No se pudieron invertir los relés'), 'warning')
+        } finally {
+            swappingRelays.value = false
         }
     }
 
@@ -253,15 +359,7 @@ export function useDeviceDetail() {
         )) return
         savingPins.value = true
         try {
-            await api.sendPins(id, {
-                channels:   Number(pinsForm.channels),
-                led_net:    Number(pinsForm.led_net),
-                backlight:  Number(pinsForm.backlight),
-                zero_cross: Number(pinsForm.zero_cross),
-                btn:        [Number(pinsForm.btn0),   Number(pinsForm.channels) >= 2 ? Number(pinsForm.btn1) : 255],
-                led:        [Number(pinsForm.led0),   Number(pinsForm.channels) >= 2 ? Number(pinsForm.led1) : 255],
-                relay:      [Number(pinsForm.relay0), Number(pinsForm.channels) >= 2 ? Number(pinsForm.relay1) : 255],
-            })
+            await api.sendPins(id, formToPins(pinsForm))
             await store.setup()
             const updated = store.storage.switches?.[id]
             if (updated) {
@@ -325,12 +423,13 @@ export function useDeviceDetail() {
         selectedDevice, devicePrefs, deviceMap,
         firmwareList, selectedFirmware,
         savingPrefs, savingMap, flashingFirmware, focusedPrefKey,
-        switchName, switchChannels, savingSwitch, channelForms, savingChannel,
+        switchName, switchChannels, switchModelChanged, switchMetaChanged, savingSwitch,
+        activeChannel, channelForms, channelsChanged, savingChannels, swappingRelays,
         showPins, savingPins, pinsForm,
         prefLabels, mapLabels, timeKeys, percentKeys,
         prefsChanged, mapChanged,
-        formatPrefDisplay, startEditPref,
+        formatPrefDisplay, startEditPref, applyPresetPins,
         open, close, ping, getInfo, reboot, toggleLock, resetPosition, deleteDevice,
-        savePrefs, saveMap, saveSwitchMeta, saveChannel, savePins, flashFirmware,
+        savePrefs, saveMap, saveSwitchMeta, saveChannels, swapRelays, savePins, flashFirmware,
     }
 }

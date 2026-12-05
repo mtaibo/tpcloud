@@ -1,25 +1,27 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Blinds, ChevronLeft, Cpu, Lightbulb } from 'lucide-vue-next'
+import { ArrowLeftRight, Blinds, ChevronLeft, Cpu, Lightbulb, Lock } from 'lucide-vue-next'
 
 import ListSection from '@ui/ListSection.vue'
 import ListRow     from '@ui/ListRow.vue'
+import Segmented   from '@ui/Segmented.vue'
 import Toggle      from '@ui/Toggle.vue'
 import Spinner     from '@ui/Spinner.vue'
 import MapPopup    from './MapPopup.vue'
 import DeviceLogs  from '@/components/DeviceLogs.vue'
 
+import { useBlueprint } from '@/config/blueprint'
 import { useDevices } from '@/config/devices'
 import { api } from '@/config/api'
+import { roomForPoint } from '@/config/rooms'
 import { pendingDeviceId } from '@/config/sections'
 import { onEvent } from '@/config/socket'
 import { useDeviceDetail } from '@/config/useDeviceDetail'
 import { session } from '@/config/user'
 import { t } from '@ui/i18n.js'
 
-// Every switch: the new ones waiting to be placed, configured blinds and light switches (1G/2G),
-// and each device's detail view (actions, bindings/preferences, pins, firmware and MQTT log).
 const store = useDevices()
+const map   = useBlueprint()
 const isAdmin = computed(() => session.user?.is_admin === true)
 
 // ---- List ----
@@ -37,12 +39,23 @@ onMounted(fetchPending)
 onUnmounted(onEvent('device_pending', fetchPending))
 
 const allMapLights = computed(() =>
-    Object.entries(store.storage.lights ?? {}).map(([id, d]) => ({ id, name: d.name }))
+    Object.entries(store.storage.lights ?? {}).map(([id, d]) => ({
+        id,
+        name: d.name,
+        room: roomForPoint(d.map, map.storage, id),
+        masterId: d.master?.switch_id ?? null,
+    }))
 )
 
 function lightName(lightId) {
     if (!lightId) return ''
     return store.storage.lights?.[lightId]?.name ?? lightId
+}
+
+function lightIsOn(lightId) {
+    if (!lightId) return false
+    const l = store.storage.lights?.[lightId]
+    return !!(l?.connection?.online && l?.state?.on)
 }
 
 function switchSubtitle(sw) {
@@ -51,7 +64,7 @@ function switchSubtitle(sw) {
         .filter(b => b.role !== 0 && b.light_id)
         .map(b => {
             const label = b.name || lightName(b.light_id)
-            return b.role === 2 ? `${label} (${t('sat', 'sat')})` : label
+            return b.role === 2 ? `${label} (${t('multi-way', 'conmutada')})` : label
         })
     if (targets.length) parts.push(targets.join(', '))
     if (sw.locked) parts.push(t('Locked', 'Bloqueado'))
@@ -77,13 +90,15 @@ const {
     selectedDevice, devicePrefs, deviceMap,
     firmwareList, selectedFirmware,
     savingPrefs, savingMap, flashingFirmware,
-    switchName, switchChannels, savingSwitch, channelForms, savingChannel,
+    switchName, switchChannels, switchModelChanged, switchMetaChanged, savingSwitch,
+    activeChannel, channelForms, channelsChanged, savingChannels, swappingRelays,
     showPins, savingPins, pinsForm,
     prefLabels, mapLabels, timeKeys, percentKeys,
     prefsChanged, mapChanged,
+    applyPresetPins,
     open: openDevice, close: closeDevice,
     ping, getInfo, reboot, toggleLock, resetPosition, deleteDevice,
-    savePrefs, saveMap, saveSwitchMeta, saveChannel, savePins, flashFirmware,
+    savePrefs, saveMap, saveSwitchMeta, saveChannels, swapRelays, savePins, flashFirmware,
 } = useDeviceDetail()
 
 watch(pendingDeviceId, id => {
@@ -107,6 +122,75 @@ const live = computed(() => {
 })
 const locked = computed(() => !!live.value?.locked)
 const isSwitch = computed(() => selectedDevice.value?.category === 'switches')
+
+// Options for Apple Segmented controls
+const modelOptions = computed(() => [
+    { value: 1, label: t('Bseed 1G (1 btn)', 'Bseed 1G (1 botón)') },
+    { value: 2, label: t('Bseed 2G (2 btns)', 'Bseed 2G (2 botones)') },
+])
+
+const roleOptions = computed(() => [
+    { value: 1, label: t('Primary', 'Principal') },
+    { value: 2, label: t('Multi-way', 'Conmutada') },
+    { value: 0, label: t('Off', 'Sin usar') },
+])
+
+const relayOptions = computed(() => [
+    { value: 0, label: t('Relay 1', 'Relé 1') },
+    { value: 1, label: t('Relay 2', 'Relé 2') },
+])
+
+const powerOnOptions = computed(() => [
+    { value: 2, label: t('Last', 'Último') },
+    { value: 0, label: t('Off', 'Apagada') },
+    { value: 1, label: t('On', 'Encendida') },
+])
+
+const activeForm = computed(() => channelForms.value[activeChannel.value] ?? null)
+
+const canSwapRelays = computed(() =>
+    channelForms.value.length >= 2 &&
+    channelForms.value.some(c => Number(c.role) === 1 && c.light_id)
+)
+
+function onTargetLightChanged(ch) {
+    if (!ch.light_id) {
+        ch.role = 0
+        return
+    }
+    const target = store.storage.lights?.[ch.light_id]
+    const otherMaster = target?.master?.switch_id && target.master.switch_id !== selectedDevice.value?.id
+    if (ch.role === 0) {
+        ch.role = otherMaster ? 2 : 1
+    }
+}
+
+function buttonExplanation(ch) {
+    if (!ch) return ''
+    if (!ch.light_id || ch.role === 0) {
+        return t('This button is disabled and does nothing when touched.', 'Este botón está desactivado y no hace nada al pulsarlo.')
+    }
+    const name = lightName(ch.light_id)
+    const light = store.storage.lights?.[ch.light_id]
+    if (ch.role === 1) {
+        const sats = (light?.satellites ?? []).map(s => s.switch_id)
+        const satNote = sats.length
+            ? t(` Also receives commands from ${sats.join(', ')}.`, ` También recibe pulsaciones de ${sats.join(', ')}.`)
+            : ''
+        return t(`Drives Relay ${Number(ch.relay_idx) + 1} to switch “${name}” directly.${satNote}`, `Acciona el Relé ${Number(ch.relay_idx) + 1} para controlar «${name}» directamente.${satNote}`)
+    }
+    const masterId = light?.master?.switch_id
+    return masterId && masterId !== selectedDevice.value?.id
+        ? t(`Multi-way button: toggles “${name}” wirelessly via ${masterId} without using a local relay.`, `Conmutada: enciende y apaga «${name}» a través de ${masterId} sin usar relé local.`)
+        : t(`Multi-way button: sends commands to the primary switch of “${name}”.`, `Conmutada: envía órdenes al interruptor principal de «${name}».`)
+}
+
+function lightOptionLabel(l) {
+    const base = `${l.name} · ${l.room}`
+    if (!l.masterId) return base
+    if (l.masterId === selectedDevice.value?.id) return `${base} (${t('this switch', 'este interruptor')})`
+    return `${base} (${t('primary', 'principal')}: ${l.masterId})`
+}
 
 // Times and percentages are stored in hundredths; they're edited in seconds and percent.
 const scaled = key => timeKeys.value.has(key) || percentKeys.value.has(key)
@@ -136,7 +220,7 @@ function setPref(key, raw) {
                     <h1 class="title-1">{{ live.name }}</h1>
                     <div class="badges">
                         <span class="mono secondary">{{ selectedDevice.id }}</span>
-                        <span v-if="isSwitch" class="badge blue">{{ live.channels ?? 1 }}G</span>
+                        <span v-if="isSwitch" class="badge blue">Bseed {{ live.channels ?? 1 }}G</span>
                         <span v-if="live.hardware?.firmware_version" class="mono secondary">v{{ live.hardware.firmware_version }}</span>
                         <span class="badge" :class="live.connection?.online ? 'green' : 'red'">{{ live.connection?.online ? t('Online', 'Conectado') : t('Offline', 'Sin conexión') }}</span>
                         <span v-if="locked" class="badge orange">{{ t('Locked', 'Bloqueado') }}</span>
@@ -145,97 +229,137 @@ function setPref(key, raw) {
 
                 <div class="columns">
                     <div>
-                        <ListSection :header="t('Actions', 'Acciones')">
-                            <ListRow icon="network" tint="green" title="Ping" clickable @click="ping()" />
-                            <ListRow icon="refresh" tint="blue" :title="t('Refresh information', 'Actualizar información')" clickable @click="getInfo()" />
-                            <ListRow
-                                v-if="isAdmin"
-                                icon="lock"
-                                tint="orange"
-                                :title="locked ? t('Unlock', 'Desbloquear') : t('Lock', 'Bloquear')"
-                                clickable
-                                @click="toggleLock()"
-                            />
-                            <ListRow v-if="selectedDevice.category === 'blinds'" icon="location" tint="indigo" :title="t('Reset position', 'Reiniciar posición')" clickable @click="resetPosition()" />
-                            <ListRow v-if="isAdmin" icon="refresh" tint="gray" :title="t('Restart switch', 'Reiniciar interruptor')" clickable @click="reboot()" />
-                            <ListRow v-if="!locked" :title="t('Delete device', 'Eliminar dispositivo')" clickable destructive @click="deleteDevice()" />
-                        </ListSection>
-
-                        <!-- Light Switch metadata (name, 1G/2G) -->
+                        <!-- Light Switch: Model & Identity -->
                         <template v-if="isSwitch && isAdmin">
-                            <ListSection :header="t('Switch', 'Interruptor')">
+                            <ListSection
+                                :header="t('Switch & model', 'Interruptor y modelo')"
+                                :footer="switchModelChanged ? t('Changing between 1G and 2G automatically sends the verified Bseed GPIO pins.', 'Cambiar entre 1G y 2G envía automáticamente el mapa de pines verificado de Bseed.') : ''"
+                            >
                                 <ListRow :title="t('Name', 'Nombre')">
                                     <template #trailing>
                                         <input v-model="switchName" class="row-input trailing wide" type="text" :placeholder="selectedDevice.id" />
                                     </template>
                                 </ListRow>
-                                <ListRow :title="t('Buttons', 'Botones')">
-                                    <template #trailing>
-                                        <select v-model.number="switchChannels" class="row-select">
-                                            <option :value="1">{{ t('1 button (1G)', '1 botón (1G)') }}</option>
-                                            <option :value="2">{{ t('2 buttons (2G)', '2 botones (2G)') }}</option>
-                                        </select>
-                                    </template>
-                                </ListRow>
+                                <div class="row seg-row">
+                                    <Segmented v-model="switchChannels" :options="modelOptions" />
+                                </div>
                             </ListSection>
-                            <button class="btn btn-prominent block save" type="button" :disabled="savingSwitch" @click="saveSwitchMeta()">
+                            <button
+                                v-if="switchMetaChanged || savingSwitch"
+                                class="btn btn-prominent block save"
+                                type="button"
+                                :disabled="savingSwitch"
+                                @click="saveSwitchMeta()"
+                            >
                                 <Spinner v-if="savingSwitch" :size="18" style="color: #fff" />
-                                <span v-else>{{ t('Save switch', 'Guardar interruptor') }}</span>
+                                <span v-else-if="switchModelChanged">
+                                    {{ t(`Apply Bseed ${switchChannels}G & send pins`, `Aplicar Bseed ${switchChannels}G y enviar pines`) }}
+                                </span>
+                                <span v-else>{{ t('Save name', 'Guardar nombre') }}</span>
                             </button>
 
-                            <!-- Per-channel bindings (1G or 2G) -->
-                            <template v-for="ch in channelForms" :key="ch.channel">
-                                <ListSection :header="t(`Button ${ch.channel + 1}`, `Botón ${ch.channel + 1}`)">
-                                    <ListRow :title="t('Button name', 'Nombre del botón')">
+                            <!-- Visual Bseed Faceplate + Per-button editor -->
+                            <section v-if="channelForms.length" class="section">
+                                <div class="section-header">
+                                    <span>{{ t('Buttons', 'Botones') }}</span>
+                                    <button
+                                        v-if="canSwapRelays"
+                                        type="button"
+                                        class="btn-plain swap-btn"
+                                        :disabled="swappingRelays"
+                                        @click="swapRelays()"
+                                    >
+                                        <ArrowLeftRight :size="14" :stroke-width="2.2" />
+                                        <span>{{ t('Swap relays', 'Invertir relés') }}</span>
+                                    </button>
+                                </div>
+
+                                <div class="faceplate" :class="{ dual: channelForms.length === 2 }">
+                                    <button
+                                        v-for="ch in channelForms"
+                                        :key="ch.channel"
+                                        type="button"
+                                        class="pad"
+                                        :class="{
+                                            selected: activeChannel === ch.channel,
+                                            lit: ch.role !== 0 && lightIsOn(ch.light_id),
+                                            disabled: !ch.light_id || ch.role === 0,
+                                        }"
+                                        @click="activeChannel = ch.channel"
+                                    >
+                                        <div class="pad-top">
+                                            <span class="pad-num">{{ t(`Button ${ch.channel + 1}`, `Botón ${ch.channel + 1}`) }}</span>
+                                            <span v-if="ch.role === 1 && channelForms.length === 2" class="pad-relay">R{{ Number(ch.relay_idx) + 1 }}</span>
+                                            <Lock v-if="ch.locked" :size="13" :stroke-width="2.4" class="pad-lock" />
+                                        </div>
+                                        <span class="pad-ring"><Lightbulb :size="20" :stroke-width="2" /></span>
+                                        <span class="pad-name">
+                                            {{ ch.name || lightName(ch.light_id) || t('Unassigned', 'Sin asignar') }}
+                                        </span>
+                                        <span class="pad-role">
+                                            {{ !ch.light_id || ch.role === 0 ? t('Disabled', 'Desactivado') : ch.role === 1 ? t('Primary', 'Principal') : t('Multi-way', 'Conmutada') }}
+                                        </span>
+                                    </button>
+                                </div>
+                            </section>
+
+                            <template v-if="activeForm">
+                                <ListSection
+                                    :header="channelForms.length === 2 ? t(`Button ${activeForm.channel + 1} settings`, `Ajustes del botón ${activeForm.channel + 1}`) : t('Button settings', 'Ajustes del botón')"
+                                    :footer="buttonExplanation(activeForm)"
+                                >
+                                    <ListRow :title="t('Light', 'Luz controlada')">
                                         <template #trailing>
-                                            <input v-model="ch.name" class="row-input trailing wide" type="text" :placeholder="t('Optional', 'Opcional')" />
-                                        </template>
-                                    </ListRow>
-                                    <ListRow :title="t('Target light', 'Luz controlada')">
-                                        <template #trailing>
-                                            <select v-model="ch.light_id" class="row-select">
+                                            <select
+                                                v-model="activeForm.light_id"
+                                                class="row-select"
+                                                @change="onTargetLightChanged(activeForm)"
+                                            >
                                                 <option value="">{{ t('None', 'Ninguna') }}</option>
                                                 <option v-for="l in allMapLights" :key="l.id" :value="l.id">
-                                                    {{ l.name }} ({{ l.id }})
+                                                    {{ lightOptionLabel(l) }}
                                                 </option>
                                             </select>
                                         </template>
                                     </ListRow>
-                                    <ListRow :title="t('Role', 'Rol')">
+                                    <div class="row seg-block">
+                                        <span class="seg-label">{{ t('Mode', 'Modo') }}</span>
+                                        <Segmented v-model="activeForm.role" :options="roleOptions" />
+                                    </div>
+                                    <div v-if="activeForm.role === 1 && channelForms.length >= 2" class="row seg-block">
+                                        <span class="seg-label">{{ t('Physical relay', 'Relé físico') }}</span>
+                                        <Segmented v-model="activeForm.relay_idx" :options="relayOptions" />
+                                    </div>
+                                    <div v-if="activeForm.role === 1" class="row seg-block">
+                                        <span class="seg-label">{{ t('After power cut', 'Tras corte de luz') }}</span>
+                                        <Segmented v-model="activeForm.power_on" :options="powerOnOptions" />
+                                    </div>
+                                    <ListRow :title="t('Lock this button', 'Bloquear este botón')">
                                         <template #trailing>
-                                            <select v-model.number="ch.role" class="row-select">
-                                                <option :value="1">{{ t('Master (controls lamp)', 'Maestro (lleva la carga)') }}</option>
-                                                <option :value="2">{{ t('Satellite (multi-way)', 'Satélite (conmutada)') }}</option>
-                                                <option :value="0">{{ t('Disabled', 'Desactivado') }}</option>
-                                            </select>
+                                            <Toggle v-model="activeForm.locked" :label="t('Lock this button', 'Bloquear este botón')" />
                                         </template>
                                     </ListRow>
-                                    <ListRow v-if="ch.role === 1" :title="t('Local relay', 'Relé físico')">
+                                    <ListRow :title="t('Custom label', 'Etiqueta')">
                                         <template #trailing>
-                                            <select v-model.number="ch.relay_idx" class="row-select">
-                                                <option :value="0">{{ t('Relay 1', 'Relé 1') }}</option>
-                                                <option v-if="switchChannels >= 2" :value="1">{{ t('Relay 2', 'Relé 2') }}</option>
-                                            </select>
-                                        </template>
-                                    </ListRow>
-                                    <ListRow v-if="ch.role === 1" :title="t('After power cut', 'Tras corte de luz')">
-                                        <template #trailing>
-                                            <select v-model.number="ch.power_on" class="row-select">
-                                                <option :value="2">{{ t('Last state', 'Último estado') }}</option>
-                                                <option :value="0">{{ t('Stay off', 'Apagada') }}</option>
-                                                <option :value="1">{{ t('Turn on', 'Encendida') }}</option>
-                                            </select>
-                                        </template>
-                                    </ListRow>
-                                    <ListRow :title="t('Lock button', 'Bloquear botón')">
-                                        <template #trailing>
-                                            <Toggle v-model="ch.locked" :label="t('Lock button', 'Bloquear botón')" />
+                                            <input
+                                                v-model="activeForm.name"
+                                                class="row-input trailing wide"
+                                                type="text"
+                                                :placeholder="lightName(activeForm.light_id) || t('Optional', 'Opcional')"
+                                            />
                                         </template>
                                     </ListRow>
                                 </ListSection>
-                                <button class="btn btn-prominent block save" type="button" :disabled="savingChannel[ch.channel]" @click="saveChannel(ch)">
-                                    <Spinner v-if="savingChannel[ch.channel]" :size="18" style="color: #fff" />
-                                    <span v-else>{{ t(`Save button ${ch.channel + 1} & send`, `Guardar botón ${ch.channel + 1} y enviar`) }}</span>
+
+                                <button
+                                    v-if="channelsChanged || savingChannels"
+                                    class="btn btn-prominent block save"
+                                    type="button"
+                                    :disabled="savingChannels"
+                                    @click="saveChannels()"
+                                >
+                                    <Spinner v-if="savingChannels" :size="18" style="color: #fff" />
+                                    <span v-else>{{ t('Save buttons & send', 'Guardar botones y enviar') }}</span>
                                 </button>
                             </template>
                         </template>
@@ -262,6 +386,22 @@ function setPref(key, raw) {
                             <Spinner v-if="savingPrefs" :size="18" style="color: #fff" />
                             <span v-else>{{ t('Save and send', 'Guardar y enviar') }}</span>
                         </button>
+
+                        <ListSection :header="t('Actions', 'Acciones')">
+                            <ListRow icon="network" tint="green" title="Ping" clickable @click="ping()" />
+                            <ListRow icon="refresh" tint="blue" :title="t('Refresh information', 'Actualizar información')" clickable @click="getInfo()" />
+                            <ListRow
+                                v-if="isAdmin"
+                                icon="lock"
+                                tint="orange"
+                                :title="locked ? t('Unlock', 'Desbloquear') : t('Lock', 'Bloquear')"
+                                clickable
+                                @click="toggleLock()"
+                            />
+                            <ListRow v-if="selectedDevice.category === 'blinds'" icon="location" tint="indigo" :title="t('Reset position', 'Reiniciar posición')" clickable @click="resetPosition()" />
+                            <ListRow v-if="isAdmin" icon="refresh" tint="gray" :title="t('Restart switch', 'Reiniciar interruptor')" clickable @click="reboot()" />
+                            <ListRow v-if="!locked" :title="t('Delete device', 'Eliminar dispositivo')" clickable destructive @click="deleteDevice()" />
+                        </ListSection>
                     </div>
 
                     <div>
@@ -277,29 +417,37 @@ function setPref(key, raw) {
                             <span v-else>{{ t('Save position', 'Guardar posición') }}</span>
                         </button>
 
-                        <!-- Hardware pins (BK7231N 1G / 2G) -->
+                        <!-- Hardware GPIO pins (advanced, with 1-click Bseed 1G/2G presets) -->
                         <template v-if="isSwitch && isAdmin">
-                            <ListSection :header="t('Hardware pins (BK7231N)', 'Pines de hardware (BK7231N)')">
-                                <ListRow :title="showPins ? t('Hide pin map', 'Ocultar pines') : t('Configure 1G/2G GPIO pins', 'Configurar pines GPIO 1G/2G')" clickable chevron @click="showPins = !showPins" />
+                            <ListSection
+                                :header="t('Hardware pins', 'Pines de hardware')"
+                                :footer="showPins ? t('Use 255 for unused pins. Pick a preset above to fill the verified Bseed T34 wiring.', 'Usa 255 para pines sin usar. Elige un preset arriba para cargar el mapa verificado de Bseed T34.') : ''"
+                            >
+                                <ListRow
+                                    :title="showPins ? t('Hide advanced GPIO pins', 'Ocultar pines GPIO avanzados') : t('Advanced GPIO pin map', 'Pines GPIO avanzados')"
+                                    :value="`${pinsForm.channels}G`"
+                                    clickable
+                                    chevron
+                                    @click="showPins = !showPins"
+                                />
                                 <template v-if="showPins">
-                                    <ListRow :title="t('Channels', 'Canales')">
-                                        <template #trailing>
-                                            <select v-model.number="pinsForm.channels" class="row-select">
-                                                <option :value="1">1G</option>
-                                                <option :value="2">2G</option>
-                                            </select>
-                                        </template>
-                                    </ListRow>
-                                    <ListRow title="LED Net / Backlight / Zero-Cross">
+                                    <div class="row preset-row">
+                                        <span class="seg-label">{{ t('Load preset', 'Cargar preset') }}</span>
+                                        <div class="preset-pills">
+                                            <button type="button" class="preset-btn" :class="{ on: pinsForm.channels === 1 }" @click="applyPresetPins(1)">Bseed 1G</button>
+                                            <button type="button" class="preset-btn" :class="{ on: pinsForm.channels === 2 }" @click="applyPresetPins(2)">Bseed 2G</button>
+                                        </div>
+                                    </div>
+                                    <ListRow :title="t('Net LED / Backlight / Zero-Cross', 'LED red / Fondo / Paso por cero')">
                                         <template #trailing>
                                             <span class="pin-triple">
-                                                <input v-model.number="pinsForm.led_net" class="row-input pin" inputmode="numeric" />
-                                                <input v-model.number="pinsForm.backlight" class="row-input pin" inputmode="numeric" />
-                                                <input v-model.number="pinsForm.zero_cross" class="row-input pin" inputmode="numeric" />
+                                                <input v-model.number="pinsForm.led_net" class="row-input pin" inputmode="numeric" title="LED Net" />
+                                                <input v-model.number="pinsForm.backlight" class="row-input pin" inputmode="numeric" title="Backlight" />
+                                                <input v-model.number="pinsForm.zero_cross" class="row-input pin" inputmode="numeric" title="Zero-Cross" />
                                             </span>
                                         </template>
                                     </ListRow>
-                                    <ListRow :title="t('CH1: Btn / LED / Relay', 'CH1: Botón / LED / Relé')">
+                                    <ListRow :title="t('Btn 1 / LED 1 / Relay 1', 'Botón 1 / LED 1 / Relé 1')">
                                         <template #trailing>
                                             <span class="pin-triple">
                                                 <input v-model.number="pinsForm.btn0" class="row-input pin" inputmode="numeric" />
@@ -308,7 +456,7 @@ function setPref(key, raw) {
                                             </span>
                                         </template>
                                     </ListRow>
-                                    <ListRow v-if="pinsForm.channels >= 2" :title="t('CH2: Btn / LED / Relay', 'CH2: Botón / LED / Relé')">
+                                    <ListRow v-if="pinsForm.channels >= 2" :title="t('Btn 2 / LED 2 / Relay 2', 'Botón 2 / LED 2 / Relé 2')">
                                         <template #trailing>
                                             <span class="pin-triple">
                                                 <input v-model.number="pinsForm.btn1" class="row-input pin" inputmode="numeric" />
@@ -319,8 +467,8 @@ function setPref(key, raw) {
                                     </ListRow>
                                 </template>
                             </ListSection>
-                            <button v-if="showPins" class="btn btn-prominent block save" type="button" :disabled="savingPins" @click="savePins()">
-                                <Spinner v-if="savingPins" :size="18" style="color: #fff" />
+                            <button v-if="showPins" class="btn btn-bordered block save" type="button" :disabled="savingPins" @click="savePins()">
+                                <Spinner v-if="savingPins" :size="18" />
                                 <span v-else>{{ t('Send pins & restart', 'Enviar pines y reiniciar') }}</span>
                             </button>
                         </template>
@@ -419,18 +567,92 @@ function setPref(key, raw) {
 .save { margin: -12px 0 26px; }
 .field { display: inline-flex; align-items: center; gap: 4px; max-width: 120px; }
 .field .row-input { width: 80px; }
-.row-input.wide { width: 160px; }
+.row-input.wide { width: 170px; }
+
+.seg-row { padding: 10px 14px; }
+.seg-row .segmented { width: 100%; }
+.seg-block { flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 16px; }
+.seg-block .segmented { width: 100%; }
+.seg-label { font-size: 13px; font-weight: 600; color: var(--label-2); }
+
+.swap-btn { display: inline-flex; align-items: center; gap: 5px; font-size: 14px; font-weight: 600; }
+
+.faceplate {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 12px;
+}
+.faceplate.dual { grid-template-columns: 1fr 1fr; }
+.pad {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 7px;
+    padding: 14px 14px 16px;
+    border-radius: 24px;
+    background: var(--cell);
+    box-shadow: 0 0 0 0.5px var(--separator);
+    text-align: center;
+    transition: box-shadow 0.2s, background 0.25s, transform 0.2s var(--spring);
+}
+.pad:active { transform: scale(0.98); }
+.pad.selected {
+    box-shadow: 0 0 0 2px var(--accent);
+}
+.pad.lit {
+    background: linear-gradient(145deg, color-mix(in srgb, var(--yellow) 18%, var(--cell)), var(--cell));
+}
+.pad.disabled { opacity: 0.6; }
+.pad-top { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.pad-num { font-size: 11.5px; font-weight: 700; color: var(--label-2); text-transform: uppercase; letter-spacing: 0.2px; }
+.pad-relay { padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 700; background: var(--fill-3); color: var(--label-2); margin-left: auto; }
+.pad-lock { color: var(--orange); }
+.pad-ring {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--fill-3);
+    color: var(--label-2);
+    transition: background 0.25s, color 0.25s, box-shadow 0.25s;
+}
+.pad.lit .pad-ring {
+    background: linear-gradient(180deg, #ffe066, #ffb800);
+    color: #3a2300;
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--yellow) 45%, transparent);
+}
+.pad-name { font-size: 15px; font-weight: 600; color: var(--label); line-height: 1.25; }
+.pad-role { font-size: 12px; color: var(--label-2); }
+
 .row-select {
-    max-width: 210px;
-    padding: 6px 10px;
-    border-radius: 8px;
+    max-width: 240px;
+    padding: 7px 10px;
+    border-radius: 10px;
     border: none;
     background: var(--fill-3);
     color: var(--label);
     font-size: 14px;
+    font-weight: 500;
 }
+
+.preset-row { justify-content: space-between; padding: 10px 18px; }
+.preset-pills { display: flex; gap: 8px; }
+.preset-btn {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--label);
+    background: var(--fill-3);
+    transition: background 0.15s, color 0.15s;
+}
+.preset-btn:hover { background: var(--fill-2); }
+.preset-btn.on { background: var(--accent); color: #fff; }
+
 .pin-triple { display: inline-flex; gap: 6px; }
-.row-input.pin { width: 46px; text-align: center; }
+.row-input.pin { width: 46px; text-align: center; padding: 4px; border-radius: 8px; background: var(--fill-4); }
 .unit { color: var(--label-2); font-size: 15px; }
 .check { width: 22px; height: 22px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--label-3); transition: box-shadow 0.2s; }
 .check.on { box-shadow: inset 0 0 0 7px var(--accent); }

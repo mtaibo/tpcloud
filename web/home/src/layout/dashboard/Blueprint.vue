@@ -5,26 +5,39 @@ import { Map, Settings } from 'lucide-vue-next'
 import Sheet from '@ui/Sheet.vue'
 import Plan from '@/components/blueprint/Plan.vue'
 import BlindsControl from './BlindsControl.vue'
+import LightControl from './LightControl.vue'
 
 import { useDevices } from '@/config/devices'
 import { useBlueprint } from '@/config/blueprint'
 import { navigateToDevice } from '@/config/sections'
 import { t } from '@ui/i18n.js'
 
-// The house from above: rooms as one shape of cards, and each blind on its window filling green
-// as far as it's open. Tap a blind to move it.
+// The house from above: tap a blind for its sheet, tap a light to toggle it (right-click for its sheet).
 const store = useDevices()
 const map = useBlueprint()
 
-const selectedId = ref(null)
-function settings() {
-    const id = selectedId.value
-    selectedId.value = null
+const selectedBlindId = ref(null)
+const selectedLightId = ref(null)
+
+function blindSettings() {
+    const id = selectedBlindId.value
+    selectedBlindId.value = null
     navigateToDevice(id)
 }
-const open = computed({
-    get: () => !!selectedId.value && !!store.blinds[selectedId.value],
-    set: v => { if (!v) selectedId.value = null },
+function lightSettings() {
+    const l = store.storage.lights?.[selectedLightId.value]
+    const targetId = l?.master?.switch_id ?? selectedLightId.value
+    selectedLightId.value = null
+    if (targetId) navigateToDevice(targetId)
+}
+
+const blindOpen = computed({
+    get: () => !!selectedBlindId.value && !!store.blinds[selectedBlindId.value],
+    set: v => { if (!v) selectedBlindId.value = null },
+})
+const lightOpen = computed({
+    get: () => !!selectedLightId.value && !!store.storage.lights?.[selectedLightId.value],
+    set: v => { if (!v) selectedLightId.value = null },
 })
 </script>
 
@@ -36,7 +49,7 @@ const open = computed({
             </header>
 
             <div v-if="map.storage.viewBox" class="plan-card">
-                <Plan @select="selectedId = $event" />
+                <Plan @select="selectedBlindId = $event" @select-light="selectedLightId = $event" />
             </div>
             <div v-else class="empty">
                 <Map :size="44" :stroke-width="1.5" class="empty-icon" />
@@ -45,13 +58,22 @@ const open = computed({
             </div>
         </div>
 
-        <Sheet v-model:open="open" :title="selectedId ? store.blinds[selectedId]?.name : ''">
+        <Sheet v-model:open="blindOpen" :title="selectedBlindId ? store.blinds[selectedBlindId]?.name : ''">
             <template #trailing>
-                <button class="icon-btn" type="button" :aria-label="t('Device settings', 'Ajustes del dispositivo')" @click="settings">
+                <button class="icon-btn" type="button" :aria-label="t('Device settings', 'Ajustes del dispositivo')" @click="blindSettings">
                     <Settings :size="20" :stroke-width="2" />
                 </button>
             </template>
-            <BlindsControl v-if="selectedId" :id="selectedId" />
+            <BlindsControl v-if="selectedBlindId" :id="selectedBlindId" />
+        </Sheet>
+
+        <Sheet v-model:open="lightOpen" :title="selectedLightId ? store.storage.lights[selectedLightId]?.name : ''">
+            <template #trailing>
+                <button class="icon-btn" type="button" :aria-label="t('Switch settings', 'Ajustes del interruptor')" @click="lightSettings">
+                    <Settings :size="20" :stroke-width="2" />
+                </button>
+            </template>
+            <LightControl v-if="selectedLightId" :id="selectedLightId" @close="selectedLightId = null" />
         </Sheet>
     </div>
 </template>

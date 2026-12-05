@@ -2,6 +2,30 @@ import { defineStore } from 'pinia'
 import { reactive, computed } from 'vue'
 
 import { api } from './api'
+import { onEvent } from './socket'
+import { toast } from '@ui/dialog.js'
+import { t } from '@ui/i18n.js'
+
+const _pendingPins = new Map()
+let _pinsWatcherBound = false
+
+export function queueAutoPins(switchId, pins) {
+    _pendingPins.set(switchId, { pins, queuedAt: Date.now() })
+    if (_pinsWatcherBound) return
+    _pinsWatcherBound = true
+    onEvent('device_online', async data => {
+        const entry = _pendingPins.get(data?.id)
+        if (!entry) return
+        _pendingPins.delete(data.id)
+        if (Date.now() - entry.queuedAt > 120000) return
+        try {
+            await api.sendPins(data.id, entry.pins)
+            toast(t(`2G pin map applied to ${data.id}`, `Pines 2G aplicados a ${data.id}`))
+        } catch (e) {
+            console.error('TPHome - Auto pins error:', e)
+        }
+    })
+}
 
 export const useDevices = defineStore('devices', () => {
 

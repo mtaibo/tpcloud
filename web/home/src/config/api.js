@@ -110,6 +110,8 @@ export const api = {
         formData.append('target', metadata.target)
         formData.append('version', metadata.version)
         formData.append('notes', metadata.notes || '')
+        if (metadata.features) formData.append('features', metadata.features)
+        if (metadata.activate) formData.append('activate', 'true')
         const response = await client.post('/firmware/upload', formData, {
             headers: { 'Content-Type': 'multipart/form-data' }
         })

@@ -17,12 +17,11 @@ const firmwares = ref([])
 const uploading = ref(false)
 const fileInput = ref(null)
 const selectedFile = ref(null)
-const form = ref({ name: '', chip: '', target: 'blinds', version: '', notes: '' })
+const form = ref({ name: '', chip: '', target: 'blinds', version: '', features: '', notes: '' })
 
 const targets = computed(() => [
     { value: 'blinds', label: tr('Blinds', 'Persianas') },
     { value: 'lights', label: tr('Lights', 'Luces') },
-    { value: 'switches', label: tr('Switches', 'Interruptores') },
 ])
 const targetName = t => targets.value.find(x => x.value === t)?.label ?? t
 const canUpload = computed(() => selectedFile.value && form.value.name && form.value.chip && form.value.version && !uploading.value)
@@ -38,7 +37,16 @@ function onFile(e) {
     const file = e.target.files[0]
     // .bin for the ESP8266 blinds, .uf2 for the BK7231N lights (their OTA only takes UF2)
     selectedFile.value = file && /\.(bin|uf2)$/.test(file.name) ? file : null
-    if (file && !selectedFile.value) toast(tr('It has to be a .bin or .uf2 file', 'Tiene que ser un archivo .bin o .uf2'), 'warning')
+    if (file && !selectedFile.value) {
+        toast(tr('It has to be a .bin or .uf2 file', 'Tiene que ser un archivo .bin o .uf2'), 'warning')
+    } else if (selectedFile.value) {
+        const isUf2 = /\.uf2$/i.test(file.name)
+        form.value.target = isUf2 ? 'lights' : 'blinds'
+        if (!form.value.chip) form.value.chip = isUf2 ? 'BK7231N' : 'ESP8266'
+        if (!form.value.name) form.value.name = isUf2 ? tr('Lights', 'Luces') : tr('Blinds', 'Persianas')
+        const verMatch = file.name.match(/(\d+\.\d+\.\d+)/)
+        if (!form.value.version && verMatch) form.value.version = verMatch[1]
+    }
     e.target.value = ''
 }
 
@@ -47,7 +55,7 @@ async function upload() {
     uploading.value = true
     try {
         await api.uploadFirmware(selectedFile.value, { ...form.value })
-        form.value = { name: '', chip: '', target: 'blinds', version: '', notes: '' }
+        form.value = { name: '', chip: '', target: 'blinds', version: '', features: '', notes: '' }
         selectedFile.value = null
         toast(tr('Firmware uploaded', 'Firmware subido'))
         await load()
@@ -115,6 +123,9 @@ const when = d => new Date(d).toLocaleDateString(locale(), { day: 'numeric', mon
                         <div class="row target">
                             <Segmented v-model="form.target" :options="targets" />
                         </div>
+                        <ListRow :title="tr('Features', 'Características')">
+                            <template #trailing><input v-model="form.features" class="row-input trailing" :placeholder="tr('1G/2G, BLE, OTA…', '1G/2G, BLE, OTA…')" /></template>
+                        </ListRow>
                         <div class="row notes">
                             <textarea v-model="form.notes" class="row-input" rows="2" :placeholder="tr('Notes or changes', 'Notas o cambios')" />
                         </div>
@@ -131,13 +142,16 @@ const when = d => new Date(d).toLocaleDateString(locale(), { day: 'numeric', mon
                         <ListRow
                             v-for="fw in firmwares"
                             :key="fw.id"
-                            :title="`${fw.name} v${fw.version}`"
-                            :subtitle="[fw.chip, targetName(fw.target), when(fw.uploaded_at), fw.notes].filter(Boolean).join(' · ')"
                             small-subtitle
                         >
                             <template #leading>
                                 <span class="row-icon" :style="{ background: fw.active ? 'var(--green)' : 'var(--gray)' }"><HardDriveDownload :size="17" :stroke-width="2" /></span>
                             </template>
+                            <span class="row-title">{{ fw.name }} v{{ fw.version }}</span>
+                            <span class="row-subtitle small">{{ [fw.chip, targetName(fw.target), when(fw.uploaded_at), fw.notes].filter(Boolean).join(' · ') }}</span>
+                            <span v-if="fw.features?.length" class="fw-features">
+                                <span v-for="feat in fw.features" :key="feat" class="badge">{{ feat }}</span>
+                            </span>
                             <template #trailing>
                                 <span v-if="fw.active" class="badge green">{{ tr('Active', 'Activa') }}</span>
                                 <button class="more" type="button" :aria-label="tr('More', 'Más')" @click="menu($event, fw)"><MoreHorizontal :size="18" :stroke-width="2.2" /></button>
@@ -164,6 +178,7 @@ const when = d => new Date(d).toLocaleDateString(locale(), { day: 'numeric', mon
 .target .segmented { width: 100%; }
 .notes textarea { resize: none; font-size: 17px; padding: 6px 0; }
 .upload { margin: -12px 0 26px; }
+.fw-features { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
 .more { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; color: var(--accent); background: var(--fill-3); }
 .more:hover { background: var(--fill-2); }
 </style>
