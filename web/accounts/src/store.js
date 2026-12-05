@@ -17,6 +17,6 @@ export const store = reactive({
   },
 })
 
-const query = window.matchMedia('(min-width: 900px)')
+const query = window.matchMedia('(min-width: 768px)')
 export const wide = ref(query.matches)
 query.addEventListener('change', e => { wide.value = e.matches })

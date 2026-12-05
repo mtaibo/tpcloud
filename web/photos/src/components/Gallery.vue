@@ -712,7 +712,7 @@ onUnmounted(() => {
     display: block;
     width: min(360px, calc(100% - 40px));
     padding: 4px;
-    border-radius: 14px;
+    border-radius: 999px;
     transform: translateX(-50%);
   }
 }
