@@ -8,8 +8,7 @@ public final class HomeStore: ObservableObject {
     @Published public private(set) var mapConfig: MapConfig?
     @Published public private(set) var isLoading = false
     @Published public private(set) var loadError: String?
-    /// The last up/down/stop/set command that failed. These used to be `try?`'d away, so a blind
-    /// that didn't move gave no hint why.
+    /// The last command that failed, surfaced as an alert.
     @Published public var commandError: String?
 
     private let client: HomeClient
@@ -19,6 +18,14 @@ public final class HomeStore: ObservableObject {
     public init(client: HomeClient, wsClient: HomeWebSocketClient) {
         self.client = client
         self.wsClient = wsClient
+    }
+
+    public var onlineLitLights: [Light] {
+        lights.values.filter { $0.connection?.online == true && $0.state?.on == true }
+    }
+
+    public var turnableLitLights: [Light] {
+        onlineLitLights.filter { !$0.locked }
     }
 
     /// Call once at app launch; the socket stays live across tab switches, mirroring `App.vue`.
@@ -58,6 +65,11 @@ public final class HomeStore: ObservableObject {
             setOnline(id: id, online: false)
         case .deviceState(let id, let position, let motorState):
             blinds[id]?.state = BlindState(position: position, motorState: motorState)
+        case .lightState(let id, let on):
+            lights[id]?.state = LightState(on: on)
+        case .deviceLock(let id, let locked):
+            if blinds[id] != nil { blinds[id]?.locked = locked }
+            if lights[id] != nil { lights[id]?.locked = locked }
         }
     }
 
@@ -84,6 +96,42 @@ public final class HomeStore: ObservableObject {
 
     public func sendSet(_ id: String, position: Int) async {
         await send { try await client.set(id, position: position) }
+    }
+
+    public func toggleLight(_ id: String) async {
+        if let light = lights[id], light.locked {
+            commandError = "This light is locked."
+            return
+        }
+        await send { try await client.toggleLight(id) }
+    }
+
+    public func turnLightOn(_ id: String) async {
+        await send { try await client.turnLightOn(id) }
+    }
+
+    public func turnLightOff(_ id: String) async {
+        await send { try await client.turnLightOff(id) }
+    }
+
+    public func turnOffLights(_ ids: [String]) async {
+        for id in ids {
+            try? await client.turnLightOff(id)
+        }
+    }
+
+    public func setLocked(_ id: String, locked: Bool) async {
+        let previousBlind = blinds[id]?.locked
+        let previousLight = lights[id]?.locked
+        if blinds[id] != nil { blinds[id]?.locked = locked }
+        if lights[id] != nil { lights[id]?.locked = locked }
+        do {
+            try await client.setLocked(id, locked: locked)
+        } catch {
+            if let previousBlind { blinds[id]?.locked = previousBlind }
+            if let previousLight { lights[id]?.locked = previousLight }
+            commandError = apiErrorMessage(error)
+        }
     }
 
     private func send(_ command: () async throws -> Void) async {

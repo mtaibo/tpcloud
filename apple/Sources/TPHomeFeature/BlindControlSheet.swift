@@ -6,6 +6,7 @@ import TPCore
 struct BlindControlSheet: View {
     let blind: Blind
     @ObservedObject var store: HomeStore
+    let isAdmin: Bool
     let onDismiss: () -> Void
 
     // Only holds the finger-tracked value while actively dragging; the rest of the time the
@@ -15,13 +16,16 @@ struct BlindControlSheet: View {
 
     private static let accent = Color(red: 0 / 255, green: 122 / 255, blue: 255 / 255)
 
-    init(blind: Blind, store: HomeStore, onDismiss: @escaping () -> Void) {
+    init(blind: Blind, store: HomeStore, isAdmin: Bool = false, onDismiss: @escaping () -> Void) {
         self.blind = blind
         self.store = store
+        self.isAdmin = isAdmin
         self.onDismiss = onDismiss
     }
 
-    private var livePosition: Int { store.blinds[blind.id]?.state?.position ?? blind.state?.position ?? 0 }
+    private var currentBlind: Blind { store.blinds[blind.id] ?? blind }
+    private var isLocked: Bool { currentBlind.locked }
+    private var livePosition: Int { currentBlind.state?.position ?? 0 }
     private var position: Int { dragPosition ?? livePosition }
 
     var body: some View {
@@ -71,10 +75,26 @@ struct BlindControlSheet: View {
                     }
                 }
 
-                HStack(spacing: 16) {
+                HStack(spacing: 14) {
                     controlButton("chevron.up", label: "Raise") { Task { await store.sendUp(blind.id) } }
+                        .disabled(isLocked)
                     controlButton("pause.fill", label: "Stop") { Task { await store.sendStop(blind.id) } }
+                        .disabled(isLocked)
                     controlButton("chevron.down", label: "Lower") { Task { await store.sendDown(blind.id) } }
+                        .disabled(isLocked)
+                    if isAdmin {
+                        Button {
+                            Task { await store.setLocked(blind.id, locked: !isLocked) }
+                        } label: {
+                            Image(systemName: isLocked ? "lock.fill" : "lock.open")
+                                .font(.system(size: Self.controlIconFontSize, weight: .medium))
+                                .foregroundStyle(isLocked ? .orange : .white)
+                                .frame(width: Self.controlIconDimension, height: Self.controlIconDimension)
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
+                        .accessibilityLabel(isLocked ? "Unlock" : "Lock")
+                    }
                 }
             }
             .padding(24)

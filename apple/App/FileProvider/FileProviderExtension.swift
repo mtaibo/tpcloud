@@ -177,23 +177,36 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH.mm"
-        let mac = Host.current().localizedName ?? "Mac"
-        let tag = "(conflict \(formatter.string(from: Date())) \(mac))"
+        #if os(macOS)
+        let device = Host.current().localizedName ?? "Mac"
+        #else
+        let device = "iPhone"
+        #endif
+        let tag = "(conflict \(formatter.string(from: Date())) \(device))"
         let ext = (name as NSString).pathExtension
         let stem = (name as NSString).deletingPathExtension
         return ext.isEmpty ? "\(stem) \(tag)" : "\(stem) \(tag).\(ext)"
     }
 
-    /// Small files in one request, big ones in chunks; either way the host keeps the Mac's date.
+    /// Small files in one request, big ones in chunks; either way the host keeps the device's date.
+    /// On iOS, File Provider extensions have a tight ~20–30 MB memory limit, so keep both the
+    /// single-request threshold and the chunk size small to stream directly from disk.
     private func upload(_ url: URL, to folder: String, name: String, mtime: Date?, progress: Progress) async throws {
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        if size <= 8 * 1024 * 1024 {
+        #if os(iOS)
+        let singleLimit = 1 * 1024 * 1024
+        let chunkSize = 4 * 1024 * 1024
+        #else
+        let singleLimit = 8 * 1024 * 1024
+        let chunkSize = StoreClient.uploadChunkSize
+        #endif
+        if size <= singleLimit {
             let data = try Data(contentsOf: url)
             try await remote.store { try await $0.upload(path: folder, filename: name, data: data, mtime: mtime) }
         } else {
             let child = Progress(totalUnitCount: Int64(size))
             progress.addChild(child, withPendingUnitCount: 100)
-            try await remote.store { try await $0.uploadFile(at: url, to: folder, filename: name, mtime: mtime, progress: child) }
+            try await remote.store { try await $0.uploadFile(at: url, to: folder, filename: name, mtime: mtime, chunkSize: chunkSize, progress: child) }
         }
     }
 

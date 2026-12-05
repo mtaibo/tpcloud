@@ -133,6 +133,30 @@ extension TPCoreTestsRoot {
 
         try await makeClient().set("blind-1", position: 42)
     }
+
+    @Test func sendsLightToggleAndLockCommands() async throws {
+        var paths: [String] = []
+        StubURLProtocol.handler = { request in
+            paths.append(request.url?.path ?? "")
+            #expect(request.httpMethod == "POST")
+            return jsonResponse(request.url!, status: 200, json: "{}")
+        }
+
+        let client = makeClient()
+        try await client.toggleLight("L0502")
+        try await client.turnLightOn("L0502")
+        try await client.turnLightOff("L0502")
+        try await client.setLocked("L0502", locked: true)
+        try await client.setLocked("L0502", locked: false)
+
+        #expect(paths == [
+            "/api/commands/L0502/toggle",
+            "/api/commands/L0502/on",
+            "/api/commands/L0502/off",
+            "/api/admin/L0502/lock",
+            "/api/admin/L0502/unlock",
+        ])
+    }
 }
 
 }

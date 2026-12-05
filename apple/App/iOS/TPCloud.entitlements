@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Shared with the Files app File Provider and the Share Extension. -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.migueltaibo.tpcloud</string>
+	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.migueltaibo.tpcloud.shared</string>
+		<string>$(AppIdentifierPrefix)com.migueltaibo.tpcloud</string>
+	</array>
+</dict>
+</plist>

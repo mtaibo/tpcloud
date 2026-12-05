@@ -16,6 +16,7 @@ struct RootView: View {
     @ObservedObject var session: AuthSession
     let accountClient: CloudAccountClient
     let storeClient: StoreClient
+    let brainClient: BrainClient
     // Plain references, not @ObservedObject: each feature view observes its own store. Observing
     // them here re-rendered the whole app — every tab — on each photo page that loaded during the
     // background drain and on every Home WebSocket event, which made launch and Photos crawl.
@@ -25,6 +26,11 @@ struct RootView: View {
     let photoSyncStore: PhotoSyncStore
     /// Observed only on the Mac, where the sidebar lists the albums (they change rarely).
     @ObservedObject var photoAlbums: PhotoAlbumsStore
+    #if os(iOS)
+    let icloudSync: ICloudFolderSyncStore
+    #endif
+
+    @Environment(\.scenePhase) private var scenePhase
 
     /// `-openTab photos` (or home, more) at launch opens that tab, for checking a screen straight away.
     @State private var selectedTab: AppTab = {
@@ -66,20 +72,23 @@ struct RootView: View {
             }
         }
         #endif
-        #if os(macOS)
-        // While the app is open, the Finder's locations look for changes on their hosts every 30 s.
+        // While the app is open, Finder / Files locations check for host changes every 30 s.
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
                 FinderLocations.refresh()
             }
         }
+        #if os(iOS)
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            FinderLocations.refresh()
+            if case .signedIn(let profile) = session.state, icloudSync.autoSyncOnOpen, !icloudSync.folders.isEmpty {
+                Task { await icloudSync.syncAll(storeClient: storeClient, rootPath: "users/\(profile.email)") }
+            }
+        }
         #endif
         .onChange(of: session.state) { _, newState in
-            // The background upload engine has no SwiftUI view hierarchy to read `profile.email`
-            // from when iOS wakes it directly (BGProcessingTask, or a background URLSession
-            // completion) — this is the one place that keeps its persisted copy in sync with the
-            // signed-in user, as the only two events that matter (signing in, signing out) happen.
             switch newState {
             case .signedIn(let profile):
                 if let network = networks.current {
@@ -89,6 +98,9 @@ struct RootView: View {
                 PhotoBackgroundUploader.rememberSignedIn(ownerEmail: profile.email)
                 PhotoBackupScheduler.scheduleNext()
                 Task { await PhotoBackgroundUploader.shared.refill() }
+                if icloudSync.autoSyncOnOpen, !icloudSync.folders.isEmpty {
+                    Task { await icloudSync.syncAll(storeClient: storeClient, rootPath: "users/\(profile.email)") }
+                }
                 #endif
             case .signedOut:
                 selectedTab = .store
@@ -108,9 +120,7 @@ struct RootView: View {
                     storeClient: storeClient,
                     rootPath: "users/\(profile.email)"
                 )
-                #if os(macOS)
                 .safeAreaInset(edge: .top, spacing: 0) { FinderLocationBanner() }
-                #endif
             }
             #if os(macOS)
             // Like Photos on the Mac: the library, then each album, in the sidebar.
@@ -133,16 +143,31 @@ struct RootView: View {
             }
             #endif
             Tab("Home", systemImage: "house", value: AppTab.home) {
-                HomeRootView(store: homeStore)
+                HomeRootView(store: homeStore, isAdmin: profile.isAdmin)
             }
             Tab("More", systemImage: "ellipsis", value: AppTab.more) {
+                #if os(iOS)
                 MoreView(
                     networks: networks,
                     session: session,
                     profile: profile,
                     accountClient: accountClient,
+                    storeClient: storeClient,
+                    brainClient: brainClient,
+                    resetSignal: moreResetSignal,
+                    icloudSync: icloudSync
+                )
+                #else
+                MoreView(
+                    networks: networks,
+                    session: session,
+                    profile: profile,
+                    accountClient: accountClient,
+                    storeClient: storeClient,
+                    brainClient: brainClient,
                     resetSignal: moreResetSignal
                 )
+                #endif
             }
         }
         // A sidebar on iPad and Mac, the bottom tab bar on iPhone.

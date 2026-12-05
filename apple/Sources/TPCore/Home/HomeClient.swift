@@ -32,4 +32,20 @@ public struct HomeClient: Sendable {
     public func set(_ id: String, position: Int) async throws {
         try await client.post("/api/commands/\(id)/set/\(position)")
     }
+
+    public func toggleLight(_ id: String) async throws {
+        try await client.post("/api/commands/\(id)/toggle")
+    }
+
+    public func turnLightOn(_ id: String) async throws {
+        try await client.post("/api/commands/\(id)/on")
+    }
+
+    public func turnLightOff(_ id: String) async throws {
+        try await client.post("/api/commands/\(id)/off")
+    }
+
+    public func setLocked(_ id: String, locked: Bool) async throws {
+        try await client.post("/api/admin/\(id)/\(locked ? "lock" : "unlock")")
+    }
 }

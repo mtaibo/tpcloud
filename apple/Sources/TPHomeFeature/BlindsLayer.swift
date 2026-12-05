@@ -44,6 +44,15 @@ struct BlindsLayer: View {
         }
         .frame(width: blind.map.width, height: blind.map.height)
         .clipShape(RoundedRectangle(cornerRadius: 1.5))
+        .overlay(alignment: .topTrailing) {
+            if blind.locked {
+                Circle()
+                    .fill(Color.orange)
+                    .overlay(Circle().strokeBorder(Color.black, lineWidth: 1))
+                    .frame(width: 7, height: 7)
+                    .offset(x: 3, y: -3)
+            }
+        }
     }
 
     /// Repeating-stripe stand-in for the web's SVG slat pattern — not pixel-identical, just close enough.

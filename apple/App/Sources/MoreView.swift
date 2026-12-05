@@ -3,20 +3,29 @@ import TPCloudFeature
 import TPCore
 
 private enum MoreDestination: Hashable {
+    case brain
+    #if os(iOS)
+    case filesBridge
+    #endif
     case account
     case networks
     case server
     case terminal
 }
 
-/// The fourth tab: who's signed in, Account and sign out — the screens that used to take up a
-/// tab of their own.
+/// The fourth tab: Brain preview, Files & iCloud integration (iOS), Account, Server, Terminal,
+/// Networks, and Sign Out.
 struct MoreView: View {
     @ObservedObject var networks: NetworkStore
     @ObservedObject var session: AuthSession
     let profile: UserProfile
     let accountClient: CloudAccountClient
+    let storeClient: StoreClient
+    let brainClient: BrainClient
     let resetSignal: Int
+    #if os(iOS)
+    let icloudSync: ICloudFolderSyncStore
+    #endif
 
     @State private var path: [MoreDestination] = []
     @State private var isConfirmingSignOut = false
@@ -42,6 +51,40 @@ struct MoreView: View {
                     }
                     .padding(.vertical, 4)
                     .accessibilityElement(children: .combine)
+                }
+
+                Section {
+                    NavigationLink(value: MoreDestination.brain) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Brain")
+                                    .font(.body.weight(.medium))
+                                Text("Notes, tasks & AI inbox")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "brain.head.profile")
+                                .foregroundStyle(.purple)
+                        }
+                    }
+
+                    #if os(iOS)
+                    NavigationLink(value: MoreDestination.filesBridge) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Files & Sync")
+                                    .font(.body.weight(.medium))
+                                Text("Apple Files, Downloads & iCloud Drive")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "externaldrive.badge.icloud")
+                                .foregroundStyle(.blue)
+                        }
+                    }
+                    #endif
                 }
 
                 Section {
@@ -78,6 +121,16 @@ struct MoreView: View {
             .navigationTitle("More")
             .navigationDestination(for: MoreDestination.self) { destination in
                 switch destination {
+                case .brain:
+                    BrainPreviewView(client: brainClient)
+                #if os(iOS)
+                case .filesBridge:
+                    FilesBridgeView(
+                        storeClient: storeClient,
+                        rootPath: "users/\(profile.email)",
+                        icloudSync: icloudSync
+                    )
+                #endif
                 case .account: AccountView(accountClient: accountClient)
                 case .networks: NetworksView(networks: networks)
                 case .server: ServerView(accountClient: accountClient)
@@ -160,6 +213,8 @@ struct TerminalView: View {
                 LabeledContent("tphome", value: "the house")
                 #if os(macOS)
                 LabeledContent("Your files", value: "in the Finder, under Locations")
+                #else
+                LabeledContent("Your files", value: "in Apple's Files app, under Locations")
                 #endif
             }
         }

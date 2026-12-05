@@ -64,11 +64,15 @@ struct NetworkScope: View {
     @StateObject private var session = AuthSession()
     private let accountClient = CloudAccountClient(client: HTTPClient(.auth))
     private let storeClient = StoreClient(client: HTTPClient(.store))
+    private let brainClient = BrainClient(client: HTTPClient(.brain))
     private let photosClient: PhotosClient
     @StateObject private var homeStore = HomeStore(client: HomeClient(client: HTTPClient(.home)), wsClient: HomeWebSocketClient())
     @StateObject private var photoGalleryStore: PhotoGalleryStore
     @StateObject private var photoSyncStore: PhotoSyncStore
     @StateObject private var photoAlbums: PhotoAlbumsStore
+    #if os(iOS)
+    @StateObject private var icloudSync = ICloudFolderSyncStore()
+    #endif
 
     init(networks: NetworkStore) {
         self.networks = networks
@@ -80,16 +84,33 @@ struct NetworkScope: View {
     }
 
     var body: some View {
+        #if os(iOS)
         RootView(
             networks: networks,
             session: session,
             accountClient: accountClient,
             storeClient: storeClient,
+            brainClient: brainClient,
+            homeStore: homeStore,
+            photosClient: photosClient,
+            photoGalleryStore: photoGalleryStore,
+            photoSyncStore: photoSyncStore,
+            photoAlbums: photoAlbums,
+            icloudSync: icloudSync
+        )
+        #else
+        RootView(
+            networks: networks,
+            session: session,
+            accountClient: accountClient,
+            storeClient: storeClient,
+            brainClient: brainClient,
             homeStore: homeStore,
             photosClient: photosClient,
             photoGalleryStore: photoGalleryStore,
             photoSyncStore: photoSyncStore,
             photoAlbums: photoAlbums
         )
+        #endif
     }
 }

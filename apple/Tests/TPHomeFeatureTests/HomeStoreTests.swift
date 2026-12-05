@@ -67,4 +67,23 @@ import TPCore
         #expect(store.lights["light-1"]?.connection?.online == false)
         #expect(store.lights["light-1"]?.state == LightState(on: true))
     }
+
+    @Test func lightStateAndLockEventsUpdateLight() {
+        let store = makeStore()
+        store.lights = [
+            "L0502": Light(
+                id: "L0502",
+                name: "Pasillo",
+                map: LightMap(x: 10, y: 20),
+                state: LightState(on: false),
+                connection: DeviceConnection(online: true, lastSeen: nil)
+            )
+        ]
+
+        store.apply(.lightState(id: "L0502", on: true))
+        #expect(store.lights["L0502"]?.state == LightState(on: true))
+
+        store.apply(.deviceLock(id: "L0502", locked: true))
+        #expect(store.lights["L0502"]?.locked == true)
+    }
 }

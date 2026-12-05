@@ -36,6 +36,7 @@ targets:
         PRODUCT_NAME: "$(TARGET_NAME)"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: G3YVULBVD2
+        CODE_SIGN_ENTITLEMENTS: iOS/TPCloud.entitlements
       configs:
         # App Store Connect needs the symbols to read crash reports.
         Release:
@@ -56,6 +57,88 @@ targets:
       - target: TPCloudWidgets
         embed: true
         codeSign: true
+      - target: TPCloudFileProvider-iOS
+        embed: true
+        codeSign: true
+      - target: TPCloudShare
+        embed: true
+        codeSign: true
+
+  # TPCloud Store in Apple's native Files app under Locations (iOS / iPadOS).
+  TPCloudFileProvider-iOS:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: FileProvider
+        excludes:
+          - Info.plist
+          - Info-iOS.plist
+          - FileProvider.entitlements
+          - FileProvider-iOS.entitlements
+      - path: Sources/AppIcon.icon
+        type: file
+        buildPhase: resources
+    configFiles:
+      Debug: Config/Shared.xcconfig
+      Release: Config/Shared.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.migueltaibo.tpcloud.FileProvider
+        INFOPLIST_FILE: FileProvider/Info-iOS.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_NAME: "$(TARGET_NAME)"
+        SDKROOT: iphoneos
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: G3YVULBVD2
+        CODE_SIGN_ENTITLEMENTS: FileProvider/FileProvider-iOS.entitlements
+      configs:
+        Release:
+          DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+    dependencies:
+      - package: tpapp
+        product: TPCore
+      - sdk: FileProvider.framework
+
+  # Share sheet extension ("TPCloud Store"): upload photos/files from any app or save to Brain.
+  TPCloudShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Share
+        excludes:
+          - Info.plist
+          - Share.entitlements
+      - path: Sources/AppIcon.icon
+        type: file
+        buildPhase: resources
+    configFiles:
+      Debug: Config/Shared.xcconfig
+      Release: Config/Shared.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.migueltaibo.tpcloud.Share
+        INFOPLIST_FILE: Share/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_NAME: "$(TARGET_NAME)"
+        SDKROOT: iphoneos
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: G3YVULBVD2
+        CODE_SIGN_ENTITLEMENTS: Share/Share.entitlements
+      configs:
+        Release:
+          DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+    dependencies:
+      - package: tpapp
+        product: TPCore
+      - sdk: FileProvider.framework
+      - sdk: SwiftUI.framework
+      - sdk: UniformTypeIdentifiers.framework
 
   # The backup's and the Store uploads' Live Activity (Lock Screen and Dynamic Island).
   TPCloudWidgets:
@@ -152,7 +235,9 @@ targets:
       - path: FileProvider
         excludes:
           - Info.plist
+          - Info-iOS.plist
           - FileProvider.entitlements
+          - FileProvider-iOS.entitlements
     configFiles:
       Debug: Config/Shared.xcconfig
       Release: Config/Shared.xcconfig

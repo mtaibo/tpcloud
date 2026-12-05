@@ -1,16 +1,19 @@
 import SwiftUI
 import TPCore
+#if os(iOS)
+import UIKit
+#endif
 
 struct BlueprintView: View {
     @ObservedObject var store: HomeStore
-    @State private var selectedBlindID: String?
+    let isAdmin: Bool
 
-    // The animated "hero" rect: starts matching the tapped icon's screen frame, grows to
-    // `cardSize` centered on open, and shrinks back on close. Driven by hand (not
-    // matchedGeometryEffect) because the map sits behind a `.scaleEffect(scale)` below, which
-    // only transforms rendering -- it never updates the layout geometry matchedGeometryEffect
-    // reads, so the icon's reported frame wouldn't match where it actually appears on screen
-    // (the same pitfall `hitTargets` below already avoids by computing screen position by hand).
+    @State private var selectedBlindID: String?
+    @State private var selectedLightID: String?
+
+    // The animated "hero" rect for the blind card: starts matching the tapped icon's screen frame,
+    // grows to `cardSize` centered on open, and shrinks back on close. Driven by hand (not
+    // matchedGeometryEffect) because the map sits behind a `.scaleEffect(scale)` below.
     @State private var cardX: CGFloat = 0
     @State private var cardY: CGFloat = 0
     @State private var cardWidth: CGFloat = 0
@@ -23,9 +26,6 @@ struct BlueprintView: View {
     private static let cardSize = CGSize(width: 280, height: 440)
     private static let minHitTargetSize: Double = 44
     private static let openAnimation = Animation.bouncy(duration: 0.35, extraBounce: 0.1)
-    // No overshoot on close: a bouncy spring overshoots past its target before settling, which
-    // reads fine growing into the big card but, shrinking down to the tiny icon's size, that same
-    // overshoot is a much bigger fraction of the target -- it looked like a glitchy little bounce.
     private static let closeAnimation = Animation.smooth(duration: 0.25)
 
     var body: some View {
@@ -36,6 +36,7 @@ struct BlueprintView: View {
             let scale = canvasSize.width > 0 ? width / canvasSize.width : 1
             let allBlinds = Array(store.blinds.values)
             let onlineBlinds = allBlinds.filter { $0.connection?.online == true }
+            let allLights = Array(store.lights.values)
             let originX = (geometry.size.width - canvasSize.width * scale) / 2
             let originY = (geometry.size.height - canvasSize.height * scale) / 2
             let finalFrame = CGRect(
@@ -49,7 +50,7 @@ struct BlueprintView: View {
                 ZStack {
                     if let mapConfig = store.mapConfig {
                         WallsLayer(rooms: mapConfig.rooms, labels: mapConfig.labels, doors: mapConfig.doors)
-                        LightsLayer(lights: Array(store.lights.values).filter { $0.connection?.online == true })
+                        LightsLayer(lights: allLights)
                         // Offline blinds stay on the plan, dimmed and not tappable, instead of
                         // vanishing — a missing window is easy to mistake for a drawing bug.
                         BlindsLayer(blinds: allBlinds, selectedBlindID: selectedBlindID)
@@ -59,29 +60,60 @@ struct BlueprintView: View {
                 .scaleEffect(scale)
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 .overlay {
-                    hitTargets(blinds: onlineBlinds, scale: scale, originX: originX, originY: originY) { blind in
-                        open(blind, scale: scale, originX: originX, originY: originY, finalFrame: finalFrame)
-                    }
+                    hitTargets(
+                        blinds: onlineBlinds,
+                        lights: allLights,
+                        scale: scale,
+                        originX: originX,
+                        originY: originY,
+                        onTapBlind: { blind in
+                            open(blind, scale: scale, originX: originX, originY: originY, finalFrame: finalFrame)
+                        },
+                        onTapLight: { light in
+                            if light.locked || light.connection?.online != true {
+                                withAnimation(.snappy(duration: 0.25)) { selectedLightID = light.id }
+                            } else {
+                                #if os(iOS)
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                #endif
+                                Task { await store.toggleLight(light.id) }
+                            }
+                        },
+                        onInspectLight: { light in
+                            #if os(iOS)
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            #endif
+                            withAnimation(.snappy(duration: 0.25)) { selectedLightID = light.id }
+                        }
+                    )
                 }
-                .allowsHitTesting(selectedBlindID == nil)
+                .allowsHitTesting(selectedBlindID == nil && selectedLightID == nil)
 
                 if let blind = selectedBlindID.flatMap({ store.blinds[$0] }) {
-                    // Invisible tap catcher so tapping outside the card still dismisses it,
-                    // without drawing anything on top of the map.
                     Color.clear
                         .contentShape(Rectangle())
                         .ignoresSafeArea()
                         .onTapGesture { close(blind, scale: scale, originX: originX, originY: originY) }
 
-                    // Always laid out at its natural full size; only scale + position are
-                    // animated, so the content itself never reflows mid-transition (a plain
-                    // `.frame` resize would instead clip/squash the slider and buttons).
-                    BlindControlSheet(blind: blind, store: store, onDismiss: {
+                    BlindControlSheet(blind: blind, store: store, isAdmin: isAdmin, onDismiss: {
                         close(blind, scale: scale, originX: originX, originY: originY)
                     })
                     .frame(width: Self.cardSize.width, height: Self.cardSize.height)
                     .scaleEffect(x: cardWidth / Self.cardSize.width, y: cardHeight / Self.cardSize.height, anchor: .center)
                     .position(x: cardX + cardWidth / 2, y: cardY + cardHeight / 2)
+                }
+
+                if let light = selectedLightID.flatMap({ store.lights[$0] }) {
+                    Color.black.opacity(0.38)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            withAnimation(.smooth(duration: 0.2)) { selectedLightID = nil }
+                        }
+
+                    LightControlSheet(light: light, store: store, isAdmin: isAdmin) {
+                        withAnimation(.smooth(duration: 0.2)) { selectedLightID = nil }
+                    }
+                    .transition(.scale(scale: 0.9).combined(with: .opacity))
                 }
             }
         }
@@ -129,20 +161,19 @@ struct BlueprintView: View {
         return CGSize(width: parts[2], height: parts[3])
     }
 
-    /// Invisible tap targets placed directly in screen space (canvas origin + `scale` applied by hand),
-    /// matching `Blinds.vue`'s SVG hit `<rect>`s: one coordinate system shared by rendering and hit-testing,
-    /// rather than relying on `.scaleEffect`'s hit-testing to stay in sync with its own rendered output.
+    /// Invisible tap targets placed directly in screen space (canvas origin + `scale` applied by hand).
     @ViewBuilder
     private func hitTargets(
         blinds: [Blind],
+        lights: [Light],
         scale: Double,
         originX: Double,
         originY: Double,
-        onTap: @escaping (Blind) -> Void
+        onTapBlind: @escaping (Blind) -> Void,
+        onTapLight: @escaping (Light) -> Void,
+        onInspectLight: @escaping (Light) -> Void
     ) -> some View {
         ForEach(blinds) { blind in
-            // Padded out to at least Apple's 44pt minimum touch target, centered on the icon's
-            // actual (often much thinner) drawn rect -- the icon itself stays its true size.
             Color.clear
                 .contentShape(Rectangle())
                 .frame(
@@ -153,13 +184,27 @@ struct BlueprintView: View {
                     x: originX + (blind.map.x + blind.map.width / 2) * scale,
                     y: originY + (blind.map.y + blind.map.height / 2) * scale
                 )
-                .onTapGesture { onTap(blind) }
-                // The map itself (BlindsLayer/LightsLayer/WallsLayer) is drawn with Shapes and
-                // Canvas, none of it accessible on its own — without this, VoiceOver has no way
-                // to even discover a blind exists here, let alone open its controls.
+                .onTapGesture { onTapBlind(blind) }
                 .accessibilityElement()
                 .accessibilityLabel(blind.name)
                 .accessibilityValue("\(blind.state?.position ?? 0) percent open")
+                .accessibilityAddTraits(.isButton)
+        }
+
+        ForEach(lights) { light in
+            let isOn = light.connection?.online == true && (light.state?.on == true)
+            Color.clear
+                .contentShape(Circle())
+                .frame(width: Self.minHitTargetSize, height: Self.minHitTargetSize)
+                .position(
+                    x: originX + light.map.x * scale,
+                    y: originY + light.map.y * scale
+                )
+                .onTapGesture { onTapLight(light) }
+                .onLongPressGesture(minimumDuration: 0.35) { onInspectLight(light) }
+                .accessibilityElement()
+                .accessibilityLabel(light.name)
+                .accessibilityValue(light.connection?.online == true ? (isOn ? "On" : "Off") : "Offline")
                 .accessibilityAddTraits(.isButton)
         }
     }

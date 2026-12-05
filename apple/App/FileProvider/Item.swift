@@ -21,7 +21,11 @@ final class Item: NSObject, NSFileProviderItem {
         switch itemIdentifier {
         case .rootContainer:
             parentItemIdentifier = .rootContainer
+            #if os(iOS)
+            filename = "TPCloud Store"
+            #else
             filename = "TPCloud"
+            #endif
         case Catalog.sharedIdentifier:
             parentItemIdentifier = .rootContainer
             filename = "Shared"

@@ -1,22 +1,21 @@
 import Foundation
 import Security
 
-/// What the app shares with its extensions (the Finder's file provider) on this device: the
-/// networks list, through the App Group's defaults, and each network's session, through a
-/// keychain access group. On the iPhone everything stays the app's own until it has an extension.
+/// What the app shares with its extensions (File Provider in Finder / Files, Share Extension) on
+/// this device: the networks list, through the App Group's defaults, and each network's session,
+/// through a keychain access group.
 public enum TPShared {
+    #if os(macOS)
     /// Team-prefixed, the Mac's own kind of group: it needs nothing in the provisioning profile.
-    /// A `group.` one has to be registered on the App ID too, and without it macOS refused the
-    /// container (EPERM) and nothing was shared. The iPhone, when it shares, needs a `group.` one.
     public static let appGroup = "G3YVULBVD2.com.migueltaibo.tpcloud"
+    #else
+    /// iOS App Groups must begin with `group.` and be registered on the App IDs.
+    public static let appGroup = "group.com.migueltaibo.tpcloud"
+    #endif
     /// The team's prefix and the group named in the entitlements' `keychain-access-groups`.
     static let keychainGroup = "G3YVULBVD2.com.migueltaibo.tpcloud.shared"
 
-    #if os(macOS)
     public static let isShared = true
-    #else
-    public static let isShared = false
-    #endif
 
     /// The App Group's defaults on the Mac, the app's own elsewhere.
     // UserDefaults is thread-safe; it just isn't marked Sendable.

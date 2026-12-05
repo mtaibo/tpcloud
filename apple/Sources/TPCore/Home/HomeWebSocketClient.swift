@@ -63,10 +63,19 @@ public final class HomeWebSocketClient: Sendable {
             return .deviceOffline(id: id)
         case "device_state":
             guard let id = payload["id"] as? String,
-                  let state = payload["state"] as? [String: Any],
-                  let position = state["position"] as? Int,
-                  let motorState = state["motor_state"] as? Int else { return nil }
-            return .deviceState(id: id, position: position, motorState: motorState)
+                  let state = payload["state"] as? [String: Any] else { return nil }
+            if let on = state["on"] as? Bool {
+                return .lightState(id: id, on: on)
+            }
+            if let position = state["position"] as? Int,
+               let motorState = state["motor_state"] as? Int {
+                return .deviceState(id: id, position: position, motorState: motorState)
+            }
+            return nil
+        case "device_lock":
+            guard let id = payload["id"] as? String,
+                  let locked = payload["locked"] as? Bool else { return nil }
+            return .deviceLock(id: id, locked: locked)
         default:
             return nil
         }

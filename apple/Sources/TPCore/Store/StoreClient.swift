@@ -169,6 +169,7 @@ public struct StoreClient: Sendable {
         location: StoreLocation = .external,
         filename: String,
         mtime: Date? = nil,
+        chunkSize: Int = StoreClient.uploadChunkSize,
         progress: Progress? = nil
     ) async throws {
         let fileSize = try fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
@@ -179,7 +180,7 @@ public struct StoreClient: Sendable {
             return
         }
 
-        let chunkSize = Self.uploadChunkSize
+        let chunkSize = max(chunkSize, 64 * 1024)
         let totalChunks = (fileSize + chunkSize - 1) / chunkSize
         let uploadID = UUID().uuidString
         progress?.totalUnitCount = Int64(fileSize)
@@ -188,8 +189,9 @@ public struct StoreClient: Sendable {
         defer { try? handle.close() }
 
         do {
-            try await uploadChunks(from: handle, uploadID: uploadID, totalChunks: totalChunks, fileSize: fileSize,
-                                   to: path, location: location, filename: filename, mtime: mtime, progress: progress)
+            try await uploadChunks(from: handle, uploadID: uploadID, totalChunks: totalChunks, chunkSize: chunkSize,
+                                   fileSize: fileSize, to: path, location: location, filename: filename, mtime: mtime,
+                                   progress: progress)
         } catch {
             // Chunks that did land would otherwise linger in the folder as an upload that never
             // finishes. Detached, because a cancelled upload would cancel this request with it.
@@ -207,6 +209,7 @@ public struct StoreClient: Sendable {
         from handle: FileHandle,
         uploadID: String,
         totalChunks: Int,
+        chunkSize: Int,
         fileSize: Int,
         to path: String,
         location: StoreLocation,
@@ -214,7 +217,6 @@ public struct StoreClient: Sendable {
         mtime: Date?,
         progress: Progress?
     ) async throws {
-        let chunkSize = Self.uploadChunkSize
         for index in 0..<totalChunks {
             try Task.checkCancellation()
             try handle.seek(toOffset: UInt64(index * chunkSize))

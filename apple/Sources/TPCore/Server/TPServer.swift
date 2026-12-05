@@ -10,7 +10,7 @@ public struct TPServer: Sendable, Equatable {
     }
 
     public enum Module: Sendable {
-        case auth, store, home
+        case auth, store, home, brain
     }
 
     public func url(for module: Module) -> URL {
@@ -18,12 +18,14 @@ public struct TPServer: Sendable, Equatable {
         case .auth: url
         case .store: url.appending(path: "store")
         case .home: url.appending(path: "home")
+        case .brain: url.appending(path: "brain")
         }
     }
 
     public var authURL: URL { url(for: .auth) }
     public var storeURL: URL { url(for: .store) }
     public var homeURL: URL { url(for: .home) }
+    public var brainURL: URL { url(for: .brain) }
 
     public var homeWebSocketURL: URL {
         var components = URLComponents(url: url.appending(path: "home/api/ws"), resolvingAgainstBaseURL: false)!

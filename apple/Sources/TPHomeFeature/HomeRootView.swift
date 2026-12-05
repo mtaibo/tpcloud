@@ -3,28 +3,40 @@ import TPUI
 
 public struct HomeRootView: View {
     @ObservedObject var store: HomeStore
+    let isAdmin: Bool
     @AppStorage("home.section") private var section: Section = .blueprint
 
     private enum Section: String, CaseIterable, Hashable {
-        case blueprint, blinds
+        case blueprint, lights, blinds
 
         var title: String {
             switch self {
             case .blueprint: return "Blueprint"
+            case .lights: return "Lights"
             case .blinds: return "Blinds"
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .blueprint: return "map"
+            case .lights: return "lightbulb"
+            case .blinds: return "blinds.horizontal.open"
             }
         }
     }
 
-    public init(store: HomeStore) {
+    public init(store: HomeStore, isAdmin: Bool = false) {
         self.store = store
+        self.isAdmin = isAdmin
     }
 
     public var body: some View {
         NavigationStack {
             Group {
                 switch section {
-                case .blueprint: BlueprintView(store: store)
+                case .blueprint: BlueprintView(store: store, isAdmin: isAdmin)
+                case .lights: LightsSectionView(store: store, isAdmin: isAdmin)
                 case .blinds: BlindsSectionView(store: store)
                 }
             }
@@ -37,21 +49,62 @@ public struct HomeRootView: View {
                     }
                 }
             }
-            .navigationTitle(section.title)
+            .navigationTitle(section == .blueprint ? "" : section.title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                // Same segmented switcher on iPhone, iPad and Mac — the old macOS-only sidebar
-                // and iOS-only "…" menu are gone.
-                ToolbarItem(placement: .principal) {
-                    Picker("Section", selection: $section.animation(.snappy)) {
-                        ForEach(Section.allCases, id: \.self) { item in
-                            Text(item.title).tag(item)
+                let lit = store.onlineLitLights.count
+                if lit > 0 && section != .lights {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            withAnimation(.snappy) { section = .lights }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "lightbulb.fill")
+                                    .foregroundStyle(Color(red: 1, green: 0.84, blue: 0.25))
+                                Text("\(lit)")
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                            }
                         }
+                        .accessibilityLabel("\(lit) lights on")
                     }
-                    .pickerStyle(.segmented)
-                    .fixedSize()
+                    #if os(iOS)
+                    ToolbarSpacer(.fixed, placement: .primaryAction)
+                    #endif
+                }
+
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Picker("View", selection: $section.animation(.snappy)) {
+                            ForEach(Section.allCases, id: \.self) { item in
+                                Label(item.title, systemImage: item.systemImage).tag(item)
+                            }
+                        }
+
+                        let turnable = store.turnableLitLights
+                        if !turnable.isEmpty {
+                            Divider()
+                            Button(role: .destructive) {
+                                Task { await store.turnOffLights(turnable.map(\.id)) }
+                            } label: {
+                                Label(
+                                    turnable.count == 1 ? "Turn Off 1 Light" : "Turn Off All Lights (\(turnable.count))",
+                                    systemImage: "power"
+                                )
+                            }
+                        }
+
+                        Divider()
+                        Button {
+                            Task { await store.refresh() }
+                        } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                    }
+                    .accessibilityLabel("Home Options")
                 }
             }
             .errorAlert($store.commandError, title: "Command Failed")
