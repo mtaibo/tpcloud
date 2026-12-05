@@ -424,18 +424,30 @@ impl Remote {
 
     /// One file sent as a multipart form, streamed from disk (its size is known, so no chunks).
     pub fn upload_file(&self, path: &str, field: &str, file: &std::path::Path) -> Result<Value> {
+        self.post_multipart(path, &[], field, file)
+    }
+
+    /// Multipart form with text fields and one file streamed from disk.
+    pub fn post_multipart(&self, path: &str, fields: &[(&str, &str)], file_field: &str, file: &std::path::Path) -> Result<Value> {
         let name = file.file_name().map(|n| n.to_string_lossy().replace('"', "%22")).unwrap_or_default();
         let boundary = format!("tpcloud{:016x}", rand_u64());
-        let head = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+        let mut head = String::new();
+        for (k, v) in fields {
+            head.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"));
+        }
+        head.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"));
         let tail = format!("\r\n--{boundary}--\r\n");
         let f = std::fs::File::open(file)?;
         let len = f.metadata()?.len();
-        let body = std::io::Read::chain(std::io::Read::chain(std::io::Cursor::new(head.clone().into_bytes()), f), std::io::Cursor::new(tail.clone().into_bytes()));
+        let head_bytes = head.into_bytes();
+        let tail_bytes = tail.into_bytes();
+        let total = head_bytes.len() as u64 + len + tail_bytes.len() as u64;
+        let body = std::io::Read::chain(std::io::Read::chain(std::io::Cursor::new(head_bytes), f), std::io::Cursor::new(tail_bytes));
         let res = Self::finish(
             self.request("POST", path)
                 .timeout(Duration::from_secs(24 * 3600))
                 .set("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
-                .set("Content-Length", &(head.len() as u64 + len + tail.len() as u64).to_string())
+                .set("Content-Length", &total.to_string())
                 .send(body),
         )?;
         Ok(json_of(res).unwrap_or(Value::Null))

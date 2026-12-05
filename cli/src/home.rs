@@ -6,10 +6,11 @@ use crate::ui;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
+use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(name = "tphome", version, about = "Control the house's blinds and lights from the terminal.", styles = crate::help::styles())]
-#[command(after_help = "Examples:\n  tphome                     every blind and its state\n  tphome --blind B0301 up    raise it (also: down, stop)\n  tphome --blind B0301 50    move it to 50 % open (0 closed, 100 open)")]
+#[command(after_help = "Examples:\n  tphome                                  every blind and its state\n  tphome --blind B0301 up                 raise it (also: down, stop)\n  tphome --blind B0301 50                 move it to 50 % open (0 closed, 100 open)\n  tphome firmware upload fw.uf2 -v 2.0.4  upload and activate a firmware")]
 pub struct HomeCli {
     /// The blind to act on (e.g. B0301); alone, shows its state.
     #[arg(short, long, value_name = "ID")]
@@ -31,6 +32,55 @@ enum HomeCommand {
     Lights,
     /// Ask every switch to say it's there (marks the ones that answer as connected).
     Ping,
+    /// List, upload, activate and flash switch firmwares (admins).
+    Firmware {
+        #[command(subcommand)]
+        action: Option<FirmwareCommand>,
+    },
+}
+
+#[derive(Subcommand)]
+enum FirmwareCommand {
+    /// List uploaded firmwares.
+    List,
+    /// Upload a .uf2 or .bin firmware with its metadata and features (activates it by default).
+    Upload {
+        /// Path to the .uf2 (lights) or .bin (blinds) binary.
+        file: PathBuf,
+        /// Firmware version in major.minor.patch format (e.g. 2.0.4).
+        #[arg(short, long)]
+        version: String,
+        /// Friendly name (defaults to Lights or Blinds).
+        #[arg(short, long)]
+        name: Option<String>,
+        /// Target group: lights or blinds (auto-detected from extension).
+        #[arg(short, long)]
+        target: Option<String>,
+        /// Hardware chip: BK7231N or ESP8266 (auto-detected from extension).
+        #[arg(short, long)]
+        chip: Option<String>,
+        /// Release notes or changelog.
+        #[arg(long)]
+        notes: Option<String>,
+        /// Comma-separated list of features/characteristics (e.g. "1G/2G, UDP+BLE, zero-cross").
+        #[arg(short, long)]
+        features: Option<String>,
+        /// Upload without marking it as the active firmware for its target.
+        #[arg(long)]
+        no_activate: bool,
+        /// Keep an existing row with the same target and version instead of replacing it.
+        #[arg(long)]
+        no_replace: bool,
+    },
+    /// Mark a firmware ID as active for its target.
+    Activate {
+        id: i64,
+    },
+    /// Trigger an OTA update on a device (e.g. S0501 2.0.4).
+    Ota {
+        device_id: String,
+        version: String,
+    },
 }
 
 pub fn run(args: impl IntoIterator<Item = String>) -> Result<()> {
@@ -41,6 +91,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Result<()> {
         (Some(id), None, _) => show_blind(&api, &id),
         (None, _, Some(HomeCommand::Lights)) => list_lights(&api),
         (None, _, Some(HomeCommand::Ping)) => ping_all(&api),
+        (None, _, Some(HomeCommand::Firmware { action })) => run_firmware(&api, action),
         _ => list_blinds(&api),
     }
 }
@@ -93,6 +144,13 @@ impl Api {
             .call()
             .map_err(api_error)?;
         Ok(())
+    }
+
+    fn post_multipart(&self, path: &str, fields: &[(&str, &str)], file_field: &str, file: &std::path::Path) -> Result<Value> {
+        match self {
+            Api::Remote(r) => r.post_multipart(&format!("/home/api{path}"), fields, file_field, file).map_err(friendly),
+            Api::Local(_) => bail!("firmware admin actions require signing in with `tpcloud login` first"),
+        }
     }
 }
 
@@ -251,4 +309,82 @@ fn ping_all(api: &Api) -> Result<()> {
     }
     std::thread::sleep(std::time::Duration::from_millis(1500));
     list_blinds(api)
+}
+
+fn run_firmware(api: &Api, action: Option<FirmwareCommand>) -> Result<()> {
+    match action.unwrap_or(FirmwareCommand::List) {
+        FirmwareCommand::List => list_firmwares(api),
+        FirmwareCommand::Upload { file, version, name, target, chip, notes, features, no_activate, no_replace } => {
+            if !file.is_file() {
+                bail!("file not found: {}", file.display());
+            }
+            let activate = if no_activate { "false" } else { "true" };
+            let replace = if no_replace { "false" } else { "true" };
+            let mut fields: Vec<(&str, &str)> = vec![
+                ("version", &version),
+                ("activate", activate),
+                ("replace", replace),
+            ];
+            if let Some(v) = name.as_deref() { fields.push(("name", v)); }
+            if let Some(v) = target.as_deref() { fields.push(("target", v)); }
+            if let Some(v) = chip.as_deref() { fields.push(("chip", v)); }
+            if let Some(v) = notes.as_deref() { fields.push(("notes", v)); }
+            if let Some(v) = features.as_deref() { fields.push(("features", v)); }
+
+            let res = api.post_multipart("/firmware/publish", &fields, "file", &file)?;
+            let id = res["id"].as_i64().unwrap_or(0);
+            let fw_name = res["name"].as_str().unwrap_or("Firmware");
+            let fw_ver = res["version"].as_str().unwrap_or(&version);
+            let fw_target = res["target"].as_str().unwrap_or("?");
+            let fw_chip = res["chip"].as_str().unwrap_or("?");
+            let active = res["active"].as_bool() == Some(true);
+            let replaced = res["replaced"].as_bool() == Some(true);
+            ui::done(&format!(
+                "{} {fw_name} v{fw_ver} (#{id} · {fw_target} · {fw_chip}{})",
+                if replaced { "Updated" } else { "Uploaded" },
+                if active { " · active" } else { "" },
+            ));
+            Ok(())
+        }
+        FirmwareCommand::Activate { id } => {
+            api.post(&format!("/firmware/{id}/activate"))?;
+            ui::done(&format!("Firmware #{id} is now active"));
+            Ok(())
+        }
+        FirmwareCommand::Ota { device_id, version } => {
+            let id = device_id.to_ascii_uppercase();
+            let q = crate::client::net::query_value(&version);
+            api.post(&format!("/admin/{id}/ota?version={q}"))?;
+            ui::done(&format!("OTA v{version} sent to {id}"));
+            Ok(())
+        }
+    }
+}
+
+fn list_firmwares(api: &Api) -> Result<()> {
+    let list = api.get("/firmware/list")?.as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        println!("No firmwares uploaded yet.");
+        return Ok(());
+    }
+    for fw in &list {
+        let id = fw["id"].as_i64().unwrap_or(0);
+        let name = fw["name"].as_str().unwrap_or("?");
+        let ver = fw["version"].as_str().unwrap_or("?");
+        let chip = fw["chip"].as_str().unwrap_or("?");
+        let target = fw["target"].as_str().unwrap_or("?");
+        let active = fw["active"].as_bool() == Some(true);
+        let mark = if active { ui::green("●") } else { ui::dim("○") };
+        println!("  {mark} #{id:<3} {name} v{ver}  ({target} · {chip})");
+        if let Some(feats) = fw["features"].as_array() {
+            let tags: Vec<&str> = feats.iter().filter_map(|x| x.as_str()).collect();
+            if !tags.is_empty() {
+                println!("        {}", ui::dim(&tags.join(" · ")));
+            }
+        }
+        if let Some(notes) = fw["notes"].as_str().filter(|s| !s.is_empty()) {
+            println!("        {}", ui::dim(notes));
+        }
+    }
+    Ok(())
 }
