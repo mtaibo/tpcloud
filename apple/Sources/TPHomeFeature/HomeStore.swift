@@ -5,19 +5,33 @@ import TPCore
 public final class HomeStore: ObservableObject {
     @Published public internal(set) var blinds: [String: Blind] = [:]
     @Published public internal(set) var lights: [String: Light] = [:]
+    @Published public internal(set) var scenes: [HomeScene] = []
+    @Published public internal(set) var switches: [LightSwitchInfo] = []
     @Published public private(set) var mapConfig: MapConfig?
     @Published public private(set) var isLoading = false
     @Published public private(set) var loadError: String?
+    @Published public private(set) var isSocketConnected = false
     /// The last command that failed, surfaced as an alert.
     @Published public var commandError: String?
 
     private let client: HomeClient
     private let wsClient: HomeWebSocketClient
     private var eventTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var pollingTask: Task<Void, Never>?
+    private var isHomeVisible = false
+    private var lastBackgroundedAt: Date?
+
+    private static let pollingInterval: Duration = .seconds(25)
+    private static let staleBackgroundThreshold: TimeInterval = 15
 
     public init(client: HomeClient, wsClient: HomeWebSocketClient) {
         self.client = client
         self.wsClient = wsClient
+    }
+
+    public var hasData: Bool {
+        !blinds.isEmpty || !lights.isEmpty
     }
 
     public var onlineLitLights: [Light] {
@@ -28,37 +42,210 @@ public final class HomeStore: ObservableObject {
         onlineLitLights.filter { !$0.locked }
     }
 
-    /// Call once at app launch; the socket stays live across tab switches, mirroring `App.vue`.
+    /// Starts the WebSocket listener (if not already running) and loads initial state.
     public func start() async {
-        await refresh()
+        startSocketIfNeeded()
+        await refresh(silent: hasData)
+    }
+
+    /// Rebuilds the WebSocket (e.g. after sign-in or switching networks) and refreshes everything.
+    public func restart() async {
+        eventTask?.cancel()
+        eventTask = nil
+        isSocketConnected = false
+        startSocketIfNeeded()
+        await refresh(forceMap: true, silent: hasData)
+        if isHomeVisible {
+            startPollingIfNeeded()
+        }
+    }
+
+    /// Tears down background tasks on sign-out.
+    public func stop() {
+        eventTask?.cancel()
+        eventTask = nil
+        pollingTask?.cancel()
+        pollingTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        isSocketConnected = false
+        isHomeVisible = false
+    }
+
+    /// Called whenever the user opens the Home tab: refreshes immediately and runs a light
+    /// backup poll while Home remains visible so states never drift.
+    public func enterHome() async {
+        isHomeVisible = true
+        startSocketIfNeeded()
+        startPollingIfNeeded()
+        await refresh(silent: hasData)
+    }
+
+    /// Called when leaving the Home tab: stops periodic polling (socket stays alive).
+    public func leaveHome() {
+        isHomeVisible = false
+        pollingTask?.cancel()
+        pollingTask = nil
+    }
+
+    /// Called from `RootView` on `scenePhase` changes: reconnects and resyncs after returning
+    /// from background so iOS never stays stuck on a suspended WebSocket.
+    public func handleScenePhaseChange(isActive: Bool) {
+        if !isActive {
+            lastBackgroundedAt = Date()
+            pollingTask?.cancel()
+            pollingTask = nil
+            return
+        }
+
+        let backgroundDuration = lastBackgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
+        lastBackgroundedAt = nil
+
+        if isHomeVisible {
+            startPollingIfNeeded()
+        }
+
+        if isHomeVisible || backgroundDuration >= Self.staleBackgroundThreshold {
+            Task { [weak self] in
+                guard let self else { return }
+                await self.restart()
+            }
+        }
+    }
+
+    private func startSocketIfNeeded() {
         guard eventTask == nil else { return }
         eventTask = Task { [weak self] in
             guard let self else { return }
             for await event in self.wsClient.events() {
+                if Task.isCancelled { break }
                 self.apply(event)
             }
         }
     }
 
-    public func refresh() async {
-        isLoading = true
-        loadError = nil
-        do {
-            async let fetchedBlinds = client.blinds()
-            async let fetchedLights = client.lights()
-            async let fetchedMap = client.mapConfig()
-            let (blindsResult, lightsResult, mapResult) = try await (fetchedBlinds, fetchedLights, fetchedMap)
-            blinds = Dictionary(uniqueKeysWithValues: blindsResult.map { ($0.id, $0) })
-            lights = Dictionary(uniqueKeysWithValues: lightsResult.map { ($0.id, $0) })
-            mapConfig = mapResult
-        } catch {
-            loadError = apiErrorMessage(error)
+    private func startPollingIfNeeded() {
+        guard pollingTask == nil else { return }
+        pollingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.pollingInterval)
+                if Task.isCancelled { break }
+                guard let self, self.isHomeVisible else { break }
+                await self.refresh(silent: true)
+            }
         }
-        isLoading = false
+    }
+
+    /// Coalesced, fault-tolerant refresh:
+    /// - Deduplicates concurrent calls.
+    /// - Caches `mapConfig` after first load unless `forceMap` is requested.
+    /// - Fetches blinds, lights and scenes independently so a partial error never blanks the UI.
+    public func refresh(forceMap: Bool = false, silent: Bool = false) async {
+        if let existing = refreshTask, !forceMap {
+            await existing.value
+            return
+        }
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.performRefresh(forceMap: forceMap, silent: silent)
+        }
+        refreshTask = task
+        await task.value
+        if refreshTask == task {
+            refreshTask = nil
+        }
+    }
+
+    private func performRefresh(forceMap: Bool, silent: Bool) async {
+        let showSpinner = !silent && !hasData
+        if showSpinner { isLoading = true }
+        if !silent { loadError = nil }
+
+        let shouldFetchMap = forceMap || mapConfig == nil
+
+        async let blindsOutcome: Result<[Blind], Error> = {
+            do { return .success(try await client.blinds()) }
+            catch { return .failure(error) }
+        }()
+        async let lightsOutcome: Result<[Light], Error> = {
+            do { return .success(try await client.lights()) }
+            catch { return .failure(error) }
+        }()
+        async let scenesOutcome: Result<[HomeScene], Error> = {
+            do { return .success(try await client.scenes()) }
+            catch { return .failure(error) }
+        }()
+        async let mapOutcome: Result<MapConfig, Error>? = shouldFetchMap ? {
+            do { return .success(try await client.mapConfig()) }
+            catch { return .failure(error) }
+        }() : nil
+
+        let (blindsRes, lightsRes, scenesRes, mapRes) = await (blindsOutcome, lightsOutcome, scenesOutcome, mapOutcome)
+
+        var anyCoreSucceeded = false
+        var firstError: Error?
+
+        switch blindsRes {
+        case .success(let list):
+            blinds = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+            anyCoreSucceeded = true
+        case .failure(let err):
+            firstError = firstError ?? err
+        }
+
+        switch lightsRes {
+        case .success(let list):
+            lights = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+            anyCoreSucceeded = true
+        case .failure(let err):
+            firstError = firstError ?? err
+        }
+
+        if case .success(let list) = scenesRes {
+            scenes = list
+        }
+
+        if let mapRes {
+            switch mapRes {
+            case .success(let cfg):
+                mapConfig = cfg
+            case .failure(let err):
+                firstError = firstError ?? err
+            }
+        }
+
+        if anyCoreSucceeded {
+            loadError = nil
+        } else if let firstError, !silent || !hasData {
+            loadError = apiErrorMessage(firstError)
+        }
+
+        if showSpinner { isLoading = false }
+    }
+
+    public func refreshScenes() async {
+        if let fetched = try? await client.scenes() {
+            scenes = fetched
+        }
+    }
+
+    public func refreshSwitches() async {
+        if let fetched = try? await client.switches() {
+            switches = fetched
+        }
     }
 
     func apply(_ event: HomeEvent) {
         switch event {
+        case .connected:
+            isSocketConnected = true
+            // Parity with web socket.js: catch up with anything that changed while disconnected
+            Task { [weak self] in
+                await self?.refresh(silent: true)
+            }
+        case .disconnected:
+            isSocketConnected = false
         case .deviceOnline(let id):
             setOnline(id: id, online: true)
         case .deviceOffline(let id):
@@ -70,6 +257,12 @@ public final class HomeStore: ObservableObject {
         case .deviceLock(let id, let locked):
             if blinds[id] != nil { blinds[id]?.locked = locked }
             if lights[id] != nil { lights[id]?.locked = locked }
+        case .scenesUpdated:
+            Task { [weak self] in
+                await self?.refreshScenes()
+            }
+        case .sceneTriggered:
+            break
         }
     }
 
@@ -81,6 +274,8 @@ public final class HomeStore: ObservableObject {
             lights[id]?.connection = DeviceConnection(online: online, lastSeen: lights[id]?.connection?.lastSeen)
         }
     }
+
+    // MARK: - Device commands
 
     public func sendUp(_ id: String) async {
         await send { try await client.up(id) }
@@ -131,6 +326,69 @@ public final class HomeStore: ObservableObject {
             if let previousBlind { blinds[id]?.locked = previousBlind }
             if let previousLight { lights[id]?.locked = previousLight }
             commandError = apiErrorMessage(error)
+        }
+    }
+
+    // MARK: - Scenes
+
+    public func runScene(_ id: Int) async {
+        await send { _ = try await client.runScene(id) }
+    }
+
+    public func createScene(_ payload: HomeScenePayload) async -> Bool {
+        do {
+            _ = try await client.createScene(payload)
+            await refreshScenes()
+            return true
+        } catch {
+            commandError = apiErrorMessage(error)
+            return false
+        }
+    }
+
+    public func updateScene(_ id: Int, _ payload: HomeScenePayload) async -> Bool {
+        do {
+            _ = try await client.updateScene(id, payload)
+            await refreshScenes()
+            return true
+        } catch {
+            commandError = apiErrorMessage(error)
+            return false
+        }
+    }
+
+    public func deleteScene(_ id: Int) async -> Bool {
+        do {
+            try await client.deleteScene(id)
+            await refresh(silent: true)
+            return true
+        } catch {
+            commandError = apiErrorMessage(error)
+            return false
+        }
+    }
+
+    public func assignScene(_ sceneId: Int?, toSwitch switchId: String, channel: Int) async -> Bool {
+        do {
+            let allSwitches = try await client.switches()
+            switches = allSwitches
+            guard let sw = allSwitches.first(where: { $0.id == switchId }) else {
+                commandError = "Switch \(switchId) not found."
+                return false
+            }
+            var updated = sw.bindings
+            guard let idx = updated.firstIndex(where: { $0.channel == channel }) else {
+                commandError = "Button \(channel + 1) not found on \(switchId)."
+                return false
+            }
+            updated[idx].sceneId = sceneId
+            try await client.updateSwitchChannels(switchId, bindings: updated)
+            await refresh(silent: true)
+            await refreshSwitches()
+            return true
+        } catch {
+            commandError = apiErrorMessage(error)
+            return false
         }
     }
 

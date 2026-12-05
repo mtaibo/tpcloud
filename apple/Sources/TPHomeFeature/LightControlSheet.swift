@@ -14,11 +14,19 @@ struct LightControlSheet: View {
 
     @State private var busy = false
     @State private var locking = false
+    @State private var assigningScene = false
 
     private var current: Light { store.lights[light.id] ?? light }
     private var isOnline: Bool { current.connection?.online == true }
     private var isOn: Bool { isOnline && (current.state?.on == true) }
     private var isLocked: Bool { current.locked }
+
+    private var linkedButtons: [SwitchChannelRef] {
+        var result: [SwitchChannelRef] = []
+        if let master = current.master { result.append(master) }
+        if let sats = current.satellites { result.append(contentsOf: sats) }
+        return result
+    }
 
     private static let yellowTop = Color(red: 1.0, green: 0.88, blue: 0.40)
     private static let yellowBottom = Color(red: 1.0, green: 0.70, blue: 0.0)
@@ -134,6 +142,45 @@ struct LightControlSheet: View {
                         .buttonBorderShape(.circle)
                         .disabled(locking)
                         .accessibilityLabel(isLocked ? "Unlock light" : "Lock light")
+
+                        if !store.scenes.isEmpty && !linkedButtons.isEmpty {
+                            Menu {
+                                ForEach(linkedButtons, id: \.self) { ref in
+                                    let btnLabel = "\(ref.switchName ?? ref.switchId) · B\(ref.channel + 1)"
+                                    Menu(btnLabel) {
+                                        Button {
+                                            assignScene(nil, to: ref)
+                                        } label: {
+                                            if ref.sceneId == nil {
+                                                Label("None", systemImage: "checkmark")
+                                            } else {
+                                                Text("None")
+                                            }
+                                        }
+                                        ForEach(store.scenes) { scene in
+                                            Button {
+                                                assignScene(scene.id, to: ref)
+                                            } label: {
+                                                if ref.sceneId == scene.id {
+                                                    Label("#\(scene.id) \(scene.name)", systemImage: "checkmark")
+                                                } else {
+                                                    Text("#\(scene.id) \(scene.name)")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: Self.controlIconFontSize, weight: .semibold))
+                                    .foregroundStyle(linkedButtons.contains(where: { $0.sceneId != nil }) ? .orange : .white)
+                                    .frame(width: Self.controlIconDimension, height: Self.controlIconDimension)
+                            }
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.circle)
+                            .disabled(assigningScene)
+                            .accessibilityLabel("Assign 2-second hold scene")
+                        }
                     }
                 }
             }
@@ -173,6 +220,15 @@ struct LightControlSheet: View {
         Task {
             await store.setLocked(current.id, locked: !isLocked)
             locking = false
+        }
+    }
+
+    private func assignScene(_ sceneId: Int?, to ref: SwitchChannelRef) {
+        guard !assigningScene else { return }
+        assigningScene = true
+        Task {
+            _ = await store.assignScene(sceneId, toSwitch: ref.switchId, channel: ref.channel)
+            assigningScene = false
         }
     }
 

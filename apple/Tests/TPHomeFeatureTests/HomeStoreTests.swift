@@ -86,4 +86,15 @@ import TPCore
         store.apply(.deviceLock(id: "L0502", locked: true))
         #expect(store.lights["L0502"]?.locked == true)
     }
+
+    @Test func socketLifecycleEventsTrackConnection() {
+        let store = makeStore()
+        #expect(store.isSocketConnected == false)
+
+        store.apply(.connected)
+        #expect(store.isSocketConnected == true)
+
+        store.apply(.disconnected)
+        #expect(store.isSocketConnected == false)
+    }
 }

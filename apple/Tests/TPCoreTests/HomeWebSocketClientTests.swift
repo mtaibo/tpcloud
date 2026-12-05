@@ -35,6 +35,23 @@ extension TPCoreTestsRoot {
         #expect(event == .deviceLock(id: "L0502", locked: true))
     }
 
+    @Test func decodesScenesUpdated() {
+        let event = HomeWebSocketClient.decode(#"{"event": "scenes_updated", "data": {"id": 1}}"#)
+        #expect(event == .scenesUpdated)
+    }
+
+    @Test func decodesSceneTriggered() {
+        let event = HomeWebSocketClient.decode(#"""
+        {"event": "scene_triggered", "data": {"scene_id": 3, "switch_id": "S0501", "channel": 0}}
+        """#)
+        #expect(event == .sceneTriggered(sceneId: 3, switchId: "S0501", channel: 0))
+    }
+
+    @Test func returnsNilForPing() {
+        let event = HomeWebSocketClient.decode(#"{"event": "ping", "data": {}}"#)
+        #expect(event == nil)
+    }
+
     @Test func returnsNilForUnknownEvent() {
         let event = HomeWebSocketClient.decode(#"{"event": "discovery_complete", "data": {}}"#)
         #expect(event == nil)

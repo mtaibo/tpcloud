@@ -58,7 +58,9 @@ struct RootView: View {
         }
         .task {
             await session.restoreIfPossible()
-            await homeStore.start()
+            if case .signedIn = session.state {
+                await homeStore.start()
+            }
         }
         #if os(macOS)
         // The sidebar's albums, as soon as there's someone signed in.
@@ -79,18 +81,32 @@ struct RootView: View {
                 FinderLocations.refresh()
             }
         }
-        #if os(iOS)
         .onChange(of: scenePhase) { _, phase in
+            if case .signedIn = session.state {
+                homeStore.handleScenePhaseChange(isActive: phase == .active)
+            }
+            #if os(iOS)
             guard phase == .active else { return }
             FinderLocations.refresh()
             if case .signedIn(let profile) = session.state, icloudSync.autoSyncOnOpen, !icloudSync.folders.isEmpty {
                 Task { await icloudSync.syncAll(storeClient: storeClient, rootPath: "users/\(profile.email)") }
             }
+            #endif
         }
-        #endif
+        .onChange(of: networks.currentID) { _, _ in
+            if case .signedIn = session.state {
+                Task { await homeStore.restart() }
+            }
+        }
+        .onChange(of: networks.address) { _, _ in
+            if case .signedIn = session.state {
+                Task { await homeStore.restart() }
+            }
+        }
         .onChange(of: session.state) { _, newState in
             switch newState {
             case .signedIn(let profile):
+                Task { await homeStore.restart() }
                 if let network = networks.current {
                     Task { await FinderLocations.signedIn(network, email: profile.email) }
                 }
@@ -103,6 +119,7 @@ struct RootView: View {
                 }
                 #endif
             case .signedOut:
+                homeStore.stop()
                 selectedTab = .store
                 #if os(iOS)
                 PhotoBackgroundUploader.forgetSignedIn()

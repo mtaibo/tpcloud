@@ -1,10 +1,39 @@
-public struct SwitchChannelRef: Decodable, Equatable, Sendable {
+public struct SwitchChannelRef: Decodable, Equatable, Hashable, Sendable {
     public let switchId: String
     public let channel: Int
+    public let switchName: String?
+    public let name: String?
+    public let online: Bool?
+    public let sceneId: Int?
 
-    public init(switchId: String, channel: Int) {
+    private enum CodingKeys: String, CodingKey {
+        case switchId, channel, switchName, name, online, sceneId
+    }
+
+    public init(
+        switchId: String,
+        channel: Int,
+        switchName: String? = nil,
+        name: String? = nil,
+        online: Bool? = nil,
+        sceneId: Int? = nil
+    ) {
         self.switchId = switchId
         self.channel = channel
+        self.switchName = switchName
+        self.name = name
+        self.online = online
+        self.sceneId = sceneId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switchId = try c.decode(String.self, forKey: .switchId)
+        channel = try c.decode(Int.self, forKey: .channel)
+        switchName = try c.decodeIfPresent(String.self, forKey: .switchName)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        online = try c.decodeIfPresent(Bool.self, forKey: .online)
+        sceneId = try c.decodeIfPresent(Int.self, forKey: .sceneId)
     }
 }
 

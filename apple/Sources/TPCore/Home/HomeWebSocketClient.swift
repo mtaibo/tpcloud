@@ -1,10 +1,16 @@
 import Foundation
 
-/// Push-only WebSocket stream for tphome device events. Matches the web client's `socket.js`:
-/// flat 3-second reconnect delay on any drop, no backoff/jitter.
+/// Resilient push WebSocket stream for tphome device events.
+/// Emits `.connected` once the handshake is live (verified by ping) and `.disconnected` on drop,
+/// sends keepalive pings every 15 s (5 s timeout) so iOS never gets stuck on zombie sockets
+/// after backgrounding or Wi-Fi/5G switches, and reconnects with a light 1 s → 3 s → 5 s backoff.
 public final class HomeWebSocketClient: Sendable {
     private let fixedURL: URL?
     private let session: URLSession
+
+    private static let pingInterval: Duration = .seconds(15)
+    private static let pingTimeout: Duration = .seconds(5)
+    private static let backoffSeconds: [Int] = [1, 3, 5]
 
     /// `url` nil: the network in use, read again on every reconnection.
     public init(url: URL? = nil, session: URLSession = TPConnection.shared.session) {
@@ -17,9 +23,21 @@ public final class HomeWebSocketClient: Sendable {
     public func events() -> AsyncStream<HomeEvent> {
         AsyncStream { continuation in
             let task = Task {
+                var attempt = 0
                 while !Task.isCancelled {
-                    await Self.runConnection(url: self.url, session: session, continuation: continuation)
-                    try? await Task.sleep(for: .seconds(3))
+                    let wasConnected = await Self.runConnection(
+                        url: self.url,
+                        session: session,
+                        continuation: continuation
+                    )
+                    if Task.isCancelled { break }
+                    if wasConnected {
+                        attempt = 0
+                    } else {
+                        attempt = min(attempt + 1, Self.backoffSeconds.count - 1)
+                    }
+                    let delay = Self.backoffSeconds[attempt]
+                    try? await Task.sleep(for: .seconds(delay))
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -30,10 +48,32 @@ public final class HomeWebSocketClient: Sendable {
         url: URL,
         session: URLSession,
         continuation: AsyncStream<HomeEvent>.Continuation
-    ) async {
+    ) async -> Bool {
         let webSocketTask = session.webSocketTask(with: TPConnection.shared.request(url))
         webSocketTask.resume()
         defer { webSocketTask.cancel(with: .goingAway, reason: nil) }
+
+        // Confirm the handshake is alive before reporting .connected
+        guard await sendPing(webSocketTask, timeout: pingTimeout) else {
+            continuation.yield(.disconnected)
+            return false
+        }
+
+        continuation.yield(.connected)
+
+        // Periodic keepalive ping so zombie sockets after iOS suspend or Wi-Fi/5G handoff drop quickly
+        let keepalive = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: pingInterval)
+                if Task.isCancelled { break }
+                let alive = await sendPing(webSocketTask, timeout: pingTimeout)
+                if !alive {
+                    webSocketTask.cancel(with: .abnormalClosure, reason: nil)
+                    break
+                }
+            }
+        }
+        defer { keepalive.cancel() }
 
         while !Task.isCancelled {
             do {
@@ -41,8 +81,34 @@ public final class HomeWebSocketClient: Sendable {
                 guard case .string(let text) = message, let event = decode(text) else { continue }
                 continuation.yield(event)
             } catch {
-                return
+                continuation.yield(.disconnected)
+                return true
             }
+        }
+
+        continuation.yield(.disconnected)
+        return true
+    }
+
+    private static func sendPing(_ task: URLSessionWebSocketTask, timeout: Duration) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                await withCheckedContinuation { cont in
+                    task.sendPing { error in
+                        cont.resume(returning: error == nil)
+                    }
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return false
+            }
+            let first = await group.next() ?? false
+            if !first {
+                task.cancel(with: .abnormalClosure, reason: nil)
+            }
+            group.cancelAll()
+            return first
         }
     }
 
@@ -51,8 +117,9 @@ public final class HomeWebSocketClient: Sendable {
     static func decode(_ text: String) -> HomeEvent? {
         guard let data = text.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let event = object["event"] as? String,
-              let payload = object["data"] as? [String: Any] else { return nil }
+              let event = object["event"] as? String else { return nil }
+
+        let payload = object["data"] as? [String: Any] ?? [:]
 
         switch event {
         case "device_online":
@@ -76,6 +143,15 @@ public final class HomeWebSocketClient: Sendable {
             guard let id = payload["id"] as? String,
                   let locked = payload["locked"] as? Bool else { return nil }
             return .deviceLock(id: id, locked: locked)
+        case "scenes_updated":
+            return .scenesUpdated
+        case "scene_triggered":
+            guard let sceneId = payload["scene_id"] as? Int else { return nil }
+            return .sceneTriggered(
+                sceneId: sceneId,
+                switchId: payload["switch_id"] as? String,
+                channel: payload["channel"] as? Int
+            )
         default:
             return nil
         }

@@ -1,4 +1,5 @@
 import SwiftUI
+import TPCore
 import TPUI
 
 public struct HomeRootView: View {
@@ -7,13 +8,14 @@ public struct HomeRootView: View {
     @AppStorage("home.section") private var section: Section = .blueprint
 
     private enum Section: String, CaseIterable, Hashable {
-        case blueprint, lights, blinds
+        case blueprint, lights, blinds, scenes
 
         var title: String {
             switch self {
             case .blueprint: return "Blueprint"
             case .lights: return "Lights"
             case .blinds: return "Blinds"
+            case .scenes: return "Scenes"
             }
         }
 
@@ -22,6 +24,7 @@ public struct HomeRootView: View {
             case .blueprint: return "map"
             case .lights: return "lightbulb"
             case .blinds: return "blinds.horizontal.open"
+            case .scenes: return "sparkles"
             }
         }
     }
@@ -38,6 +41,7 @@ public struct HomeRootView: View {
                 case .blueprint: BlueprintView(store: store, isAdmin: isAdmin)
                 case .lights: LightsSectionView(store: store, isAdmin: isAdmin)
                 case .blinds: BlindsSectionView(store: store)
+                case .scenes: ScenesSectionView(store: store, isAdmin: isAdmin)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -45,7 +49,7 @@ public struct HomeRootView: View {
             .safeAreaInset(edge: .top) {
                 if let loadError = store.loadError {
                     LoadErrorBanner(message: loadError) {
-                        Task { await store.refresh() }
+                        Task { await store.refresh(forceMap: true) }
                     }
                 }
             }
@@ -54,6 +58,20 @@ public struct HomeRootView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
+                if !store.isSocketConnected && store.hasData {
+                    ToolbarItem(placement: .automatic) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 7, height: 7)
+                            Text("Reconnecting")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityLabel("Reconnecting live updates")
+                    }
+                }
+
                 let lit = store.onlineLitLights.count
                 if lit > 0 && section != .lights {
                     ToolbarItem(placement: .primaryAction) {
@@ -82,6 +100,21 @@ public struct HomeRootView: View {
                             }
                         }
 
+                        if !store.scenes.isEmpty {
+                            Divider()
+                            Menu {
+                                ForEach(store.scenes) { scene in
+                                    Button {
+                                        Task { await store.runScene(scene.id) }
+                                    } label: {
+                                        Label(scene.name, systemImage: ScenesSectionView.sfSymbol(for: scene.icon))
+                                    }
+                                }
+                            } label: {
+                                Label("Run Scene", systemImage: "sparkles")
+                            }
+                        }
+
                         let turnable = store.turnableLitLights
                         if !turnable.isEmpty {
                             Divider()
@@ -97,7 +130,7 @@ public struct HomeRootView: View {
 
                         Divider()
                         Button {
-                            Task { await store.refresh() }
+                            Task { await store.refresh(forceMap: true) }
                         } label: {
                             Label("Refresh", systemImage: "arrow.clockwise")
                         }
@@ -108,6 +141,12 @@ public struct HomeRootView: View {
                 }
             }
             .errorAlert($store.commandError, title: "Command Failed")
+        }
+        .task {
+            await store.enterHome()
+        }
+        .onDisappear {
+            store.leaveHome()
         }
         // The floor plan is thin white line art designed for a black background.
         .preferredColorScheme(.dark)
