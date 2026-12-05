@@ -12,6 +12,7 @@ defineProps({
     mode:            { type: String, default: 'control' },
     picked:          { type: String, default: null },
     pickedSecondary: { type: String, default: null },
+    lightsOnly:      { type: Boolean, default: false },
 })
 const emit = defineEmits(['select', 'select-light', 'pick'])
 
@@ -36,7 +37,7 @@ const pos = l => ({ left: `${(l.x / size.value.w) * 100}%`, top: `${(l.y / size.
                 @pick="emit('pick', $event)"
                 @select-light="emit('select-light', $event)"
             />
-            <BlindsLayer :mode="mode" :picked="picked" @select="emit('select', $event)" @pick="emit('pick', $event)" />
+            <BlindsLayer v-if="!lightsOnly" :mode="mode" :picked="picked" @select="emit('select', $event)" @pick="emit('pick', $event)" />
         </svg>
         <div class="labels">
             <span v-for="(l, i) in map.storage.labels" :key="i" class="label" :style="pos(l)">{{ translateRoomName(l.text) }}</span>

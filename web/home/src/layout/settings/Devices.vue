@@ -8,6 +8,7 @@ import Segmented   from '@ui/Segmented.vue'
 import Toggle      from '@ui/Toggle.vue'
 import Spinner     from '@ui/Spinner.vue'
 import MapPopup    from './MapPopup.vue'
+import LightPickerSheet from './LightPickerSheet.vue'
 import DeviceLogs  from '@/components/DeviceLogs.vue'
 
 import { useBlueprint } from '@/config/blueprint'
@@ -28,6 +29,7 @@ const isAdmin = computed(() => session.user?.is_admin === true)
 
 const pendingDevices  = ref([])
 const selectedPending = ref(null)
+const lightPickerOpen = ref(false)
 
 async function fetchPending() {
     try { pendingDevices.value = (await api.getPending()).map(mac => ({ mac })) }
@@ -37,15 +39,6 @@ function onConfigDone() { selectedPending.value = null; fetchPending(); store.se
 
 onMounted(fetchPending)
 onUnmounted(onEvent('device_pending', fetchPending))
-
-const allMapLights = computed(() =>
-    Object.entries(store.storage.lights ?? {}).map(([id, d]) => ({
-        id,
-        name: d.name,
-        room: roomForPoint(d.map, map.storage, id),
-        masterId: d.master?.switch_id ?? null,
-    }))
-)
 
 function lightName(lightId) {
     if (!lightId) return ''
@@ -185,11 +178,16 @@ function buttonExplanation(ch) {
         : t(`Multi-way button: sends commands to the primary switch of “${name}”.`, `Conmutada: envía órdenes al interruptor principal de «${name}».`)
 }
 
-function lightOptionLabel(l) {
-    const base = `${l.name} · ${l.room}`
-    if (!l.masterId) return base
-    if (l.masterId === selectedDevice.value?.id) return `${base} (${t('this switch', 'este interruptor')})`
-    return `${base} (${t('primary', 'principal')}: ${l.masterId})`
+function onLightPicked(lightId) {
+    if (!activeForm.value) return
+    activeForm.value.light_id = lightId || ''
+    onTargetLightChanged(activeForm.value)
+}
+
+function lightRoom(lightId) {
+    if (!lightId) return ''
+    const l = store.storage.lights?.[lightId]
+    return l ? roomForPoint(l.map, map.storage, lightId) : ''
 }
 
 // Times and percentages are stored in hundredths; they're edited in seconds and percent.
@@ -308,18 +306,16 @@ function setPref(key, raw) {
                                     :header="channelForms.length === 2 ? t(`Button ${activeForm.channel + 1} settings`, `Ajustes del botón ${activeForm.channel + 1}`) : t('Button settings', 'Ajustes del botón')"
                                     :footer="buttonExplanation(activeForm)"
                                 >
-                                    <ListRow :title="t('Light', 'Luz controlada')">
+                                    <ListRow
+                                        :title="t('Light', 'Luz controlada')"
+                                        :subtitle="activeForm.light_id ? `${lightName(activeForm.light_id)} · ${lightRoom(activeForm.light_id)}` : ''"
+                                        small-subtitle
+                                        clickable
+                                        chevron
+                                        @click="lightPickerOpen = true"
+                                    >
                                         <template #trailing>
-                                            <select
-                                                v-model="activeForm.light_id"
-                                                class="row-select"
-                                                @change="onTargetLightChanged(activeForm)"
-                                            >
-                                                <option value="">{{ t('None', 'Ninguna') }}</option>
-                                                <option v-for="l in allMapLights" :key="l.id" :value="l.id">
-                                                    {{ lightOptionLabel(l) }}
-                                                </option>
-                                            </select>
+                                            <span class="select-link">{{ t('Select', 'Seleccionar') }}</span>
                                         </template>
                                     </ListRow>
                                     <div class="row seg-block">
@@ -552,6 +548,13 @@ function setPref(key, raw) {
         </Transition>
 
         <MapPopup :device="selectedPending" @done="onConfigDone" @cancel="selectedPending = null" />
+        <LightPickerSheet
+            v-model:open="lightPickerOpen"
+            :model-value="activeForm?.light_id || ''"
+            :switch-id="selectedDevice?.id || ''"
+            :title="activeForm && channelForms.length === 2 ? t(`Light for button ${activeForm.channel + 1}`, `Luz del botón ${activeForm.channel + 1}`) : t('Select light', 'Seleccionar luz')"
+            @select="onLightPicked"
+        />
     </div>
 </template>
 
@@ -625,15 +628,13 @@ function setPref(key, raw) {
 .pad-name { font-size: 15px; font-weight: 600; color: var(--label); line-height: 1.25; }
 .pad-role { font-size: 12px; color: var(--label-2); }
 
-.row-select {
-    max-width: 240px;
-    padding: 7px 10px;
-    border-radius: 10px;
-    border: none;
-    background: var(--fill-3);
-    color: var(--label);
-    font-size: 14px;
-    font-weight: 500;
+.select-link {
+    font-size: 16px;
+    font-weight: 600;
+    color: #d48a00;
+}
+@media (prefers-color-scheme: dark) {
+    .select-link { color: var(--yellow); }
 }
 
 .preset-row { justify-content: space-between; padding: 10px 18px; }
