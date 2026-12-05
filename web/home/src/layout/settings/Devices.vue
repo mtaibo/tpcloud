@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ArrowLeftRight, Blinds, ChevronLeft, Cpu, Lightbulb, Lock } from 'lucide-vue-next'
+import { ArrowLeftRight, Blinds, ChevronLeft, Cpu, Lightbulb, Lock, Sparkles } from 'lucide-vue-next'
 
 import ListSection from '@ui/ListSection.vue'
 import ListRow     from '@ui/ListRow.vue'
@@ -61,7 +61,14 @@ function switchSubtitle(sw) {
         })
     if (targets.length) parts.push(targets.join(', '))
     if (sw.locked) parts.push(t('Locked', 'Bloqueado'))
+    if (sw.connection?.online && !sw.config_synced) parts.push(t('Pending sync', 'Pendiente de aplicar'))
     return parts.join(' · ')
+}
+
+function sceneName(sceneId) {
+    if (!sceneId) return ''
+    const found = (store.scenes ?? []).find(s => s.id === Number(sceneId))
+    return found ? found.name : `#${sceneId}`
 }
 
 const groups = computed(() => [
@@ -146,6 +153,27 @@ const canSwapRelays = computed(() =>
     channelForms.value.some(c => Number(c.role) === 1 && c.light_id)
 )
 
+const hardwareLedWarning = computed(() => {
+    if (!isSwitch.value || channelForms.value.length < 2) return ''
+    const ch0 = channelForms.value[0]
+    const ch1 = channelForms.value[1]
+    if (ch0 && Number(ch0.role) === 2 && ch0.light_id) {
+        return t(
+            'Hardware note (Bseed 2G): Button 1’s LED is wired to Relay 1 (P24), so Button 1 cannot show status LED in multi-way mode. Put the multi-way light on Button 2 (P22) if you want status LED feedback.',
+            'Nota de hardware (Bseed 2G): el LED del Botón 1 va conectado por pista física al Relé 1 (P24), así que el Botón 1 no enciende LED en modo conmutada. Si quieres LED de estado, pon la conmutada en el Botón 2 (P22).'
+        )
+    }
+    const swapped = (ch0 && Number(ch0.role) === 1 && Number(ch0.relay_idx) === 1)
+        || (ch1 && Number(ch1.role) === 1 && Number(ch1.relay_idx) === 0)
+    if (swapped) {
+        return t(
+            'Hardware note (Bseed 2G): Button 1’s LED is physically tied to Relay 1 (P24). With swapped relays, LED 1 follows Relay 1 rather than Button 1.',
+            'Nota de hardware (Bseed 2G): el LED del Botón 1 está ligado físicamente al Relé 1 (P24). Con los relés invertidos, el LED 1 sigue al Relé 1 en vez de al Botón 1.'
+        )
+    }
+    return ''
+})
+
 function onTargetLightChanged(ch) {
     if (!ch.light_id) {
         ch.role = 0
@@ -221,6 +249,9 @@ function setPref(key, raw) {
                         <span v-if="isSwitch" class="badge blue">Bseed {{ live.channels ?? 1 }}G</span>
                         <span v-if="live.hardware?.firmware_version" class="mono secondary">v{{ live.hardware.firmware_version }}</span>
                         <span class="badge" :class="live.connection?.online ? 'green' : 'red'">{{ live.connection?.online ? t('Online', 'Conectado') : t('Offline', 'Sin conexión') }}</span>
+                        <span v-if="isSwitch" class="badge" :class="live.config_synced ? 'green' : 'orange'">
+                            {{ live.config_synced ? t('Synced', 'Sincronizado') : t('Pending sync', 'Pendiente de aplicar') }}
+                        </span>
                         <span v-if="locked" class="badge orange">{{ t('Locked', 'Bloqueado') }}</span>
                     </div>
                 </header>
@@ -297,8 +328,13 @@ function setPref(key, raw) {
                                         <span class="pad-role">
                                             {{ !ch.light_id || ch.role === 0 ? t('Disabled', 'Desactivado') : ch.role === 1 ? t('Primary', 'Principal') : t('Multi-way', 'Conmutada') }}
                                         </span>
+                                        <span v-if="ch.scene_id" class="pad-scene">
+                                            <Sparkles :size="11" :stroke-width="2.2" />
+                                            <span>{{ sceneName(ch.scene_id) }}</span>
+                                        </span>
                                     </button>
                                 </div>
+                                <p v-if="hardwareLedWarning" class="hw-warn">{{ hardwareLedWarning }}</p>
                             </section>
 
                             <template v-if="activeForm">
@@ -330,6 +366,24 @@ function setPref(key, raw) {
                                         <span class="seg-label">{{ t('After power cut', 'Tras corte de luz') }}</span>
                                         <Segmented v-model="activeForm.power_on" :options="powerOnOptions" />
                                     </div>
+                                    <ListRow
+                                        :title="t('Hold 2 s (scene)', 'Mantener 2 s (escena)')"
+                                        :subtitle="activeForm.scene_id ? t('Red LED lights at 2 s; release runs scene without toggling this light.', 'A los 2 s se enciende el LED rojo; al soltar lanza la escena sin tocar esta luz.') : ''"
+                                        small-subtitle
+                                    >
+                                        <template #trailing>
+                                            <select
+                                                class="row-select"
+                                                :value="activeForm.scene_id ?? ''"
+                                                @change="activeForm.scene_id = $event.target.value ? Number($event.target.value) : null"
+                                            >
+                                                <option value="">{{ t('None', 'Ninguna') }}</option>
+                                                <option v-for="sc in store.scenes" :key="sc.id" :value="sc.id">
+                                                    #{{ sc.id }} · {{ sc.name }}
+                                                </option>
+                                            </select>
+                                        </template>
+                                    </ListRow>
                                     <ListRow :title="t('Lock this button', 'Bloquear este botón')">
                                         <template #trailing>
                                             <Toggle v-model="activeForm.locked" :label="t('Lock this button', 'Bloquear este botón')" />
@@ -627,6 +681,41 @@ function setPref(key, raw) {
 }
 .pad-name { font-size: 15px; font-weight: 600; color: var(--label); line-height: 1.25; }
 .pad-role { font-size: 12px; color: var(--label-2); }
+.pad-scene {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: color-mix(in srgb, var(--accent) 14%, var(--fill-3));
+    color: var(--accent);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.hw-warn {
+    margin: 10px 4px 0;
+    padding: 10px 12px;
+    border-radius: 14px;
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: var(--orange);
+    background: color-mix(in srgb, var(--orange) 10%, var(--cell));
+    box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--orange) 30%, var(--separator));
+}
+.row-select {
+    max-width: 185px;
+    padding: 6px 10px;
+    border-radius: 10px;
+    border: 0.5px solid var(--separator);
+    background: var(--fill-4);
+    color: var(--label);
+    font-size: 14px;
+    font-weight: 500;
+}
 
 .select-link {
     font-size: 16px;

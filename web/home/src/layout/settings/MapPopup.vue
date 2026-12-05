@@ -9,15 +9,14 @@ import ListRow from '@ui/ListRow.vue'
 import Plan from '@/components/blueprint/Plan.vue'
 
 import { useBlueprint } from '@/config/blueprint'
-import { queueAutoPins, useDevices } from '@/config/devices'
-import { SWITCH_PRESETS } from '@/config/presets'
+import { useDevices } from '@/config/devices'
 import { api } from '@/config/api'
 import { toast } from '@ui/dialog.js'
 import { t } from '@ui/i18n.js'
 
 // Guided setup for a new switch: tap a blind or light on the floor plan.
 // For lights, choose Bseed 1G or 2G, tap lights on the plan to assign each button,
-// and Master/Satellite roles are auto-detected (with Bseed 2G pins queued automatically).
+// and Master/Satellite roles + BoardPins are provisioned atomically in a single step.
 const props = defineProps({ device: { type: Object, default: null } })
 const emit = defineEmits(['done', 'cancel'])
 
@@ -75,10 +74,6 @@ const resolvedSwitchId = computed(() => {
     if (pickedBlindId.value) return pickedBlindId.value
     const first = slots.value[0]
     if (!first.lightId) return null
-    const alreadyTaken = first.lightId in (store.storage.switches ?? {})
-    if (switchChannels.value === 1 && first.role === 1 && !alreadyTaken) {
-        return first.lightId
-    }
     return nextSwitchId(first.lightId)
 })
 
@@ -188,17 +183,13 @@ async function confirm() {
 
             const finalName = switchName.value.trim() || l0?.name || swId
             await api.configurePending(props.device.mac, swId, {}, {
-                name:     finalName,
-                channels: switchChannels.value,
+                name:         finalName,
+                channels:     switchChannels.value,
+                board_preset: switchChannels.value === 2 ? 1 : 0,
                 bindings,
             })
 
-            if (switchChannels.value === 2) {
-                queueAutoPins(swId, SWITCH_PRESETS[2].pins)
-                toast(t(`${finalName} set up. Bseed 2G pins will apply automatically when it reconnects.`, `${finalName} configurado. Los pines Bseed 2G se aplicarán solos al reconectar.`))
-            } else {
-                toast(t(`${props.device.mac} is now ${finalName}`, `${props.device.mac} es ahora ${finalName}`))
-            }
+            toast(t(`${props.device.mac} is now ${finalName}`, `${props.device.mac} es ahora ${finalName}`))
         }
         emit('done')
     } catch (e) {

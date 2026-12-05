@@ -32,8 +32,38 @@ export const api = {
         return response.data
     },
 
+    async putSwitchChannels(switchId, bindings) {
+        const response = await client.put(`/devices/switches/${switchId}/channels`, { bindings })
+        return response.data
+    },
+
     async sendPins(id, pins) {
         const response = await client.post(`/admin/${id}/pins`, pins)
+        return response.data
+    },
+
+    async getScenes() {
+        const response = await client.get('/scenes')
+        return response.data
+    },
+
+    async createScene(scene) {
+        const response = await client.post('/scenes', scene)
+        return response.data
+    },
+
+    async updateScene(id, scene) {
+        const response = await client.put(`/scenes/${id}`, scene)
+        return response.data
+    },
+
+    async deleteScene(id) {
+        const response = await client.delete(`/scenes/${id}`)
+        return response.data
+    },
+
+    async runScene(id) {
+        const response = await client.post(`/scenes/${id}/run`)
         return response.data
     },
 

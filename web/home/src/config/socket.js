@@ -21,10 +21,18 @@ export function onEvent(type, fn) {
 
 function handle(store, type, data) {
     if (_listeners[type]) _listeners[type].forEach(fn => fn(data))
+    if (!data || typeof data !== 'object') return
 
-    const targets = Object.keys(store.storage)
-        .filter(cat => store.storage[cat] && data.id in store.storage[cat])
-        .map(cat => store.storage[cat][data.id])
+    if (type === 'scenes_updated') {
+        store.loadScenes()
+        return
+    }
+
+    const targets = data.id
+        ? Object.keys(store.storage)
+            .filter(cat => store.storage[cat] && data.id in store.storage[cat])
+            .map(cat => store.storage[cat][data.id])
+        : []
 
     switch (type) {
 
@@ -46,7 +54,13 @@ function handle(store, type, data) {
             for (const item of targets) {
                 if (data.prefs) item.prefs = { ...data.prefs }
                 if (data.hardware) item.hardware = { ...item.hardware, ...data.hardware }
-                if (data.channels) item.channels = data.channels
+                if (typeof data.config_synced === 'boolean') item.config_synced = data.config_synced
+            }
+            break
+
+        case 'device_sync':
+            for (const item of targets) {
+                item.config_synced = !!data.config_synced
             }
             break
 

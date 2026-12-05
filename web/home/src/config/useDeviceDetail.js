@@ -30,6 +30,7 @@ const defaultBinding = ch => ({
     relay_idx: ch === 0 ? 0 : 1,
     power_on:  2,
     locked:    false,
+    scene_id:  null,
 })
 
 const cloneChannel = b => ({
@@ -40,6 +41,7 @@ const cloneChannel = b => ({
     relay_idx: Number(b.relay_idx ?? b.channel ?? 0),
     power_on:  Number(b.power_on ?? 2),
     locked:    !!b.locked,
+    scene_id:  b.scene_id ? Number(b.scene_id) : null,
 })
 
 function channelEquals(a, b) {
@@ -50,7 +52,8 @@ function channelEquals(a, b) {
         Number(a.role) === Number(b.role) &&
         (Number(a.role) !== 1 || Number(a.relay_idx) === Number(b.relay_idx)) &&
         (Number(a.role) !== 1 || Number(a.power_on) === Number(b.power_on)) &&
-        !!a.locked === !!b.locked
+        !!a.locked === !!b.locked &&
+        (a.scene_id || null) === (b.scene_id || null)
     )
 }
 
@@ -132,7 +135,11 @@ export function useDeviceDetail() {
         switchChannels.value     = chCount
         originalSwitchName.value = switchName.value
         originalSwitchCh.value   = chCount
-        applyPresetPins(chCount)
+        if (device.board_pins) {
+            Object.assign(pinsForm, pinsToForm(device.board_pins))
+        } else {
+            applyPresetPins(chCount)
+        }
 
         const byIdx = Object.fromEntries((device.bindings ?? []).map(b => [b.channel, b]))
         const list = []
@@ -257,7 +264,7 @@ export function useDeviceDetail() {
             })
             if (modelChanged) {
                 const preset = presetForChannels(nextCh)
-                await api.sendPins(id, preset.pins)
+                await api.sendPins(id, { preset: preset.presetId })
             }
             await store.setup()
             const updated = store.storage.switches?.[id]
@@ -278,24 +285,34 @@ export function useDeviceDetail() {
         }
     }
 
+    function buildChannelsPayload(forms) {
+        return forms.map(chForm => {
+            const role = chForm.light_id ? Number(chForm.role) : 0
+            return {
+                channel:   chForm.channel,
+                name:      chForm.name ?? '',
+                light_id:  chForm.light_id || null,
+                role,
+                relay_idx: role === 1 ? Number(chForm.relay_idx) : 255,
+                power_on:  Number(chForm.power_on),
+                locked:    !!chForm.locked,
+                scene_id:  chForm.scene_id ? Number(chForm.scene_id) : null,
+            }
+        })
+    }
+
     async function saveChannels() {
-        const toSave = dirtyChannels.value
-        if (!toSave.length) return
+        if (!channelsChanged.value) return
+        const payload = buildChannelsPayload(channelForms.value)
+        const masters = payload.filter(b => b.role === 1 && b.relay_idx !== 255)
+        if (masters.length === 2 && masters[0].relay_idx === masters[1].relay_idx) {
+            toast(t('Both primary buttons cannot share the same physical relay.', 'Los dos botones principales no pueden usar el mismo relé físico.'), 'warning')
+            return
+        }
         savingChannels.value = true
         try {
             const id = selectedDevice.value.id
-            for (const chForm of toSave) {
-                const role = chForm.light_id ? Number(chForm.role) : 0
-                await api.putSwitchChannel(id, chForm.channel, {
-                    channel:   chForm.channel,
-                    name:      chForm.name ?? '',
-                    light_id:  chForm.light_id || null,
-                    role,
-                    relay_idx: role === 1 ? Number(chForm.relay_idx) : 255,
-                    power_on:  Number(chForm.power_on),
-                    locked:    !!chForm.locked,
-                })
-            }
+            await api.putSwitchChannels(id, payload)
             await store.setup()
             const updated = store.storage.switches?.[id]
             if (updated) {
@@ -311,30 +328,17 @@ export function useDeviceDetail() {
         }
     }
 
-    // Swaps physical relay assignment between Button 1 and Button 2 on a 2G switch in 1 click.
+    // Atomically swaps physical relay assignment between Button 1 and Button 2 on a 2G switch.
     async function swapRelays() {
         if (channelForms.value.length < 2 || swappingRelays.value) return
         swappingRelays.value = true
         try {
-            const [c0, c1] = channelForms.value
-            const next0 = Number(c0.relay_idx) === 0 ? 1 : 0
-            const next1 = Number(c1.relay_idx) === 1 ? 0 : 1
-            c0.relay_idx = next0
-            c1.relay_idx = next1
+            const nextForms = channelForms.value.map(cloneChannel)
+            nextForms[0].relay_idx = Number(nextForms[0].relay_idx) === 0 ? 1 : 0
+            nextForms[1].relay_idx = Number(nextForms[1].relay_idx) === 1 ? 0 : 1
 
             const id = selectedDevice.value.id
-            for (const chForm of [c0, c1]) {
-                if (Number(chForm.role) !== 1 || !chForm.light_id) continue
-                await api.putSwitchChannel(id, chForm.channel, {
-                    channel:   chForm.channel,
-                    name:      chForm.name ?? '',
-                    light_id:  chForm.light_id,
-                    role:      1,
-                    relay_idx: Number(chForm.relay_idx),
-                    power_on:  Number(chForm.power_on),
-                    locked:    !!chForm.locked,
-                })
-            }
+            await api.putSwitchChannels(id, buildChannelsPayload(nextForms))
             await store.setup()
             const updated = store.storage.switches?.[id]
             if (updated) {
