@@ -6,12 +6,12 @@ import { toast } from '@ui/dialog.js'
 import { ago, formatDate } from '@ui/format.js'
 import { locale, t } from '@ui/i18n.js'
 
-import { get } from '../api.js'
+import { get, send } from '../api.js'
 import { tintOf } from '../colors.js'
 import Sparkline from '../components/Sparkline.vue'
 import { plain } from '../plain.js'
 import { go, openNote } from '../router.js'
-import { state } from '../state.js'
+import { refreshStatus, state } from '../state.js'
 
 const d = ref(null)
 const error = ref('')
@@ -88,6 +88,22 @@ async function copyMcp() {
   try { await navigator.clipboard.writeText(d.value.status.mcp_url); toast(t('Address copied', 'Dirección copiada')) } catch { /* shown anyway */ }
 }
 
+const togglingTask = ref('')
+async function completeTask(task) {
+  if (togglingTask.value) return
+  togglingTask.value = task.path
+  try {
+    await send('PATCH', '/tasks', { path: task.path, state: 'done', version: task.version })
+    toast(t('Task completed', 'Tarea completada'))
+    d.value = await get('/dashboard')
+    refreshStatus()
+  } catch (e) {
+    toast(e.message, 'warning')
+  } finally {
+    togglingTask.value = ''
+  }
+}
+
 onMounted(async () => {
   try { d.value = await get('/dashboard') } catch (e) { error.value = e.message }
 })
@@ -132,6 +148,61 @@ onMounted(async () => {
     <div v-if="!d && !error" class="loading"><Spinner :size="24" /></div>
 
     <div v-if="d" class="grid">
+      <!-- Pending tasks -->
+      <article class="card c-tasks">
+        <header>
+          <Icon name="check-circle" :size="18" class="h-icon" />
+          <h2>{{ t('Pending tasks', 'Tareas pendientes') }}</h2>
+          <button v-if="d.tasks_counts?.inbox" type="button" class="inbox-pill" @click="go('tasks', { tab: 'inbox' })">
+            {{ d.tasks_counts.inbox }} {{ t('in AI inbox', 'en Inbox IA') }}
+          </button>
+          <button type="button" class="more" @click="go('tasks')">{{ t('See all', 'Ver todas') }}</button>
+        </header>
+        <p v-if="!(d.tasks || []).length" class="muted">
+          {{ t('No pending tasks right now. Add one or drop text in the AI inbox.', 'No hay tareas pendientes ahora mismo. Añade una o apunta texto rápido en el Inbox IA.') }}
+        </p>
+        <div v-for="task in (d.tasks || [])" :key="task.path" class="htask">
+          <button
+            type="button"
+            class="hcheck"
+            :class="task.priority"
+            :disabled="togglingTask === task.path"
+            :aria-label="t('Complete task', 'Completar tarea')"
+            @click="completeTask(task)"
+          />
+          <button type="button" class="htask-body" @click="go('tasks', { open: task.path })">
+            <span class="htask-title">{{ task.title }}</span>
+            <span class="htask-meta">
+              <span v-if="task.project_title" class="htask-proj">
+                <i :style="{ background: `var(--${tintOf((task.project || '') + '/x')})` }" />{{ task.project_title }}
+              </span>
+              <span v-if="task.priority === 'urgent'" class="htask-p red">{{ t('Urgent', 'Urgente') }}</span>
+              <span v-else-if="task.priority === 'high'" class="htask-p orange">{{ t('High', 'Alta') }}</span>
+              <span v-if="task.due" class="htask-p" :class="dueTint(task.due)">{{ dueText(task.due) }}</span>
+            </span>
+          </button>
+        </div>
+      </article>
+
+      <!-- Safety and AIs -->
+      <article class="card c-side">
+        <header><Icon name="shield" :size="18" class="h-icon" /><h2>{{ t('Your brain', 'Tu cerebro') }}</h2><button type="button" class="more" @click="go('connections')">{{ t('Connections', 'Conexiones') }}</button></header>
+        <div class="safety"><i :class="safety.tint" />{{ safety.text }}</div>
+        <div class="ais">
+          <div v-for="a in d.ais" :key="a.id" class="ai" :title="a.name">
+            <span class="ai-dot" :style="{ background: `var(--${KIND_TINT[a.kind] || 'purple'})` }">{{ initial(a.name) }}</span>
+            <span class="ai-name">{{ a.name }}</span>
+            <span class="ai-when">{{ a.last_used ? ago(a.last_used * 1000) : t('never', 'nunca') }}</span>
+          </div>
+        </div>
+        <div class="pills">
+          <button type="button" class="pill" @click="go('tasks')"><b>{{ d.status.tasks_open || 0 }}</b> {{ t('tasks', 'tareas') }}</button>
+          <button type="button" class="pill" @click="go('tasks', { tab: 'inbox' })"><b>{{ d.status.tasks_inbox || 0 }}</b> {{ t('task inbox', 'inbox IA') }}</button>
+          <button type="button" class="pill" @click="go('requests')"><b>{{ d.status.pending }}</b> {{ t('requests', 'peticiones') }}</button>
+          <button type="button" class="pill" @click="copyMcp"><Icon name="link" :size="13" />MCP</button>
+        </div>
+      </article>
+
       <!-- This week -->
       <article class="card c-week">
         <header><Icon name="calendar" :size="18" class="h-icon" /><h2>{{ t('Coming up', 'Próximas entregas') }}</h2></header>
@@ -149,22 +220,16 @@ onMounted(async () => {
         </button>
       </article>
 
-      <!-- Safety and AIs -->
-      <article class="card c-side">
-        <header><Icon name="shield" :size="18" class="h-icon" /><h2>{{ t('Your brain', 'Tu cerebro') }}</h2></header>
-        <div class="safety"><i :class="safety.tint" />{{ safety.text }}</div>
-        <div class="ais">
-          <div v-for="a in d.ais" :key="a.id" class="ai" :title="a.name">
-            <span class="ai-dot" :style="{ background: `var(--${KIND_TINT[a.kind] || 'purple'})` }">{{ initial(a.name) }}</span>
-            <span class="ai-name">{{ a.name }}</span>
-            <span class="ai-when">{{ a.last_used ? ago(a.last_used * 1000) : t('never', 'nunca') }}</span>
-          </div>
-        </div>
-        <div class="pills">
-          <button type="button" class="pill" @click="go('requests')"><b>{{ d.status.pending }}</b> {{ t('requests', 'peticiones') }}</button>
-          <button type="button" class="pill" @click="go('requests')"><b>{{ d.inbox }}</b> {{ t('in the inbox', 'en el inbox') }}</button>
-          <button type="button" class="pill" @click="copyMcp"><Icon name="link" :size="13" />MCP</button>
-        </div>
+      <!-- Activity -->
+      <article class="card c-activity">
+        <header><Icon name="history" :size="18" class="h-icon" /><h2>{{ t('What changed', 'Qué ha cambiado') }}</h2></header>
+        <ol class="feed">
+          <li v-for="c in d.recent" :key="c.rev">
+            <span class="f-dot" :style="{ background: `var(--${authorTint(c.author)})` }">{{ initial(who(c.author)) }}</span>
+            <span class="f-body"><span class="f-msg">{{ c.message.replace(/^\w+: /, '') }}</span>
+              <span class="f-meta">{{ who(c.author) }} · {{ ago(c.time * 1000) }}</span></span>
+          </li>
+        </ol>
       </article>
 
       <!-- Projects -->
@@ -185,23 +250,13 @@ onMounted(async () => {
       <!-- University -->
       <article v-if="subjects.length" class="card c-uni">
         <header><Icon name="pages" :size="18" class="h-icon" /><h2>{{ t('University', 'Universidad') }}</h2></header>
-        <button v-for="g in subjects" :key="g.path" type="button" class="subject" @click="openNote(`${g.path}/_index.md`)">
-          <span class="s-name">{{ g.title }}</span>
-          <Sparkline v-if="g.activity" :values="g.activity.weeks" tint="green" />
-          <span class="s-meta">{{ g.activity?.last ? `${t('last commit', 'último commit')} ${ago(new Date(g.activity.last.date))}` : `${g.notes} ${t('notes', 'notas')}` }}</span>
-        </button>
-      </article>
-
-      <!-- Activity -->
-      <article class="card c-activity">
-        <header><Icon name="history" :size="18" class="h-icon" /><h2>{{ t('What changed', 'Qué ha cambiado') }}</h2></header>
-        <ol class="feed">
-          <li v-for="c in d.recent" :key="c.rev">
-            <span class="f-dot" :style="{ background: `var(--${authorTint(c.author)})` }">{{ initial(who(c.author)) }}</span>
-            <span class="f-body"><span class="f-msg">{{ c.message.replace(/^\w+: /, '') }}</span>
-              <span class="f-meta">{{ who(c.author) }} · {{ ago(c.time * 1000) }}</span></span>
-          </li>
-        </ol>
+        <div class="uni-grid">
+          <button v-for="g in subjects" :key="g.path" type="button" class="subject" @click="openNote(`${g.path}/_index.md`)">
+            <span class="s-name">{{ g.title }}</span>
+            <Sparkline v-if="g.activity" :values="g.activity.weeks" tint="green" />
+            <span class="s-meta">{{ g.activity?.last ? `${t('last commit', 'último commit')} ${ago(new Date(g.activity.last.date))}` : `${g.notes} ${t('notes', 'notas')}` }}</span>
+          </button>
+        </div>
       </article>
     </div>
   </div>
@@ -238,11 +293,29 @@ onMounted(async () => {
 .h-icon { color: var(--accent); }
 .more { font-size: 13px; color: var(--accent); font-weight: 600; }
 .muted { color: var(--label-3); font-size: 14px; }
-.c-week { grid-column: span 7; }
+.c-tasks { grid-column: span 7; }
 .c-side { grid-column: span 5; }
-.c-projects { grid-column: span 12; }
-.c-uni { grid-column: span 5; }
+.c-week { grid-column: span 5; }
 .c-activity { grid-column: span 7; }
+.c-projects { grid-column: span 12; }
+.c-uni { grid-column: span 12; }
+
+.inbox-pill { padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--orange); background: color-mix(in srgb, var(--orange) 14%, transparent); }
+.htask { display: flex; align-items: flex-start; gap: 10px; padding: 7px 6px; border-radius: 13px; }
+.htask:hover { background: var(--fill-4); }
+.hcheck { width: 19px; height: 19px; margin-top: 2px; border-radius: 50%; border: 2px solid var(--accent); background: transparent; flex-shrink: 0; transition: transform 0.15s, background 0.15s; }
+.hcheck:hover { background: color-mix(in srgb, var(--green) 22%, transparent); border-color: var(--green); }
+.hcheck.urgent { border-color: var(--red); }
+.hcheck.high { border-color: var(--orange); }
+.hcheck.low { border-color: var(--label-3); }
+.htask-body { flex: 1; min-width: 0; text-align: left; color: var(--label); display: flex; flex-direction: column; gap: 3px; }
+.htask-title { font-size: 14.5px; font-weight: 600; line-height: 1.25; }
+.htask-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--label-3); }
+.htask-proj { display: inline-flex; align-items: center; gap: 5px; font-weight: 500; color: var(--label-2); }
+.htask-proj i { width: 7px; height: 7px; border-radius: 50%; }
+.htask-p { font-weight: 700; }
+.htask-p.red { color: var(--red); } .htask-p.orange { color: var(--orange); } .htask-p.green { color: var(--green); }
+.uni-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 6px 14px; }
 
 .due { display: grid; grid-template-columns: 48px 1fr auto; gap: 12px; align-items: center; width: 100%; padding: 8px 6px; border-radius: 14px; text-align: left; color: var(--label); }
 .due:hover { background: var(--fill-4); }
@@ -293,7 +366,7 @@ onMounted(async () => {
 .f-meta { display: block; font-size: 12px; color: var(--label-3); }
 
 @media (max-width: 980px) {
-  .c-week, .c-side, .c-uni, .c-activity { grid-column: span 12; }
+  .c-tasks, .c-week, .c-side, .c-uni, .c-activity { grid-column: span 12; }
 }
 @media (max-width: 600px) {
   .home { padding: 0 12px 100px; }

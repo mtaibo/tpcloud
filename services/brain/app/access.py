@@ -18,8 +18,8 @@ ORDER = {"public": 0, "normal": 1, "private": 2, "secret": 3}
 
 # Every grant can read these: the brain's map and the rules for writing in it.
 ALWAYS_READABLE = ("_index.md", "_system/**")
-# What `append` lets an AI create: captures, saved sessions and journal lines.
-APPEND_PATHS = ("inbox/**", "**/sessions/**", "journal/**")
+# What `append` lets an AI create: captures, task inbox captures, saved sessions and journal lines.
+APPEND_PATHS = ("inbox/**", "tasks/inbox/**", "**/sessions/**", "journal/**")
 
 
 @lru_cache(maxsize=512)
@@ -131,10 +131,10 @@ class Access:
             return "none"
         in_branch = matches(path, self.grant.allow) and not matches(path, self.grant.deny)
         if mode == "append":
-            return "append" if matches(path, APPEND_PATHS) and (in_branch or path.startswith(("inbox/", "journal/"))) else "none"
+            return "append" if matches(path, APPEND_PATHS) and (in_branch or path.startswith(("inbox/", "tasks/inbox/", "journal/"))) else "none"
         if not in_branch and not path.startswith("_system/"):
             # Captures and journal lines are always allowed to a writing grant.
-            return "append" if path.startswith(("inbox/", "journal/")) else "none"
+            return "append" if path.startswith(("inbox/", "tasks/inbox/", "journal/")) else "none"
         return mode
 
     def describe(self) -> str:

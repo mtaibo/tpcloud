@@ -17,7 +17,9 @@ from datetime import date, datetime, timezone
 import yaml
 
 SENSITIVITIES = ("public", "normal", "private", "secret")
-TYPES = ("project", "topic", "person", "decision", "session", "profile", "journal", "source", "rule", "note")
+TYPES = ("project", "topic", "person", "decision", "session", "profile", "journal", "source", "rule", "task", "note")
+TASK_STATES = ("todo", "doing", "done", "cancelled")
+PRIORITIES = ("urgent", "high", "normal", "low")
 
 _FRONT = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.S)
 _LINK = re.compile(r"\[\[([^\]\|#\n]+)(?:#[^\]\|\n]*)?(?:\|([^\]\n]+))?\]\]")
@@ -103,6 +105,39 @@ class Note:
         return value if value in ("current", "superseded", "draft") else "current"
 
     @property
+    def is_task_inbox(self) -> bool:
+        return self.path.startswith("tasks/inbox/") and not self.path.endswith("_index.md")
+
+    @property
+    def is_task(self) -> bool:
+        if self.is_task_inbox or self.path.endswith("/_index.md") or self.path == "_index.md":
+            return False
+        raw = str(self.meta.get("type", "")).lower()
+        return raw == "task" or self.path.startswith("tasks/")
+
+    @property
+    def task_state(self) -> str | None:
+        """todo, doing, done or cancelled (for task notes)."""
+        value = str(self.meta.get("state") or self.meta.get("task_state") or "").lower()
+        if value in TASK_STATES:
+            return value
+        return "todo" if self.is_task else None
+
+    @property
+    def priority(self) -> str | None:
+        """urgent, high, normal or low (for task notes)."""
+        value = str(self.meta.get("priority") or "").lower()
+        if value in PRIORITIES:
+            return value
+        return "normal" if self.is_task else None
+
+    @property
+    def project(self) -> str | None:
+        """Branch or note this task belongs to, e.g. 'projects/tpcloud', 'udc/diseno-software', 'me/erasmus'."""
+        raw = self.meta.get("project")
+        return normalize_project(raw)
+
+    @property
     def type(self) -> str:
         value = str(self.meta.get("type", "")).lower()
         if value in TYPES:
@@ -111,6 +146,8 @@ class Note:
             return "topic"
         if self.path.startswith("_system/"):
             return "rule"
+        if self.path.startswith("tasks/") and not self.is_task_inbox:
+            return "task"
         return "note"
 
     @property
@@ -185,6 +222,23 @@ def slug(text: str, limit: int = 60) -> str:
     plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
     out = _SLUG_KEEP.sub("-", plain).strip("-")
     return out[:limit].strip("-") or "note"
+
+
+def normalize_project(value) -> str | None:
+    if not value:
+        return None
+    s = str(value).strip()
+    if s.startswith("[[") and s.endswith("]]"):
+        s = s[2:-2].split("|", 1)[0].split("#", 1)[0].strip()
+    s = s.strip("/")
+    if s.endswith("/_index.md"):
+        s = s[:-len("/_index.md")]
+    elif s.endswith("/_index"):
+        s = s[:-len("/_index")]
+    elif s.endswith(".md"):
+        s = s[:-3]
+    s = s.strip("/")
+    return s or None
 
 
 def estimate_tokens(text: str) -> int:

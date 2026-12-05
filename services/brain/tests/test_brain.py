@@ -809,3 +809,90 @@ def test_branch_files_over_mcp_and_the_panel(client, monkeypatch):
     panel = client.get("/api/branch-files?branch=udc/ec", headers=owner).json()
     assert {f["path"]: f["hidden"] for f in panel["files"]}["UDC/Q3/EC/p4/examen-resuelto.pdf"] is True
     assert {f["path"]: f["purpose"] for f in panel["files"]}["UDC/Q3/EC/p4/enunciado.pdf"] == "Enunciado de la sesión 4"
+
+
+def test_tasks_and_task_inbox_core(brains, me):
+    b = seed(brains, me)
+    app_ai, _ = ai(brains, name="Append AI", allow=["projects/**"], write="append")
+    writer_ai, _ = ai(brains, name="Writer AI", allow=["**"], write="write")
+
+    # Append-only AI can drop raw captures into tasks/inbox/
+    cap = b.capture_task(app_ai, "Acordarme de revisar el certificado local del Pi")
+    assert cap.status == "written" and cap.path.startswith("tasks/inbox/")
+
+    # Overview mentions the raw task inbox capture
+    ov = b.overview(writer_ai)
+    assert "tasks/inbox/" in ov
+
+    # Writer AI turns the capture into a structured task linked to projects/tpcloud and removes the capture
+    res = b.save_task(
+        writer_ai,
+        title="Limitar el certificado local de la Pi",
+        body="Entrar en Server -> Limitarlo a tu red y reconfiar el perfil en iPhone y Mac.",
+        project="projects/tpcloud",
+        priority="high",
+        due=N.today(),
+        inbox_note=cap.path,
+    )
+    t_path = res["task"]["path"]
+    assert t_path.startswith("tasks/") and res["deleted_inbox"] == cap.path
+    assert b.vault.read(cap.path) is None
+
+    # The task links to projects/tpcloud/_index.md in the graph
+    note = b.read(me, t_path)
+    assert any(l["path"] == "projects/tpcloud/_index.md" for l in note["links"])
+
+    # Appears in upcoming and open tasks
+    assert any(u["path"] == t_path for u in b.upcoming(me, 7))
+    listed = b.tasks_list(me, state="open")
+    assert len(listed["tasks"]) == 1
+    assert listed["tasks"][0]["project_title"] == "TPCloud"
+    assert listed["counts"]["open"] == 1 and listed["counts"]["inbox"] == 0
+
+    # Marking done removes it from open tasks and upcoming
+    b.update_task(me, t_path, state="done")
+    assert all(u["path"] != t_path for u in b.upcoming(me, 7))
+    assert b.tasks_list(me, state="open")["tasks"] == []
+    assert len(b.tasks_list(me, state="done")["tasks"]) == 1
+
+
+def test_tasks_over_rest_and_mcp(client):
+    owner = {"cookie": "session=ok"}
+    client.put("/api/note", headers=owner, json={"path": "projects/dotfiles/_index.md", "content": "---\ntitle: Dotfiles\n---\n\n# Dotfiles\n"})
+    # Owner captures raw text from the web panel
+    r = client.post("/api/tasks/inbox", headers=owner, json={"text": "Hacer wallpapers por usuario en Linux"})
+    assert r.status_code == 200
+    cap_path = r.json()["path"]
+
+    dash = client.get("/api/dashboard", headers=owner).json()
+    assert dash["status"]["tasks_inbox"] == 1 and dash["status"]["tasks_open"] == 0
+
+    # AI connects over MCP, reads tasks + inbox, processes the capture into a structured task
+    g = client.post("/api/grants", headers=owner, json={"name": "Claude", "allow": ["**"], "write": "write"}).json()
+
+    def call(name, args):
+        res = rpc(client, g["token"], "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res, "".join(c.get("text", "") for c in res["content"])
+
+    _, text = call("tasks", {})
+    assert "Hacer wallpapers por usuario en Linux" in text and cap_path in text
+
+    res, text = call("save_task", {
+        "title": "Wallpapers por usuario en Linux",
+        "body": "Separar `/var/lib/wallpaper/current` por cuenta.",
+        "project": "projects/dotfiles",
+        "priority": "high",
+        "inbox_note": cap_path,
+    })
+    assert not res.get("isError"), text
+    assert "Removed processed capture" in text
+
+    panel = client.get("/api/tasks", headers=owner).json()
+    assert panel["counts"]["open"] == 1 and panel["counts"]["inbox"] == 0
+    task = panel["tasks"][0]
+    assert task["project"] == "projects/dotfiles" and task["project_title"] == "Dotfiles"
+
+    # Toggle done via PATCH /api/tasks
+    p = client.patch("/api/tasks", headers=owner, json={"path": task["path"], "state": "done"})
+    assert p.status_code == 200
+    assert client.get("/api/status", headers=owner).json()["tasks_open"] == 0

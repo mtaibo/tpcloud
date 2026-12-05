@@ -10,6 +10,7 @@ import { syncLang, t } from '@ui/i18n.js'
 import { go, route } from './router.js'
 import { refreshStatus, state } from './state.js'
 import Home from './views/Home.vue'
+import Tasks from './views/Tasks.vue'
 import Graph from './views/Graph.vue'
 import Notes from './views/Notes.vue'
 import Connections from './views/Connections.vue'
@@ -21,6 +22,7 @@ import Me from './views/Me.vue'
 
 const mainScreens = computed(() => [
   { id: 'home', icon: 'house', name: t('Overview', 'Inicio') },
+  { id: 'tasks', icon: 'check-circle', name: t('Tasks', 'Tareas'), badge: (state.status?.tasks_open || 0) + (state.status?.tasks_inbox || 0), dot: (state.status?.tasks_inbox || 0) > 0 },
   { id: 'graph', icon: 'network', name: t('Graph', 'Grafo') },
   { id: 'notes', icon: 'pages', name: t('Notes', 'Notas') },
   { id: 'me', icon: 'person', name: t('You', 'Yo'), wide: true },
@@ -29,7 +31,7 @@ const mainScreens = computed(() => [
 const accessScreens = computed(() => [
   { id: 'sources', icon: 'server', name: t('Sources', 'Fuentes'), wide: true },
   { id: 'shares', icon: 'link', name: t('Links', 'Enlaces'), wide: true },
-  { id: 'connections', icon: 'key', name: t('Connections', 'Conexiones') },
+  { id: 'connections', icon: 'key', name: t('Connections', 'Conexiones'), wide: true },
   { id: 'requests', icon: 'bolt', name: t('Requests', 'Peticiones'), badge: state.status?.pending || 0 },
 ])
 
@@ -37,10 +39,10 @@ const allScreens = computed(() => [...mainScreens.value, ...accessScreens.value]
 const mobileTabs = computed(() =>
   allScreens.value
     .filter(x => !x.wide)
-    .map(s => ({ id: s.id, label: s.name, icon: s.icon, dot: !!s.badge }))
+    .map(s => ({ id: s.id, label: s.name, icon: s.icon, dot: s.dot ?? !!s.badge }))
 )
 
-const views = { home: Home, graph: Graph, notes: Notes, me: Me, sources: Sources, shares: Shares, connections: Connections, requests: Requests }
+const views = { home: Home, tasks: Tasks, graph: Graph, notes: Notes, me: Me, sources: Sources, shares: Shares, connections: Connections, requests: Requests }
 const current = computed(() => views[route.view] || Home)
 const activeId = computed(() => (views[route.view] ? route.view : 'home'))
 
@@ -74,6 +76,7 @@ onMounted(async () => {
       >
         <Icon :name="s.icon" :size="18" :weight="1.9" class="sb-icon" />
         <span class="sb-label">{{ s.name }}</span>
+        <span v-if="s.badge" class="sb-badge">{{ s.badge }}</span>
       </button>
 
       <div class="sb-group"><span>{{ t('Access', 'Acceso') }}</span></div>

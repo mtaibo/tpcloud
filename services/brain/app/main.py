@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from . import branchfiles as BF, mcp_server, owners
 from .access import Access
 from .auth import get_current_user
-from .brain import Brains, BrainError, Conflict, Denied, NotFound
+from .brain import Brains, BrainError, Conflict, Denied, NotFound, _is_task_inbox, _is_task_row, _UNSET
 from .oauth import OAuth, OAuthError
 from .sources import SourceError
 from .vault import VaultError
@@ -146,6 +146,80 @@ def search(q: str, branch: str | None = None, type: str | None = None, limit: in
 @app.get("/api/context", response_class=PlainTextResponse)
 def context(branch: str = "", budget: int = 30000, access: Access = Depends(owner)):
     return brain_of(access).context(access, branch, budget)
+
+
+# ── tasks and task inbox ──
+
+class TaskIn(BaseModel):
+    title: str
+    body: str = ""
+    project: str | None = None
+    state: str = "todo"
+    priority: str = "normal"
+    due: str | None = None
+    tags: list[str] | None = None
+    summary: str | None = None
+    path: str | None = None
+    version: str | None = None
+    inbox_note: str | None = None
+    message: str | None = None
+
+
+class TaskPatch(BaseModel):
+    path: str
+    state: str | None = None
+    priority: str | None = None
+    due: str | None = None
+    project: str | None = None
+    title: str | None = None
+    summary: str | None = None
+    body: str | None = None
+    tags: list[str] | None = None
+    version: str | None = None
+    message: str | None = None
+
+
+class TaskCaptureIn(BaseModel):
+    text: str
+    title: str | None = None
+
+
+@app.get("/api/tasks")
+def list_tasks(state: str | None = None, project: str | None = None, include_inbox: bool = True,
+               access: Access = Depends(owner)):
+    return brain_of(access).tasks_list(access, state, project, include_inbox)
+
+
+@app.post("/api/tasks")
+def create_task(body: TaskIn, access: Access = Depends(owner)):
+    return brain_of(access).save_task(
+        access, body.title, body.body, body.project, body.state, body.priority,
+        body.due, body.tags, body.summary, body.path, body.version, body.inbox_note, body.message,
+    )
+
+
+@app.patch("/api/tasks")
+def patch_task(body: TaskPatch, access: Access = Depends(owner)):
+    data = body.model_dump(exclude_unset=True)
+    return brain_of(access).update_task(
+        access,
+        body.path,
+        state=data.get("state"),
+        priority=data.get("priority"),
+        due=data["due"] if "due" in data else _UNSET,
+        project=data["project"] if "project" in data else _UNSET,
+        title=data.get("title"),
+        summary=data.get("summary"),
+        body=data.get("body"),
+        tags=data["tags"] if "tags" in data else _UNSET,
+        version=data.get("version"),
+        message=data.get("message"),
+    ).__dict__
+
+
+@app.post("/api/tasks/inbox")
+def capture_task(body: TaskCaptureIn, access: Access = Depends(owner)):
+    return brain_of(access).capture_task(access, body.text, body.title).__dict__
 
 
 # ── history ──
@@ -462,6 +536,8 @@ def status(access: Access = Depends(owner)):
         except (OSError, ValueError):
             backup = {"at": None, "ok": None, "dirs": BACKUP_DIRS}
     grants = [g for g in brains.grants.list(access.owner) if g.active]
+    tasks_open = sum(1 for r in rows if _is_task_row(r) and r["status"] != "superseded" and (r["task_state"] or "todo") in ("todo", "doing"))
+    tasks_inbox = sum(1 for r in rows if _is_task_inbox(r["path"]) and r["status"] != "superseded")
     return {
         "owner": access.owner,
         "notes": len(rows),
@@ -473,6 +549,8 @@ def status(access: Access = Depends(owner)):
         "backup": backup,
         "connections": len(grants),
         "pending": len(brains.grants.proposals(access.owner)),
+        "tasks_open": tasks_open,
+        "tasks_inbox": tasks_inbox,
         "mcp_url": oauth.resource,
         "now": time.time(),
     }
@@ -731,9 +809,12 @@ def dashboard(access: Access = Depends(owner)):
                 "sources": sources, "activity": _repo_activity(access.owner, repo) if repo in mirrored else None,
             })
     groups.sort(key=lambda g: ((g["activity"] or {}).get("last") or {}).get("date") or g["updated"] or "", reverse=True)
+    t_data = brain.tasks_list(access, state="open", include_inbox=True)
     return {
         "status": status(access),
         "upcoming": brain.upcoming(access, 30),
+        "tasks": t_data["tasks"][:8],
+        "tasks_counts": t_data["counts"],
         "groups": groups,
         "recent": [r.__dict__ for r in brain.vault.history(limit=14)],
         "ais": [{"id": g.id, "name": g.name, "kind": g.kind, "last_used": g.last_used} for g in brains.grants.list(access.owner) if g.active],

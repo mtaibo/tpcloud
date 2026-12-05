@@ -41,6 +41,20 @@ class Conflict(BrainError):
 
 
 _EMAIL = re.compile(r"^[a-z0-9._%+@-]{3,200}$")
+_PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
+_STATE_ORDER = {"doing": 0, "todo": 1, "done": 2, "cancelled": 3}
+_UNSET = object()
+
+
+def _is_task_inbox(path: str) -> bool:
+    return path.startswith("tasks/inbox/") and not path.endswith("_index.md")
+
+
+def _is_task_row(row) -> bool:
+    path = row["path"]
+    if _is_task_inbox(path) or path.endswith("/_index.md") or path == "_index.md":
+        return False
+    return row["type"] == "task" or path.startswith("tasks/")
 
 
 def _folder(path: str) -> str:
@@ -140,9 +154,19 @@ class Brain:
             out.append("")
 
         inbox = sum(1 for r in rows if r["path"].startswith("inbox/") and not r["path"].endswith("_index.md"))
+        open_tasks = [r for r in rows if _is_task_row(r) and r["status"] != "superseded" and (r["task_state"] or "todo") in ("todo", "doing")]
+        task_inbox = sum(1 for r in rows if _is_task_inbox(r["path"]) and r["status"] != "superseded")
+        if open_tasks or task_inbox:
+            hi = sum(1 for r in open_tasks if (r["priority"] or "normal") in ("urgent", "high"))
+            parts = []
+            if open_tasks:
+                parts.append(f"{len(open_tasks)} open task(s) in `tasks/`" + (f" ({hi} urgent/high)" if hi else ""))
+            if task_inbox:
+                parts.append(f"{task_inbox} raw capture(s) waiting in `tasks/inbox/` to be processed into tasks")
+            out += [". ".join(parts) + ". Call `tasks` to see them.", ""]
         if inbox:
             out += [f"{inbox} item(s) waiting in `inbox/`.", ""]
-        out += ["Tools: `search`, `read`, `list`, `context` to read; `remember`, `save_session`, `write`, `edit`, `move` to write (`delete` for sorted inbox captures); "
+        out += ["Tools: `search`, `read`, `list`, `context`, `tasks`, `upcoming` to read; `save_task`, `capture_task`, `remember`, `save_session`, `write`, `edit`, `move` to write (`delete` for sorted inbox / task-inbox captures); "
                 "`request_access` to ask the owner for a permission you don't have."]
         self._log(access, "overview")
         return "\n".join(out)
@@ -222,14 +246,17 @@ class Brain:
         start = (_date.today() - timedelta(days=1)).isoformat()
         end = (_date.today() + timedelta(days=days)).isoformat()
         rows = [r for r in self.index.all() if r["due"] and start <= r["due"] <= end and r["status"] != "superseded"
+                and (r["task_state"] or "") not in ("done", "cancelled")
                 and self._visible(access, r)]
-        return [{"path": r["path"], "title": r["title"], "due": r["due"], "summary": r["summary"]}
+        return [{"path": r["path"], "title": r["title"], "due": r["due"], "summary": r["summary"],
+                 "type": r["type"], "project": r["project"], "priority": r["priority"]}
                 for r in sorted(rows, key=lambda r: r["due"])]
 
     def tree(self, access: Access) -> list[dict]:
         """Every visible note with its folder, for the panel's sidebar."""
         return [{"path": r["path"], "title": r["title"], "type": r["type"], "sensitivity": r["sensitivity"],
-                 "summary": r["summary"], "updated": r["updated"], "tags": r["tags"], "status": r["status"], "due": r["due"]}
+                 "summary": r["summary"], "updated": r["updated"], "tags": r["tags"], "status": r["status"], "due": r["due"],
+                 "task_state": r["task_state"], "priority": r["priority"], "project": r["project"]}
                 for r in self.index.all() if self._visible(access, r)]
 
     def graph(self, access: Access) -> dict:
@@ -402,7 +429,7 @@ class Brain:
         meta["updated"] = N.today()
         meta["by"] = access.actor
         ordered = {}
-        for key in ("id", "title", "type", "tags", "sensitivity", "summary", "created", "updated", "by"):
+        for key in ("id", "title", "type", "state", "priority", "project", "due", "tags", "sensitivity", "summary", "created", "updated", "by"):
             if key in meta:
                 ordered[key] = meta.pop(key)
         ordered.update(meta)
@@ -470,9 +497,9 @@ class Brain:
         """The owner deletes anything; an AI with `write` only inbox captures it has already sorted.
         Nothing is lost: the note stays in the history."""
         path = check_path(path)
-        if not access.is_owner and not (path.startswith("inbox/") and path != "inbox/_index.md"
-                                        and access.grant.write == "write"):
-            raise Denied("Only the owner deletes notes. An AI with write access can delete inbox captures "
+        is_capture = (path.startswith("inbox/") and path != "inbox/_index.md") or _is_task_inbox(path)
+        if not access.is_owner and not (is_capture and access.grant.write == "write"):
+            raise Denied("Only the owner deletes notes. An AI with write access can delete inbox or task-inbox captures "
                          "once their content is in the right notes; ask with `request_access` for anything else.")
         with self.vault.lock:
             text = self.vault.read(path)
@@ -660,6 +687,282 @@ class Brain:
         self.index.sync([path])
         self._log(access, "remember", [path])
         return WriteResult(path, "written", N.version_of(final), commit)
+
+    # ── tasks and task inbox ──
+
+    def _project_info(self, access: Access, project: str | None) -> tuple[str | None, str | None]:
+        """Resolve a task's `project` field to (display_title, note_path) if visible."""
+        proj = N.normalize_project(project)
+        if not proj:
+            return None, None
+        for cand in (f"{proj}/_index.md", f"{proj}.md"):
+            row = self.index.get(cand)
+            if row and self._visible(access, row):
+                return (row["label"] or row["title"] or proj.rsplit("/", 1)[-1]), cand
+        # Fallback: try index lookup by bare name/title.
+        found = self.index.find(proj)
+        if found:
+            row = self.index.get(found)
+            if row and self._visible(access, row):
+                return (row["label"] or row["title"] or proj.rsplit("/", 1)[-1]), found
+        return proj.rsplit("/", 1)[-1], None
+
+    def project_choices(self, access: Access) -> list[dict]:
+        """Selectable branches (projects, udc, me sub-branches, topics) for linking tasks."""
+        choices: list[dict] = []
+        seen: set[str] = set()
+        for r in self.index.all():
+            if not self._visible(access, r) or not r["path"].endswith("/_index.md"):
+                continue
+            branch = r["path"][:-len("/_index.md")]
+            parts = branch.split("/")
+            if parts[0] in ("projects", "udc", "topics") and len(parts) == 2:
+                kind = parts[0]
+            elif parts[0] == "me" and len(parts) in (1, 2):
+                kind = "me"
+            else:
+                continue
+            if branch in seen:
+                continue
+            seen.add(branch)
+            choices.append({
+                "id": branch,
+                "title": r["label"] or r["title"] or parts[-1],
+                "kind": kind,
+                "note": r["path"],
+            })
+        kind_order = {"projects": 0, "udc": 1, "me": 2, "topics": 3}
+        choices.sort(key=lambda c: (kind_order.get(c["kind"], 9), c["title"].lower()))
+        return choices
+
+    def tasks_list(self, access: Access, state: str | None = None, project: str | None = None,
+                   include_inbox: bool = True) -> dict:
+        """All visible tasks (and optionally raw `tasks/inbox/` captures), sorted by urgency and due date."""
+        rows = [r for r in self.index.all() if self._visible(access, r) and r["status"] != "superseded"]
+        want_state = (state or "").strip().lower() or None
+        want_project = N.normalize_project(project)
+        counts = {"todo": 0, "doing": 0, "done": 0, "cancelled": 0, "open": 0, "inbox": 0}
+        tasks: list[dict] = []
+        inbox: list[dict] = []
+
+        for r in rows:
+            if _is_task_inbox(r["path"]):
+                counts["inbox"] += 1
+                if include_inbox:
+                    text = self.vault.read(r["path"]) or ""
+                    note = N.parse(r["path"], text)
+                    inbox.append({
+                        "path": r["path"], "title": r["title"], "summary": r["summary"],
+                        "body": note.body.strip(), "created": r["created"], "updated": r["updated"],
+                        "by": r["by"], "version": N.version_of(text),
+                    })
+                continue
+            if not _is_task_row(r):
+                continue
+            st = r["task_state"] or "todo"
+            counts[st] = counts.get(st, 0) + 1
+            if st in ("todo", "doing"):
+                counts["open"] += 1
+            if want_state:
+                if want_state == "open" and st not in ("todo", "doing"):
+                    continue
+                if want_state == "closed" and st not in ("done", "cancelled"):
+                    continue
+                if want_state in N.TASK_STATES and st != want_state:
+                    continue
+            proj = r["project"]
+            if want_project:
+                if want_project == "_none":
+                    if proj:
+                        continue
+                elif proj != want_project and not (proj and proj.startswith(want_project + "/")):
+                    continue
+            text = self.vault.read(r["path"]) or ""
+            note = N.parse(r["path"], text)
+            proj_title, proj_note = self._project_info(access, proj)
+            tasks.append({
+                "path": r["path"], "id": r["id"], "title": r["title"], "summary": r["summary"],
+                "state": st, "priority": r["priority"] or "normal",
+                "project": proj, "project_title": proj_title, "project_note": proj_note,
+                "due": r["due"], "tags": json.loads(r["tags"] or "[]"),
+                "created": r["created"], "updated": r["updated"], "by": r["by"],
+                "version": N.version_of(text), "body": note.body.strip(),
+            })
+
+        def task_sort(t: dict):
+            closed = t["state"] in ("done", "cancelled")
+            if closed:
+                return (1, _STATE_ORDER.get(t["state"], 9), 9, "9999-99-99", -(int((t["updated"] or "0000-00-00").replace("-", "") or 0)), t["title"].lower())
+            return (0, _STATE_ORDER.get(t["state"], 1), _PRIORITY_ORDER.get(t["priority"], 2),
+                    t["due"] or "9999-99-99", t["title"].lower())
+
+        tasks.sort(key=task_sort)
+        inbox.sort(key=lambda x: (x["created"] or "", x["updated"] or "", x["path"]), reverse=True)
+        self._log(access, "tasks", detail=f"state={want_state or 'all'} project={want_project or ''}".strip())
+        return {"tasks": tasks, "inbox": inbox, "counts": counts, "projects": self.project_choices(access)}
+
+    def capture_task(self, access: Access, text: str, title: str | None = None) -> WriteResult:
+        """Save a raw quick capture into `tasks/inbox/` for an AI to turn into a structured task later."""
+        if access.write_mode == "none":
+            raise Denied("Your access is read-only.")
+        text = (text or "").strip()
+        if not text:
+            raise BrainError("Write something to capture first.")
+        first = next((l.strip().lstrip("#").strip() for l in text.split("\n") if l.strip()), text[:60])
+        body_line = next((l.strip() for l in text.split("\n") if l.strip() and not l.strip().startswith("#")), first)
+        heading = (title or "").strip() or first[:72]
+        path = self._free_path(f"tasks/inbox/{N.today()}-{N.slug(heading, 44)}.md")
+        meta = {"title": heading, "type": "note", "tags": ["task-inbox"], "summary": body_line[:200]}
+        content = N.Note(path, meta, text + "\n").render()
+        with self.vault.lock:
+            final = self._prepare(access, path, content, None)
+            commit = self.vault.apply({path: final}, f"docs: capture task «{heading}»", access.author)
+        self.index.sync([path])
+        self._log(access, "capture_task", [path])
+        return WriteResult(path, "written", N.version_of(final), commit)
+
+    def _ensure_project_link(self, access: Access, body: str, project: str | None) -> str:
+        proj = N.normalize_project(project)
+        if not proj:
+            return body
+        proj_title, proj_note = self._project_info(access, proj)
+        target = proj_note.removesuffix(".md") if proj_note else f"{proj}/_index"
+        if f"[[{target}" in body or f"[[{proj}" in body:
+            return body
+        link_line = f"Proyecto: [[{target}|{proj_title or proj}]]"
+        lines = body.strip("\n").split("\n") if body.strip() else []
+        if lines and lines[0].startswith("# "):
+            return "\n".join([lines[0], "", link_line, "", *lines[1:]]).strip() + "\n"
+        return (link_line + ("\n\n" + body.strip() if body.strip() else "")).strip() + "\n"
+
+    def save_task(self, access: Access, title: str, body: str = "", project: str | None = None,
+                  state: str = "todo", priority: str = "normal", due: str | None = None,
+                  tags: list[str] | None = None, summary: str | None = None,
+                  path: str | None = None, version: str | None = None,
+                  inbox_note: str | None = None, message: str | None = None) -> dict:
+        """Create or update a structured task in `tasks/`, linked to its project, optionally removing a processed inbox capture."""
+        title = (title or "").strip()
+        if not title:
+            raise BrainError("A task needs a title.")
+        state = (state or "todo").strip().lower()
+        if state not in N.TASK_STATES:
+            raise BrainError(f"state must be one of {', '.join(N.TASK_STATES)}.")
+        priority = (priority or "normal").strip().lower()
+        if priority not in N.PRIORITIES:
+            raise BrainError(f"priority must be one of {', '.join(N.PRIORITIES)}.")
+        due_clean = (due or "").strip() or None
+        if due_clean and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due_clean):
+            raise BrainError("due must be a date in YYYY-MM-DD format.")
+        proj = N.normalize_project(project)
+
+        if path:
+            target_path = check_path(path)
+            if not target_path.startswith("tasks/") or target_path == "tasks/_index.md" or target_path.startswith("tasks/inbox/"):
+                raise BrainError("Tasks live directly under `tasks/` (not `_index.md` or `tasks/inbox/`).")
+            if not target_path.endswith(".md"):
+                target_path += ".md"
+        else:
+            target_path = self._free_path(f"tasks/{N.slug(title, 56)}.md")
+
+        clean_body = (body or "").strip()
+        if not clean_body:
+            clean_body = f"# {title}\n" + (f"\n{summary.strip()}\n" if summary and summary.strip() else "")
+        elif not clean_body.startswith("# "):
+            clean_body = f"# {title}\n\n{clean_body}\n"
+        else:
+            clean_body += "\n"
+        clean_body = self._ensure_project_link(access, clean_body, proj)
+
+        clean_summary = (summary or "").strip()
+        if not clean_summary:
+            for line in clean_body.splitlines():
+                s = line.strip()
+                if s and not s.startswith(("#", "Proyecto:", "---")):
+                    clean_summary = s[:200]
+                    break
+        meta: dict = {"title": title, "type": "task", "state": state, "priority": priority}
+        if proj:
+            meta["project"] = proj
+        if due_clean:
+            meta["due"] = due_clean
+        clean_tags = [str(t).strip() for t in (tags or []) if str(t).strip()]
+        if clean_tags:
+            meta["tags"] = clean_tags
+        if clean_summary:
+            meta["summary"] = clean_summary[:200]
+
+        content = N.Note(target_path, meta, clean_body).render()
+        res = self.write(access, target_path, content, version, message or f"docs: save task «{title}»")
+        deleted_inbox = None
+        if inbox_note and res.status == "written":
+            ibox = self._resolve(access, inbox_note)
+            if _is_task_inbox(ibox) or (ibox.startswith("inbox/") and ibox != "inbox/_index.md"):
+                self.delete(access, ibox, None, f"docs: processed capture into {target_path}")
+                deleted_inbox = ibox
+        return {"task": res.__dict__, "deleted_inbox": deleted_inbox}
+
+    def update_task(self, access: Access, path: str, state: str | None = None, priority: str | None = None,
+                    due=_UNSET, project=_UNSET, title: str | None = None, summary: str | None = None,
+                    body: str | None = None, tags=_UNSET, version: str | None = None,
+                    message: str | None = None) -> WriteResult:
+        """Update specific fields of an existing task note cleanly."""
+        target = self._resolve(access, path)
+        old = self.vault.read(target)
+        if old is None:
+            raise NotFound(f"No task at `{target}`.")
+        note = N.parse(target, old)
+        meta = dict(note.meta)
+        meta.setdefault("type", "task")
+        new_body = note.body
+
+        if title is not None:
+            t_clean = title.strip()
+            if not t_clean:
+                raise BrainError("A task needs a title.")
+            meta["title"] = t_clean
+        if state is not None:
+            st = state.strip().lower()
+            if st not in N.TASK_STATES:
+                raise BrainError(f"state must be one of {', '.join(N.TASK_STATES)}.")
+            meta["state"] = st
+        if priority is not None:
+            pr = priority.strip().lower()
+            if pr not in N.PRIORITIES:
+                raise BrainError(f"priority must be one of {', '.join(N.PRIORITIES)}.")
+            meta["priority"] = pr
+        if due is not _UNSET:
+            due_clean = (due or "").strip() or None
+            if due_clean and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due_clean):
+                raise BrainError("due must be a date in YYYY-MM-DD format.")
+            if due_clean:
+                meta["due"] = due_clean
+            else:
+                meta.pop("due", None)
+        if project is not _UNSET:
+            proj = N.normalize_project(project)
+            if proj:
+                meta["project"] = proj
+            else:
+                meta.pop("project", None)
+        if summary is not None:
+            if summary.strip():
+                meta["summary"] = summary.strip()[:200]
+            else:
+                meta.pop("summary", None)
+        if tags is not _UNSET:
+            clean_tags = [str(t).strip() for t in (tags or []) if str(t).strip()]
+            if clean_tags:
+                meta["tags"] = clean_tags
+            else:
+                meta.pop("tags", None)
+        if body is not None:
+            new_body = body.strip() + "\n" if body.strip() else ""
+        if meta.get("project") and (project is not _UNSET or body is not None):
+            new_body = self._ensure_project_link(access, new_body, meta["project"])
+
+        content = N.Note(target, meta, new_body).render()
+        default_msg = f"docs: mark «{meta.get('title') or note.title}» {meta.get('state')}" if state and body is None and title is None else f"docs: update task «{meta.get('title') or note.title}»"
+        return self.write(access, target, content, version or N.version_of(old), message or default_msg)
 
     def save_session(self, access: Access, topic: str, title: str, summary: str,
                      decisions: list[str] | None = None, positions: list[str] | None = None,

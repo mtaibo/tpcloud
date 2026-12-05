@@ -17,6 +17,7 @@ The owner's second brain. Each folder is a branch, and its `_index.md` says what
 
 - `me/` who the owner is: profile, preferences, history, people
 - `projects/` everything they build, one folder per project
+- `tasks/` actionable tasks and reminders linked to projects, plus `tasks/inbox/` for raw captures
 - `topics/` what they think about, with the history of how their views changed
 - `journal/` dated entries and the log of saved sessions
 - `inbox/` quick captures waiting to be sorted
@@ -64,7 +65,9 @@ and their thinking. Treat it as theirs, not yours.
 ## Where things go
 
 - `me/` the owner: profile, preferences, values, skills, history, people in their life.
-- `projects/<name>/` a project: what it is, how it's built, decisions, what's pending.
+- `projects/<name>/` a project: what it is, how it's built, decisions, architecture.
+- `tasks/` actionable tasks and reminders (one note per task, `type: task`, linked to its project with `project:` and `[[...]]`). Use `save_task` whenever the owner asks to note down something pending, instead of burying it inside a project's `_index.md`.
+- `tasks/inbox/` quick raw text captures written by the owner from the web (or `capture_task`), waiting for an AI to turn them into well-explained tasks in `tasks/` (passing `inbox_note` to `save_task` deletes the processed capture).
 - `topics/<name>/` an interest or a subject they think about; `sessions/` inside it keeps each
   saved conversation, and `_index.md` keeps the timeline of their views.
 - `journal/YYYY/MM/` dated entries.
@@ -89,12 +92,21 @@ A note is a Markdown file. The header between `---` lines is optional, but usefu
 ```yaml
 ---
 title: CPU scheduler
-type: project      # project, topic, person, decision, session, profile, journal, source, rule, note
+type: project      # project, topic, person, decision, session, profile, journal, source, rule, task, note
 tags: [udc, os]
 sensitivity: normal   # public, normal, private, secret
 summary: One line that says what this note is about
 label: Scheduler     # optional: a short name for the graph when the title is long
 ---
+```
+
+For tasks (`tasks/<slug>.md`, `type: task`), also include:
+
+```yaml
+state: todo          # todo, doing, done, cancelled
+priority: normal     # urgent, high, normal, low
+project: projects/tpcloud   # optional branch/note path this task belongs to
+due: 2026-12-11      # optional deadline (YYYY-MM-DD)
 ```
 
 The brain fills in `id`, `created`, `updated` and `by` itself.
@@ -116,6 +128,32 @@ summary: Quick captures waiting to be sorted into the right notes.
 Things saved with `remember`. Sort them into the right notes, then delete them from here.
 """
 
+TASKS = """---
+title: Tasks
+label: Tareas
+type: topic
+summary: Actionable tasks and reminders linked to projects, plus a raw inbox for quick captures.
+---
+
+# Tasks
+
+Every pending task or reminder lives here as its own note (`type: task`) linked to the project or area it belongs to (`project:` in frontmatter and a `[[...]]` link in the body).
+
+Raw quick captures written from the web land in `tasks/inbox/` so any connected AI can turn them into well-explained tasks.
+"""
+
+TASKS_INBOX = """---
+title: Task inbox
+label: Inbox de tareas
+type: topic
+summary: Quick raw captures from the web waiting for an AI to turn them into structured tasks.
+---
+
+# Task inbox
+
+Quick notes written from the Tasks panel (or with `capture_task`). An AI reviews each item, links it to the right project in `tasks/`, and deletes the processed capture.
+"""
+
 
 def seed_files() -> dict[str, str]:
     return {
@@ -123,4 +161,6 @@ def seed_files() -> dict[str, str]:
         "_system/rules.md": RULES,
         "_system/note-format.md": FORMAT,
         "inbox/_index.md": INBOX,
+        "tasks/_index.md": TASKS,
+        "tasks/inbox/_index.md": TASKS_INBOX,
     }

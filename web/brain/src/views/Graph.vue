@@ -61,7 +61,7 @@ const palette = {}
 // Names people read: the note's `label`, else its title tidied up; folders by their `_index` label
 // or title; the top branches by what they are.
 const BRANCH_NAMES = {
-  _system: ['System', 'Sistema'], inbox: ['Inbox', 'Bandeja'], me: ['Me', 'Yo'], projects: ['Projects', 'Proyectos'],
+  _system: ['System', 'Sistema'], inbox: ['Inbox', 'Bandeja'], tasks: ['Tasks', 'Tareas'], me: ['Me', 'Yo'], projects: ['Projects', 'Proyectos'],
   udc: ['University', 'Universidad'], topics: ['Topics', 'Temas'], journal: ['Journal', 'Diario'], sources: ['Sources', 'Fuentes'],
 }
 const cap = s => s ? s[0].toLocaleUpperCase() + s.slice(1) : s
