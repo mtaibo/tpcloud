@@ -6,11 +6,12 @@ use crate::ui;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(name = "tphome", version, about = "Control the house's blinds and lights from the terminal.", styles = crate::help::styles())]
-#[command(after_help = "Examples:\n  tphome                                  every blind and its state\n  tphome --blind B0301 up                 raise it (also: down, stop)\n  tphome --blind B0301 50                 move it to 50 % open (0 closed, 100 open)\n  tphome firmware upload fw.uf2 -v 2.0.4  upload and activate a firmware")]
+#[command(after_help = "Examples:\n  tphome                                  every blind and its state\n  tphome --blind B0301 up                 raise it (also: down, stop)\n  tphome --blind B0301 50                 move it to 50 % open (0 closed, 100 open)\n  tphome firmware upload fw.uf2           interactive firmware upload wizard\n  tphome firmware upload fw.uf2 -v 2.0.4  upload and activate in one command")]
 pub struct HomeCli {
     /// The blind to act on (e.g. B0301); alone, shows its state.
     #[arg(short, long, value_name = "ID")]
@@ -43,28 +44,31 @@ enum HomeCommand {
 enum FirmwareCommand {
     /// List uploaded firmwares.
     List,
-    /// Upload a .uf2 or .bin firmware with its metadata and features (activates it by default).
+    /// Upload a .uf2 or .bin firmware (interactive when run without --version).
     Upload {
         /// Path to the .uf2 (lights) or .bin (blinds) binary.
         file: PathBuf,
-        /// Firmware version in major.minor.patch format (e.g. 2.0.4).
-        #[arg(short, long)]
-        version: String,
+        /// Firmware version in major.minor.patch format (e.g. 2.0.4). Omit for interactive prompts.
+        #[arg(short = 'v', long)]
+        version: Option<String>,
         /// Friendly name (defaults to Lights or Blinds).
-        #[arg(short, long)]
+        #[arg(short = 'n', long)]
         name: Option<String>,
         /// Target group: lights or blinds (auto-detected from extension).
-        #[arg(short, long)]
+        #[arg(short = 't', long)]
         target: Option<String>,
         /// Hardware chip: BK7231N or ESP8266 (auto-detected from extension).
-        #[arg(short, long)]
+        #[arg(short = 'c', long)]
         chip: Option<String>,
         /// Release notes or changelog.
         #[arg(long)]
         notes: Option<String>,
         /// Comma-separated list of features/characteristics (e.g. "1G/2G, UDP+BLE, zero-cross").
-        #[arg(short, long)]
+        #[arg(short = 'f', long)]
         features: Option<String>,
+        /// Ask for metadata interactively even when --version is given.
+        #[arg(short = 'i', long)]
+        interactive: bool,
         /// Upload without marking it as the active firmware for its target.
         #[arg(long)]
         no_activate: bool,
@@ -311,30 +315,192 @@ fn ping_all(api: &Api) -> Result<()> {
     list_blinds(api)
 }
 
+fn valid_version(v: &str) -> bool {
+    let parts: Vec<&str> = v.trim().trim_start_matches(['v', 'V']).split('.').collect();
+    parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.parse::<u8>().is_ok())
+}
+
+fn normalize_version(v: &str) -> String {
+    v.trim().trim_start_matches(['v', 'V']).to_string()
+}
+
+fn detect_version_from_name(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy();
+    let bytes = name.as_bytes();
+    for start in 0..bytes.len() {
+        if !bytes[start].is_ascii_digit() {
+            continue;
+        }
+        if start > 0 && bytes[start - 1].is_ascii_digit() {
+            continue;
+        }
+        let rest = &name[start..];
+        let mut end = 0;
+        for b in rest.bytes() {
+            if b.is_ascii_digit() || b == b'.' {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        let candidate = rest[..end].trim_end_matches('.');
+        if valid_version(candidate) {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
+fn ask_line(label: &str, default: Option<&str>) -> Result<String> {
+    match default {
+        Some(d) if !d.is_empty() => print!("  {label} {}: ", ui::dim(&format!("[{d}]"))),
+        _ => print!("  {label}: "),
+    }
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line)? == 0 {
+        bail!("cancelled");
+    }
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        Ok(default.unwrap_or("").to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
 fn run_firmware(api: &Api, action: Option<FirmwareCommand>) -> Result<()> {
     match action.unwrap_or(FirmwareCommand::List) {
         FirmwareCommand::List => list_firmwares(api),
-        FirmwareCommand::Upload { file, version, name, target, chip, notes, features, no_activate, no_replace } => {
+        FirmwareCommand::Upload { file, version, name, target, chip, notes, features, interactive, no_activate, no_replace } => {
             if !file.is_file() {
                 bail!("file not found: {}", file.display());
             }
-            let activate = if no_activate { "false" } else { "true" };
-            let replace = if no_replace { "false" } else { "true" };
+            let is_uf2 = file.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("uf2"));
+            let is_bin = file.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("bin"));
+            if !is_uf2 && !is_bin {
+                bail!("only .uf2 (lights) or .bin (blinds) files are supported");
+            }
+
+            let prompt_mode = interactive || version.is_none();
+            if prompt_mode && !std::io::stdin().is_terminal() {
+                bail!("missing --version (e.g. -v 2.0.4)");
+            }
+
+            let (final_version, final_name, final_target, final_chip, final_features, final_notes, activate_now) = if prompt_mode {
+                let size_kb = file.metadata().map(|m| (m.len() + 1023) / 1024).unwrap_or(0);
+                let fname = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                println!();
+                ui::step(&format!("Upload {} {}", ui::bold(&fname), ui::dim(&format!("({size_kb} KiB)"))));
+                println!();
+
+                let chosen_target = match target {
+                    Some(t) => t,
+                    None => {
+                        println!("  {} Lights {}", ui::accent("1"), ui::dim("(.uf2 · BK7231N)"));
+                        println!("  {} Blinds {}", ui::accent("2"), ui::dim("(.bin · ESP8266)"));
+                        let idx = ui::key("  Target", 2, if is_uf2 { 0 } else { 1 })?;
+                        if idx == 0 { "lights".to_string() } else { "blinds".to_string() }
+                    }
+                };
+                let target_is_lights = chosen_target.eq_ignore_ascii_case("lights");
+
+                let suggested_ver = version.or_else(|| detect_version_from_name(&file));
+                let chosen_version = loop {
+                    let answer = ask_line("Version (x.y.z)", suggested_ver.as_deref())?;
+                    if valid_version(&answer) {
+                        break normalize_version(&answer);
+                    }
+                    ui::warn("Enter a version as major.minor.patch (e.g. 2.0.4)");
+                };
+
+                let default_name = if target_is_lights { "Lights" } else { "Blinds" };
+                let chosen_name = match name {
+                    Some(n) => n,
+                    None => ask_line("Name", Some(default_name))?,
+                };
+
+                let default_chip = if target_is_lights || is_uf2 { "BK7231N" } else { "ESP8266" };
+                let chosen_chip = match chip {
+                    Some(c) => c,
+                    None => ask_line("Chip", Some(default_chip))?,
+                };
+
+                let chosen_features = match features {
+                    Some(f) => f,
+                    None => ask_line("Features (comma-separated, optional)", None)?,
+                };
+
+                let chosen_notes = match notes {
+                    Some(n) => n,
+                    None => ask_line("Notes (optional)", None)?,
+                };
+
+                let chosen_activate = if no_activate {
+                    false
+                } else {
+                    println!();
+                    println!("  {} Yes, mark as active", ui::accent("1"));
+                    println!("  {} No, keep inactive", ui::accent("2"));
+                    ui::key("  Activate now", 2, 0)? == 0
+                };
+
+                println!();
+                println!(
+                    "  {}  {} v{} {}",
+                    ui::dim("Summary:"),
+                    ui::bold(&chosen_name),
+                    chosen_version,
+                    ui::dim(&format!("({chosen_target} · {chosen_chip}{})", if chosen_activate { " · active" } else { "" })),
+                );
+                if !chosen_features.is_empty() {
+                    println!("  {} {}", ui::dim("Features:"), chosen_features);
+                }
+                if !chosen_notes.is_empty() {
+                    println!("  {}    {}", ui::dim("Notes:"), chosen_notes);
+                }
+                println!();
+                println!("  {} Upload   {} Cancel", ui::accent("1"), ui::accent("2"));
+                if ui::key("  Continue", 2, 0)? != 0 {
+                    println!("  Cancelled.");
+                    return Ok(());
+                }
+                println!();
+
+                (
+                    chosen_version,
+                    Some(chosen_name),
+                    Some(chosen_target),
+                    Some(chosen_chip),
+                    if chosen_features.is_empty() { None } else { Some(chosen_features) },
+                    if chosen_notes.is_empty() { None } else { Some(chosen_notes) },
+                    chosen_activate,
+                )
+            } else {
+                let v = version.unwrap();
+                if !valid_version(&v) {
+                    bail!("invalid version {v:?}: expected major.minor.patch (e.g. 2.0.4)");
+                }
+                (normalize_version(&v), name, target, chip, features, notes, !no_activate)
+            };
+
+            let activate_str = if activate_now { "true" } else { "false" };
+            let replace_str = if no_replace { "false" } else { "true" };
             let mut fields: Vec<(&str, &str)> = vec![
-                ("version", &version),
-                ("activate", activate),
-                ("replace", replace),
+                ("version", &final_version),
+                ("activate", activate_str),
+                ("replace", replace_str),
             ];
-            if let Some(v) = name.as_deref() { fields.push(("name", v)); }
-            if let Some(v) = target.as_deref() { fields.push(("target", v)); }
-            if let Some(v) = chip.as_deref() { fields.push(("chip", v)); }
-            if let Some(v) = notes.as_deref() { fields.push(("notes", v)); }
-            if let Some(v) = features.as_deref() { fields.push(("features", v)); }
+            if let Some(v) = final_name.as_deref() { fields.push(("name", v)); }
+            if let Some(v) = final_target.as_deref() { fields.push(("target", v)); }
+            if let Some(v) = final_chip.as_deref() { fields.push(("chip", v)); }
+            if let Some(v) = final_notes.as_deref() { fields.push(("notes", v)); }
+            if let Some(v) = final_features.as_deref() { fields.push(("features", v)); }
 
             let res = api.post_multipart("/firmware/publish", &fields, "file", &file)?;
             let id = res["id"].as_i64().unwrap_or(0);
             let fw_name = res["name"].as_str().unwrap_or("Firmware");
-            let fw_ver = res["version"].as_str().unwrap_or(&version);
+            let fw_ver = res["version"].as_str().unwrap_or(&final_version);
             let fw_target = res["target"].as_str().unwrap_or("?");
             let fw_chip = res["chip"].as_str().unwrap_or("?");
             let active = res["active"].as_bool() == Some(true);
