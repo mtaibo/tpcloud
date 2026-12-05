@@ -163,8 +163,8 @@ onBeforeUnmount(() => {
   padding: 10px 10px 8px;
   border-radius: 20px;
   background: color-mix(in srgb, var(--cell) 70%, transparent);
-  backdrop-filter: blur(30px) saturate(180%);
   -webkit-backdrop-filter: blur(30px) saturate(180%);
+  backdrop-filter: blur(30px) saturate(180%);
   box-shadow: 0 0 0 0.5px var(--separator), 0 8px 30px rgba(0, 0, 0, 0.06);
 }
 @media (prefers-color-scheme: dark) {
@@ -247,16 +247,17 @@ onBeforeUnmount(() => {
   z-index: 300;
   width: 228px;
   padding: 6px;
-  border-radius: 14px;
-  background: var(--glass-strong);
-  backdrop-filter: blur(30px) saturate(190%);
-  -webkit-backdrop-filter: blur(30px) saturate(190%);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.2), 0 0 0 0.5px rgba(0, 0, 0, 0.12), inset 0 0.5px 0 var(--glass-edge);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.66);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  backdrop-filter: blur(28px) saturate(190%);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.1), inset 0 0.5px 0 var(--glass-edge);
   transform-origin: bottom left;
 }
 @media (prefers-color-scheme: dark) {
   .user-menu {
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+    background: rgba(44, 44, 46, 0.56);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5), 0 0 0 0.5px rgba(255, 255, 255, 0.14), inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
   }
 }
 .um-item {

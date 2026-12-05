@@ -78,8 +78,8 @@ onBeforeUnmount(() => {
   padding: 6px;
   border-radius: 14px;
   background: var(--glass-strong);
-  backdrop-filter: blur(30px) saturate(190%);
   -webkit-backdrop-filter: blur(30px) saturate(190%);
+  backdrop-filter: blur(30px) saturate(190%);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.2), 0 0 0 0.5px rgba(0, 0, 0, 0.12), inset 0 0.5px 0 var(--glass-edge);
   transform-origin: top left;
 }
