@@ -44,20 +44,13 @@ const cloneChannel = b => ({
     scene_id:  b.scene_id ? Number(b.scene_id) : null,
 })
 
-function effectiveRelay(ch) {
-    const role = Number(ch.role)
-    if (role === 1) return Number(ch.relay_idx) === 255 ? Number(ch.channel) : Number(ch.relay_idx)
-    if (role === 2 && Number(ch.channel) === 0 && Number(ch.relay_idx) === 0) return 0
-    return 255
-}
-
 function channelEquals(a, b) {
     if (!a || !b) return false
     return (
         a.name === b.name &&
         (a.light_id || '') === (b.light_id || '') &&
         Number(a.role) === Number(b.role) &&
-        effectiveRelay(a) === effectiveRelay(b) &&
+        (Number(a.role) !== 1 || Number(a.relay_idx) === Number(b.relay_idx)) &&
         (Number(a.role) !== 1 || Number(a.power_on) === Number(b.power_on)) &&
         !!a.locked === !!b.locked &&
         (a.scene_id || null) === (b.scene_id || null)
@@ -155,9 +148,7 @@ export function useDeviceDetail() {
             list.push(cloneChannel({
                 ...b,
                 channel: ch,
-                relay_idx: b.role === 1
-                    ? (b.relay_idx === 255 ? ch : (b.relay_idx ?? ch))
-                    : (b.role === 2 && ch === 0 && b.relay_idx === 0 ? 0 : 255),
+                relay_idx: b.role === 1 ? (b.relay_idx === 255 ? ch : (b.relay_idx ?? ch)) : ch,
             }))
         }
         channelForms.value = list
@@ -302,7 +293,7 @@ export function useDeviceDetail() {
                 name:      chForm.name ?? '',
                 light_id:  chForm.light_id || null,
                 role,
-                relay_idx: effectiveRelay({ ...chForm, role }),
+                relay_idx: role === 1 ? Number(chForm.relay_idx) : 255,
                 power_on:  Number(chForm.power_on),
                 locked:    !!chForm.locked,
                 scene_id:  chForm.scene_id ? Number(chForm.scene_id) : null,
@@ -313,9 +304,9 @@ export function useDeviceDetail() {
     async function saveChannels() {
         if (!channelsChanged.value) return
         const payload = buildChannelsPayload(channelForms.value)
-        const activeRelays = payload.filter(b => b.role !== 0 && b.relay_idx !== 255)
-        if (activeRelays.length === 2 && activeRelays[0].relay_idx === activeRelays[1].relay_idx) {
-            toast(t('Both buttons cannot share the same physical relay.', 'Los dos botones no pueden usar el mismo relé físico.'), 'warning')
+        const masters = payload.filter(b => b.role === 1 && b.relay_idx !== 255)
+        if (masters.length === 2 && masters[0].relay_idx === masters[1].relay_idx) {
+            toast(t('Both primary buttons cannot share the same physical relay.', 'Los dos botones principales no pueden usar el mismo relé físico.'), 'warning')
             return
         }
         savingChannels.value = true
@@ -367,24 +358,43 @@ export function useDeviceDetail() {
         }
     }
 
-    // Enables Relay 1 (P24) as LED-only mirror for Button 1 in multi-way mode on Bseed 2G
-    // when terminal L1 is unwired and no other channel uses Relay 1.
-    async function enableSatelliteLedRelay() {
-        if (channelForms.value.length < 2 || fixingRelays.value) return
+    // Alternates Primary/Multi-way on a Bseed 2G so Button 1 is Primary (R1) and Button 2 is Multi-way (P22).
+    // Requires physical rewiring (moving the lamp wire to terminal L1 on this switch) first.
+    async function applyMultiWayFix(plan) {
+        if (!plan || channelForms.value.length < 2 || fixingRelays.value) return
+
+        const msg = plan.kind === 'local-move'
+            ? t(
+                `Before applying, cut power at the breaker and move the lamp wire of “${plan.lightName}” from terminal L2 to L1 on this switch. Applying swaps the buttons so “${plan.lightName}” is Primary (R1) on Button 1 and “${plan.otherLightName}” is Multi-way on Button 2 (P22).`,
+                `Antes de aplicar, baja el automático y mueve el cable de «${plan.lightName}» del borne L2 al borne L1 en este interruptor. Al aplicar, se intercambiarán los botones para dejar «${plan.lightName}» como Principal (R1) en el Botón 1 y «${plan.otherLightName}» como Conmutada en el Botón 2 (P22).`
+            )
+            : t(
+                `Before applying, cut power at the breaker and move the lamp wire of “${plan.lightName}” from terminal ${plan.masterTerminal} of ${plan.masterSwitchName} (${plan.masterSwitchId}) to terminal L1 of this switch. Applying makes this switch Primary (R1) on Button 1 and automatically switches ${plan.masterSwitchName} to Multi-way.`,
+                `Antes de aplicar, baja el automático y mueve el cable de «${plan.lightName}» del borne ${plan.masterTerminal} de ${plan.masterSwitchName} (${plan.masterSwitchId}) al borne L1 de este interruptor. Al aplicar, este interruptor pasará a Principal (R1) en el Botón 1 y ${plan.masterSwitchName} cambiará automáticamente a Conmutada.`
+            )
+
         const ok = await confirmAction(
-            t('Use Relay 1 for Button 1’s LED?', '¿Usar el Relé 1 para el LED del Botón 1?'),
-            t(
-                'Only enable this if no lamp wire is connected to terminal L1 on this switch. Relay 1 will click in sync with the multi-way light so Button 1’s blue LED matches.',
-                'Actívalo solo si no hay ningún cable de lámpara conectado al borne L1 de este interruptor. El Relé 1 hará clic sincronizado con la luz conmutada para que el LED azul del Botón 1 coincida.'
-            ),
-            t('Use Relay 1 for LED', 'Usar Relé 1 para LED')
+            t('Did you move the lamp wire?', '¿Has movido ya el cable de la lámpara?'),
+            msg,
+            t('I moved the wire · Apply', 'Ya moví el cable · Aplicar')
         )
         if (!ok) return
 
         fixingRelays.value = true
         try {
-            const nextForms = channelForms.value.map(cloneChannel)
-            nextForms[0].relay_idx = 0
+            const [old0, old1] = channelForms.value.map(cloneChannel)
+            let nextForms
+            if (plan.kind === 'local-move' || plan.pickChannel === 1) {
+                nextForms = [
+                    { ...old1, channel: 0, role: 1, relay_idx: 0 },
+                    { ...old0, channel: 1, role: old0.role, relay_idx: 255 },
+                ]
+            } else {
+                nextForms = [
+                    { ...old0, channel: 0, role: 1, relay_idx: 0 },
+                    { ...old1, channel: 1, role: old1.role, relay_idx: 255 },
+                ]
+            }
 
             const id = selectedDevice.value.id
             await api.putSwitchChannels(id, buildChannelsPayload(nextForms))
@@ -394,10 +404,10 @@ export function useDeviceDetail() {
                 selectedDevice.value = { id, ...updated, category: 'switches' }
                 syncSwitchForms(selectedDevice.value)
             }
-            toast(t('LED 1 synced via Relay 1', 'LED 1 sincronizado con el Relé 1'))
+            toast(t('Updated to Primary (B1) + Multi-way (B2)', 'Actualizado a Principal (B1) + Conmutada (B2)'))
         } catch (e) {
-            console.error('TPHome - Satellite LED relay error:', e)
-            toast(e.response?.data?.detail ?? t('Couldn’t enable LED relay', 'No se pudo activar el relé para LED'), 'warning')
+            console.error('TPHome - Multi-way fix error:', e)
+            toast(e.response?.data?.detail ?? t('Couldn’t apply fix', 'No se pudo aplicar el cambio'), 'warning')
         } finally {
             fixingRelays.value = false
         }
@@ -483,6 +493,6 @@ export function useDeviceDetail() {
         prefsChanged, mapChanged,
         formatPrefDisplay, startEditPref, applyPresetPins,
         open, close, ping, getInfo, reboot, toggleLock, resetPosition, deleteDevice,
-        savePrefs, saveMap, saveSwitchMeta, saveChannels, fixSwappedRelays, enableSatelliteLedRelay, savePins, flashFirmware,
+        savePrefs, saveMap, saveSwitchMeta, saveChannels, fixSwappedRelays, applyMultiWayFix, savePins, flashFirmware,
     }
 }

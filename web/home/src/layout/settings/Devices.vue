@@ -98,7 +98,7 @@ const {
     applyPresetPins,
     open: openDevice, close: closeDevice,
     ping, getInfo, reboot, toggleLock, resetPosition, deleteDevice,
-    savePrefs, saveMap, saveSwitchMeta, saveChannels, fixSwappedRelays, enableSatelliteLedRelay, savePins, flashFirmware,
+    savePrefs, saveMap, saveSwitchMeta, saveChannels, fixSwappedRelays, applyMultiWayFix, savePins, flashFirmware,
 } = useDeviceDetail()
 
 watch(pendingDeviceId, id => {
@@ -150,40 +150,91 @@ const hasSwappedRelays = computed(() => {
         || (Number(ch1?.role) === 1 && Number(ch1?.relay_idx) === 0)
 })
 
-const canUseSatelliteLedRelay = computed(() => {
-    if (!isSwitch.value || channelForms.value.length < 2) return false
-    const [ch0, ch1] = channelForms.value
-    const r1Taken = Number(ch1?.role) === 1 && Number(ch1?.relay_idx) === 0
-    return Number(ch0?.role) === 2 && !!ch0?.light_id && !r1Taken
+const hasMultiWayOnButton1 = computed(() => {
+    if (!isSwitch.value || channelForms.value.length < 2 || hasSwappedRelays.value) return false
+    const ch0 = channelForms.value[0]
+    return Number(ch0?.role) === 2 && !!ch0?.light_id
 })
 
-const needsMultiWayLedFix = computed(() =>
-    canUseSatelliteLedRelay.value && Number(channelForms.value[0]?.relay_idx) !== 0
-)
+// Computes the exact hardware + software plan to fix a Bseed 2G whose Button 1 is Multi-way:
+// - 'local-move': Button 2 is already Primary (R2) -> move L2 -> L1 on this switch and swap B1 <-> B2.
+// - 'promote-from-master': Both buttons are Multi-way (or B2 is Off) -> move one lamp's wire from its
+//   current master switch to L1 here and promote it to Primary (R1) on Button 1, demoting the master to Multi-way.
+const multiWayFixPlan = computed(() => {
+    if (!hasMultiWayOnButton1.value) return null
+    const [ch0, ch1] = channelForms.value
+
+    if (Number(ch1?.role) === 1 && ch1?.light_id) {
+        return {
+            kind:           'local-move',
+            pickChannel:    1,
+            lightId:        ch1.light_id,
+            lightName:      lightName(ch1.light_id),
+            otherLightName: lightName(ch0.light_id),
+        }
+    }
+
+    const candidates = [ch0, ch1]
+        .filter(c => Number(c?.role) === 2 && c?.light_id)
+        .map(c => {
+            const masterInfo = store.storage.lights?.[c.light_id]?.master
+            const masterSw = masterInfo?.switch_id ? store.storage.switches?.[masterInfo.switch_id] : null
+            if (!masterSw || masterSw.id === selectedDevice.value?.id) return null
+            const masterBinding = (masterSw.bindings ?? []).find(b => b.channel === masterInfo.channel)
+            const masterRelayIdx = masterBinding && masterBinding.relay_idx !== 255
+                ? Number(masterBinding.relay_idx)
+                : Number(masterInfo.channel ?? 0)
+            // Prefer demoting channel 1 on a 2G master (leaves master as Primary B1 + Multi-way B2 -> 0 warnings)
+            // or a 1G master (1G has an independent LED pin on P20 -> 0 warnings).
+            const score = Number(masterSw.channels ?? 1) === 1
+                ? 2
+                : (Number(masterInfo.channel) === 1 ? 3 : 1)
+            return {
+                kind:             'promote-from-master',
+                score,
+                pickChannel:      c.channel,
+                lightId:          c.light_id,
+                lightName:        lightName(c.light_id),
+                masterSwitchId:   masterSw.id,
+                masterSwitchName: masterSw.name || masterSw.id,
+                masterTerminal:   `L${masterRelayIdx + 1}`,
+                masterClean:      score >= 2,
+            }
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.score - a.score)
+
+    return candidates[0] ?? null
+})
 
 const hardwareLedWarning = computed(() => {
     if (!isSwitch.value || channelForms.value.length < 2) return ''
     if (hasSwappedRelays.value) {
         return t(
-            'Hardware note (Bseed 2G): Button 1’s LED is physically tied to Relay 1 (P24). With swapped relays, LED 1 follows Relay 1 rather than Button 1.',
-            'Nota de hardware (Bseed 2G): el LED del Botón 1 está ligado físicamente al Relé 1 (P24). Con los relés invertidos, el LED 1 sigue al Relé 1 en vez de al Botón 1.'
+            'Hardware note (Bseed 2G): Button 1’s LED is physically tied to Relay 1 (P24). With swapped relays, LED 1 follows Relay 1 rather than Button 1. You can fix this in software (no rewiring needed; swaps Button 1 ↔ Button 2) or physically swap terminals L1 ↔ L2.',
+            'Nota de hardware (Bseed 2G): el LED del Botón 1 está ligado físicamente al Relé 1 (P24). Con los relés invertidos, el LED 1 sigue al Relé 1 en vez de al Botón 1. Puedes corregirlo por software (sin tocar cables; intercambia Botón 1 ↔ Botón 2) o cruzar físicamente los bornes L1 ↔ L2.'
         )
     }
-    if (needsMultiWayLedFix.value) {
+    if (hasMultiWayOnButton1.value) {
+        const plan = multiWayFixPlan.value
+        if (plan?.kind === 'local-move') {
+            return t(
+                `Hardware note (Bseed 2G): Button 1’s LED is wired to Relay 1 (P24), so Button 1 cannot show status LED in multi-way mode. Rewiring required: move “${plan.lightName}” from terminal L2 to L1 on this switch, then apply the fix so Button 1 is Primary (R1) and Button 2 is Multi-way (P22).`,
+                `Nota de hardware (Bseed 2G): el LED del Botón 1 va conectado físicamente al Relé 1 (P24), así que el Botón 1 no enciende LED en modo conmutada. Requiere cambiar cableado: mueve el cable de «${plan.lightName}» del borne L2 al borne L1 en este interruptor y después aplica el cambio para dejar Botón 1 en Principal (R1) y Botón 2 en Conmutada (P22).`
+            )
+        }
+        if (plan?.kind === 'promote-from-master') {
+            return t(
+                `Hardware note (Bseed 2G): Button 1’s LED is wired to Relay 1 (P24), so Button 1 cannot show status LED in multi-way mode. Rewiring required: move the lamp wire of “${plan.lightName}” from terminal ${plan.masterTerminal} of ${plan.masterSwitchName} (${plan.masterSwitchId}) to terminal L1 of this switch, then apply the fix to alternate Primary (B1) + Multi-way (B2) on both switches.`,
+                `Nota de hardware (Bseed 2G): el LED del Botón 1 va conectado físicamente al Relé 1 (P24), así que el Botón 1 no enciende LED en modo conmutada. Requiere cambiar cableado: mueve el cable de «${plan.lightName}» del borne ${plan.masterTerminal} de ${plan.masterSwitchName} (${plan.masterSwitchId}) al borne L1 de este interruptor y después aplica el cambio para alternar Principal (B1) + Conmutada (B2) en ambos interruptores.`
+            )
+        }
         return t(
-            'Hardware note (Bseed 2G): Button 1’s LED is wired to Relay 1 (P24), so Button 1 cannot show status LED in multi-way mode unless Relay 1 is used to mirror the LED (only if terminal L1 is unwired).',
-            'Nota de hardware (Bseed 2G): el LED del Botón 1 va conectado físicamente al Relé 1 (P24), así que el Botón 1 no enciende LED en modo conmutada salvo que se use el Relé 1 para reflejar el LED (solo si el borne L1 está libre).'
+            'Hardware note (Bseed 2G): Button 1’s LED is wired to Relay 1 (P24), so Button 1 cannot show status LED in multi-way mode. Put the multi-way light on Button 2 (P22) if you want status LED feedback.',
+            'Nota de hardware (Bseed 2G): el LED del Botón 1 va conectado físicamente al Relé 1 (P24), así que el Botón 1 no enciende LED en modo conmutada. Si quieres LED de estado, pon la conmutada en el Botón 2 (P22).'
         )
     }
     return ''
-})
-
-const satelliteLedRelayOn = computed({
-    get: () => Number(activeForm.value?.relay_idx) === 0,
-    set: (val) => {
-        if (!activeForm.value) return
-        activeForm.value.relay_idx = val ? 0 : 255
-    },
 })
 
 function onTargetLightChanged(ch) {
@@ -213,12 +264,6 @@ function buttonExplanation(ch) {
         return t(`Drives Relay ${Number(ch.relay_idx) + 1} to switch “${name}” directly.${satNote}`, `Acciona el Relé ${Number(ch.relay_idx) + 1} para controlar «${name}» directamente.${satNote}`)
     }
     const masterId = light?.master?.switch_id
-    const ledMirror = ch.channel === 0 && Number(ch.relay_idx) === 0
-    if (ledMirror) {
-        return masterId && masterId !== selectedDevice.value?.id
-            ? t(`Multi-way button: toggles “${name}” wirelessly via ${masterId} and mirrors LED 1 using Relay 1 (terminal L1 must be unwired).`, `Conmutada: enciende y apaga «${name}» a través de ${masterId} y refleja el LED 1 usando el Relé 1 (borne L1 sin cable).`)
-            : t(`Multi-way button: sends commands to the primary switch of “${name}” and mirrors LED 1 using Relay 1.`, `Conmutada: envía órdenes al interruptor principal de «${name}» y refleja el LED 1 usando el Relé 1.`)
-    }
     return masterId && masterId !== selectedDevice.value?.id
         ? t(`Multi-way button: toggles “${name}” wirelessly via ${masterId} without using a local relay.`, `Conmutada: enciende y apaga «${name}» a través de ${masterId} sin usar relé local.`)
         : t(`Multi-way button: sends commands to the primary switch of “${name}”.`, `Conmutada: envía órdenes al interruptor principal de «${name}».`)
@@ -327,7 +372,6 @@ function setPref(key, raw) {
                                         <div class="pad-top">
                                             <span class="pad-num">{{ t(`Button ${ch.channel + 1}`, `Botón ${ch.channel + 1}`) }}</span>
                                             <span v-if="ch.role === 1 && channelForms.length === 2" class="pad-relay">R{{ Number(ch.relay_idx) + 1 }}</span>
-                                            <span v-else-if="ch.role === 2 && ch.channel === 0 && Number(ch.relay_idx) === 0 && channelForms.length === 2" class="pad-relay">R1 LED</span>
                                             <Lock v-if="ch.locked" :size="13" :stroke-width="2.4" class="pad-lock" />
                                         </div>
                                         <span class="pad-ring"><Lightbulb :size="20" :stroke-width="2" /></span>
@@ -355,20 +399,24 @@ function setPref(key, raw) {
                                         <Spinner v-if="fixingRelays" :size="14" style="color: currentColor" />
                                         <template v-else>
                                             <ArrowLeftRight :size="14" :stroke-width="2.2" />
-                                            <span>{{ t('Fix error (swap buttons & relays)', 'Corregir error (intercambiar botones y relés)') }}</span>
+                                            <span>{{ t('Fix error (no rewiring · swap buttons & relays)', 'Corregir error (sin tocar cables · intercambiar botones y relés)') }}</span>
                                         </template>
                                     </button>
                                     <button
-                                        v-else-if="needsMultiWayLedFix"
+                                        v-else-if="multiWayFixPlan"
                                         type="button"
                                         class="hw-warn-btn"
                                         :disabled="fixingRelays"
-                                        @click="enableSatelliteLedRelay()"
+                                        @click="applyMultiWayFix(multiWayFixPlan)"
                                     >
                                         <Spinner v-if="fixingRelays" :size="14" style="color: currentColor" />
                                         <template v-else>
-                                            <Lightbulb :size="14" :stroke-width="2.2" />
-                                            <span>{{ t('Fix error (use Relay 1 for LED 1)', 'Corregir error (usar Relé 1 para el LED 1)') }}</span>
+                                            <ArrowLeftRight :size="14" :stroke-width="2.2" />
+                                            <span>
+                                                {{ multiWayFixPlan.kind === 'local-move'
+                                                    ? t('Fix error (requires moving cable L2 → L1)', 'Corregir error (requiere mover cable L2 → L1)')
+                                                    : t(`Fix error (requires moving cable ${multiWayFixPlan.masterTerminal} → L1)`, `Corregir error (requiere mover cable ${multiWayFixPlan.masterTerminal} → L1)`) }}
+                                            </span>
                                         </template>
                                     </button>
                                 </div>
@@ -399,16 +447,6 @@ function setPref(key, raw) {
                                         <span class="seg-label">{{ t('After power cut', 'Tras corte de luz') }}</span>
                                         <Segmented v-model="activeForm.power_on" :options="powerOnOptions" />
                                     </div>
-                                    <ListRow
-                                        v-if="activeForm.channel === 0 && canUseSatelliteLedRelay"
-                                        :title="t('Use Relay 1 for LED 1', 'Usar Relé 1 para el LED 1')"
-                                        :subtitle="t('Mirrors multi-way state on LED 1 (only if terminal L1 is unwired; requires firmware v2.1.1+)', 'Refleja la conmutada en el LED 1 (solo si el borne L1 está libre; requiere firmware v2.1.1+)')"
-                                        small-subtitle
-                                    >
-                                        <template #trailing>
-                                            <Toggle v-model="satelliteLedRelayOn" :label="t('Use Relay 1 for LED 1', 'Usar Relé 1 para el LED 1')" />
-                                        </template>
-                                    </ListRow>
                                     <ListRow
                                         :title="t('Hold 2 s (scene)', 'Mantener 2 s (escena)')"
                                         :subtitle="activeForm.scene_id ? t('Red LED lights at 2 s; release runs scene without toggling this light.', 'A los 2 s se enciende el LED rojo; al soltar lanza la escena sin tocar esta luz.') : ''"
@@ -756,11 +794,13 @@ function setPref(key, raw) {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 32px;
-    padding: 0 13px;
+    min-height: 32px;
+    padding: 6px 13px;
     border-radius: 999px;
     font-size: 13px;
     font-weight: 600;
+    line-height: 1.25;
+    text-align: left;
     color: #fff;
     background: var(--orange);
     transition: opacity 0.15s, transform 0.15s;
