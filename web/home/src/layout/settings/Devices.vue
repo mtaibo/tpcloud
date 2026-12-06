@@ -91,14 +91,14 @@ const {
     firmwareList, selectedFirmware,
     savingPrefs, savingMap, flashingFirmware,
     switchName, switchChannels, switchModelChanged, switchMetaChanged, savingSwitch,
-    activeChannel, channelForms, channelsChanged, savingChannels, swappingRelays,
+    activeChannel, channelForms, channelsChanged, savingChannels, fixingRelays,
     showPins, savingPins, pinsForm,
     prefLabels, mapLabels, timeKeys, percentKeys,
     prefsChanged, mapChanged,
     applyPresetPins,
     open: openDevice, close: closeDevice,
     ping, getInfo, reboot, toggleLock, resetPosition, deleteDevice,
-    savePrefs, saveMap, saveSwitchMeta, saveChannels, swapRelays, savePins, flashFirmware,
+    savePrefs, saveMap, saveSwitchMeta, saveChannels, fixSwappedRelays, savePins, flashFirmware,
 } = useDeviceDetail()
 
 watch(pendingDeviceId, id => {
@@ -135,11 +135,6 @@ const roleOptions = computed(() => [
     { value: 0, label: t('Off', 'Sin usar') },
 ])
 
-const relayOptions = computed(() => [
-    { value: 0, label: t('Relay 1', 'Relé 1') },
-    { value: 1, label: t('Relay 2', 'Relé 2') },
-])
-
 const powerOnOptions = computed(() => [
     { value: 2, label: t('Last', 'Último') },
     { value: 0, label: t('Off', 'Apagada') },
@@ -148,27 +143,26 @@ const powerOnOptions = computed(() => [
 
 const activeForm = computed(() => channelForms.value[activeChannel.value] ?? null)
 
-const canSwapRelays = computed(() =>
-    channelForms.value.length >= 2 &&
-    channelForms.value.some(c => Number(c.role) === 1 && c.light_id)
-)
+const hasSwappedRelays = computed(() => {
+    if (!isSwitch.value || channelForms.value.length < 2) return false
+    const [ch0, ch1] = channelForms.value
+    return (Number(ch0?.role) === 1 && Number(ch0?.relay_idx) === 1)
+        || (Number(ch1?.role) === 1 && Number(ch1?.relay_idx) === 0)
+})
 
 const hardwareLedWarning = computed(() => {
     if (!isSwitch.value || channelForms.value.length < 2) return ''
+    if (hasSwappedRelays.value) {
+        return t(
+            'Hardware note (Bseed 2G): Button 1’s LED is physically tied to Relay 1 (P24). With swapped relays, LED 1 follows Relay 1 rather than Button 1.',
+            'Nota de hardware (Bseed 2G): el LED del Botón 1 está ligado físicamente al Relé 1 (P24). Con los relés invertidos, el LED 1 sigue al Relé 1 en vez de al Botón 1.'
+        )
+    }
     const ch0 = channelForms.value[0]
-    const ch1 = channelForms.value[1]
     if (ch0 && Number(ch0.role) === 2 && ch0.light_id) {
         return t(
             'Hardware note (Bseed 2G): Button 1’s LED is wired to Relay 1 (P24), so Button 1 cannot show status LED in multi-way mode. Put the multi-way light on Button 2 (P22) if you want status LED feedback.',
             'Nota de hardware (Bseed 2G): el LED del Botón 1 va conectado por pista física al Relé 1 (P24), así que el Botón 1 no enciende LED en modo conmutada. Si quieres LED de estado, pon la conmutada en el Botón 2 (P22).'
-        )
-    }
-    const swapped = (ch0 && Number(ch0.role) === 1 && Number(ch0.relay_idx) === 1)
-        || (ch1 && Number(ch1.role) === 1 && Number(ch1.relay_idx) === 0)
-    if (swapped) {
-        return t(
-            'Hardware note (Bseed 2G): Button 1’s LED is physically tied to Relay 1 (P24). With swapped relays, LED 1 follows Relay 1 rather than Button 1.',
-            'Nota de hardware (Bseed 2G): el LED del Botón 1 está ligado físicamente al Relé 1 (P24). Con los relés invertidos, el LED 1 sigue al Relé 1 en vez de al Botón 1.'
         )
     }
     return ''
@@ -291,16 +285,6 @@ function setPref(key, raw) {
                             <section v-if="channelForms.length" class="section">
                                 <div class="section-header">
                                     <span>{{ t('Buttons', 'Botones') }}</span>
-                                    <button
-                                        v-if="canSwapRelays"
-                                        type="button"
-                                        class="btn-plain swap-btn"
-                                        :disabled="swappingRelays"
-                                        @click="swapRelays()"
-                                    >
-                                        <ArrowLeftRight :size="14" :stroke-width="2.2" />
-                                        <span>{{ t('Swap relays', 'Invertir relés') }}</span>
-                                    </button>
                                 </div>
 
                                 <div class="faceplate" :class="{ dual: channelForms.length === 2 }">
@@ -334,7 +318,22 @@ function setPref(key, raw) {
                                         </span>
                                     </button>
                                 </div>
-                                <p v-if="hardwareLedWarning" class="hw-warn">{{ hardwareLedWarning }}</p>
+                                <div v-if="hardwareLedWarning" class="hw-warn">
+                                    <p>{{ hardwareLedWarning }}</p>
+                                    <button
+                                        v-if="hasSwappedRelays"
+                                        type="button"
+                                        class="hw-warn-btn"
+                                        :disabled="fixingRelays"
+                                        @click="fixSwappedRelays()"
+                                    >
+                                        <Spinner v-if="fixingRelays" :size="14" style="color: currentColor" />
+                                        <template v-else>
+                                            <ArrowLeftRight :size="14" :stroke-width="2.2" />
+                                            <span>{{ t('Fix error (swap buttons & relays)', 'Corregir error (intercambiar botones y relés)') }}</span>
+                                        </template>
+                                    </button>
+                                </div>
                             </section>
 
                             <template v-if="activeForm">
@@ -357,10 +356,6 @@ function setPref(key, raw) {
                                     <div class="row seg-block">
                                         <span class="seg-label">{{ t('Mode', 'Modo') }}</span>
                                         <Segmented v-model="activeForm.role" :options="roleOptions" />
-                                    </div>
-                                    <div v-if="activeForm.role === 1 && channelForms.length >= 2" class="row seg-block">
-                                        <span class="seg-label">{{ t('Physical relay', 'Relé físico') }}</span>
-                                        <Segmented v-model="activeForm.relay_idx" :options="relayOptions" />
                                     </div>
                                     <div v-if="activeForm.role === 1" class="row seg-block">
                                         <span class="seg-label">{{ t('After power cut', 'Tras corte de luz') }}</span>
@@ -632,8 +627,6 @@ function setPref(key, raw) {
 .seg-block .segmented { width: 100%; }
 .seg-label { font-size: 13px; font-weight: 600; color: var(--label-2); }
 
-.swap-btn { display: inline-flex; align-items: center; gap: 5px; font-size: 14px; font-weight: 600; }
-
 .faceplate {
     display: grid;
     grid-template-columns: 1fr;
@@ -697,15 +690,36 @@ function setPref(key, raw) {
     white-space: nowrap;
 }
 .hw-warn {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
     margin: 10px 4px 0;
-    padding: 10px 12px;
-    border-radius: 14px;
+    padding: 12px 14px;
+    border-radius: 16px;
     font-size: 12.5px;
     line-height: 1.4;
     color: var(--orange);
     background: color-mix(in srgb, var(--orange) 10%, var(--cell));
     box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--orange) 30%, var(--separator));
 }
+.hw-warn p { margin: 0; }
+.hw-warn-btn {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 13px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--orange);
+    transition: opacity 0.15s, transform 0.15s;
+}
+.hw-warn-btn:hover { opacity: 0.9; }
+.hw-warn-btn:active { transform: scale(0.97); }
+.hw-warn-btn:disabled { opacity: 0.55; }
 .row-select {
     max-width: 185px;
     padding: 6px 10px;

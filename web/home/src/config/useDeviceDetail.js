@@ -83,7 +83,7 @@ export function useDeviceDetail() {
     const channelForms         = ref([])
     const originalChannels     = ref([])
     const savingChannels       = ref(false)
-    const swappingRelays       = ref(false)
+    const fixingRelays         = ref(false)
     const showPins             = ref(false)
     const savingPins           = ref(false)
     const pinsForm             = reactive(pinsToForm(SWITCH_PRESETS[1].pins))
@@ -328,14 +328,18 @@ export function useDeviceDetail() {
         }
     }
 
-    // Atomically swaps physical relay assignment between Button 1 and Button 2 on a 2G switch.
-    async function swapRelays() {
-        if (channelForms.value.length < 2 || swappingRelays.value) return
-        swappingRelays.value = true
+    // Fixes swapped relays on a 2G switch by swapping Button 1 and Button 2's assignments
+    // and aligning each button with its native physical relay (B1 -> R1, B2 -> R2),
+    // keeping each physical relay on the same lamp while restoring LED 1/2 parity.
+    async function fixSwappedRelays() {
+        if (channelForms.value.length < 2 || fixingRelays.value) return
+        fixingRelays.value = true
         try {
-            const nextForms = channelForms.value.map(cloneChannel)
-            nextForms[0].relay_idx = Number(nextForms[0].relay_idx) === 0 ? 1 : 0
-            nextForms[1].relay_idx = Number(nextForms[1].relay_idx) === 1 ? 0 : 1
+            const [old0, old1] = channelForms.value.map(cloneChannel)
+            const nextForms = [
+                { ...old1, channel: 0, relay_idx: 0 },
+                { ...old0, channel: 1, relay_idx: 1 },
+            ]
 
             const id = selectedDevice.value.id
             await api.putSwitchChannels(id, buildChannelsPayload(nextForms))
@@ -345,12 +349,12 @@ export function useDeviceDetail() {
                 selectedDevice.value = { id, ...updated, category: 'switches' }
                 syncSwitchForms(selectedDevice.value)
             }
-            toast(t('Relays swapped', 'Relés invertidos'))
+            toast(t('Buttons and relays fixed', 'Botones y relés corregidos'))
         } catch (e) {
-            console.error('TPHome - Swap relays error:', e)
-            toast(e.response?.data?.detail ?? t('Couldn’t swap relays', 'No se pudieron invertir los relés'), 'warning')
+            console.error('TPHome - Fix relays error:', e)
+            toast(e.response?.data?.detail ?? t('Couldn’t fix button mapping', 'No se pudo corregir la asignación'), 'warning')
         } finally {
-            swappingRelays.value = false
+            fixingRelays.value = false
         }
     }
 
@@ -428,12 +432,12 @@ export function useDeviceDetail() {
         firmwareList, selectedFirmware,
         savingPrefs, savingMap, flashingFirmware, focusedPrefKey,
         switchName, switchChannels, switchModelChanged, switchMetaChanged, savingSwitch,
-        activeChannel, channelForms, channelsChanged, savingChannels, swappingRelays,
+        activeChannel, channelForms, channelsChanged, savingChannels, fixingRelays,
         showPins, savingPins, pinsForm,
         prefLabels, mapLabels, timeKeys, percentKeys,
         prefsChanged, mapChanged,
         formatPrefDisplay, startEditPref, applyPresetPins,
         open, close, ping, getInfo, reboot, toggleLock, resetPosition, deleteDevice,
-        savePrefs, saveMap, saveSwitchMeta, saveChannels, swapRelays, savePins, flashFirmware,
+        savePrefs, saveMap, saveSwitchMeta, saveChannels, fixSwappedRelays, savePins, flashFirmware,
     }
 }
