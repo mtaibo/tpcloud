@@ -9,11 +9,13 @@ import { useDevices } from '@/config/devices'
 import { api } from '@/config/api'
 import { groupLightsByRoom } from '@/config/rooms'
 import { navigateToDevice } from '@/config/sections'
+import { session } from '@/config/user'
 import { toast } from '@ui/dialog.js'
 import { t } from '@ui/i18n.js'
 
 const store = useDevices()
 const map   = useBlueprint()
+const isAdmin = computed(() => session.user?.is_admin === true)
 
 const selectedId = ref(null)
 const turningOffAll = ref(false)
@@ -22,7 +24,7 @@ const lights = computed(() => Object.entries(store.lights).map(([id, d]) => ({ i
 const roomGroups = computed(() => groupLightsByRoom(lights.value, map.storage))
 
 const onLights = computed(() => lights.value.filter(l => l.connection?.online && l.state?.on))
-const turnableOnLights = computed(() => onLights.value.filter(l => !l.locked))
+const turnableOnLights = computed(() => onLights.value.filter(l => isAdmin.value || !l.locked))
 const offlineCount = computed(() => lights.value.filter(l => !l.connection?.online).length)
 
 const summaryText = computed(() => {
@@ -47,7 +49,7 @@ const sheetOpen = computed({
 const selectedLight = computed(() => (selectedId.value ? store.storage.lights?.[selectedId.value] : null))
 
 async function toggleLight(light) {
-    if (light.locked) {
+    if (light.locked && !isAdmin.value) {
         toast(t('This light is locked', 'Esta luz está bloqueada'), 'warning')
         return
     }
@@ -64,7 +66,7 @@ async function toggleLight(light) {
 }
 
 async function turnOffLights(list) {
-    const targets = list.filter(l => l.connection?.online && l.state?.on && !l.locked)
+    const targets = list.filter(l => l.connection?.online && l.state?.on && (isAdmin.value || !l.locked))
     if (!targets.length || turningOffAll.value) return
     turningOffAll.value = true
     try {
@@ -132,7 +134,7 @@ function switchMeta(light) {
                             </span>
                         </div>
                         <button
-                            v-if="group.lights.length > 1 && group.onCount > 0"
+                            v-if="group.lights.length > 1 && group.lights.some(l => l.connection?.online && l.state?.on && (isAdmin || !l.locked))"
                             type="button"
                             class="room-off"
                             @click="turnOffLights(group.lights)"
@@ -169,7 +171,7 @@ function switchMeta(light) {
                                 <span class="headline name">{{ l.name }}</span>
                                 <span class="meta">
                                     <span class="state-word">
-                                        {{ !l.connection?.online ? t('Offline', 'Sin conexión') : l.locked ? t('Locked', 'Bloqueada') : l.state?.on ? t('On', 'Encendida') : t('Off', 'Apagada') }}
+                                        {{ !l.connection?.online ? t('Offline', 'Sin conexión') : l.locked ? (l.state?.on ? t('On · Locked', 'Encendida · Bloqueada') : t('Off · Locked', 'Apagada · Bloqueada')) : l.state?.on ? t('On', 'Encendida') : t('Off', 'Apagada') }}
                                     </span>
                                     <span class="sep">·</span>
                                     <span>{{ switchMeta(l) }}</span>

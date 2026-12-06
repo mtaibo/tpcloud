@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useDevices } from '@/config/devices'
 import { positions } from '@/config/useBlindAnimations'
+import { session } from '@/config/user'
 
 // The blinds on the plan: a capsule on the window's wall that fills in the label colour (black in
 // light, white in dark) as far as the blind is down, like its slats in the sheet: empty when it's
@@ -14,6 +15,7 @@ const props = defineProps({
 const emit = defineEmits(['select', 'pick'])
 
 const store = useDevices()
+const isAdmin = computed(() => session.user?.is_admin === true)
 
 const THICK = 7
 
@@ -33,7 +35,7 @@ const blinds = computed(() => {
 // How much of the window it covers, 0..1 (tphome's position is how open it is), following the
 // animation while it moves.
 const cover = (id, b) => 1 - Math.min(1, Math.max(0, (positions[id] ?? b.state?.position ?? 0) / 100))
-const usable = b => b.connection?.online && !b.locked
+const usable = b => b.connection?.online && (!b.locked || isAdmin.value)
 
 const onClick = id => emit(props.mode === 'config' ? 'pick' : 'select', id)
 </script>

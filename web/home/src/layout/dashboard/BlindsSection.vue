@@ -7,14 +7,17 @@ import BlindSlider from '@/components/BlindSlider.vue'
 import { useDevices } from '@/config/devices'
 import { positions, handlePositions } from '@/config/useBlindAnimations'
 import { dragMove, dragStart, moveBlind, setBlind, stopBlind } from '@/config/blindControl'
+import { session } from '@/config/user'
 import { t } from '@ui/i18n.js'
 
 // Every blind as a tile, like Home's accessories: its bar and up / stop / down right there.
 // The tile itself does nothing when tapped; only its controls do.
 const store = useDevices()
+const isAdmin = computed(() => session.user?.is_admin === true)
 const blinds = computed(() => Object.entries(store.blinds).map(([id, d]) => ({ id, ...d })))
 
 const pos = id => Math.round(positions[id] ?? store.blinds[id]?.state?.position ?? 0)
+const isDisabled = b => !!b.locked && !isAdmin.value
 </script>
 
 <template>
@@ -52,15 +55,15 @@ const pos = id => Math.round(positions[id] ?? store.blinds[id]?.state?.position 
                             class="slider"
                             :fill-pos="positions[b.id] ?? 0"
                             :handle-pos="handlePositions[b.id] ?? 0"
-                            :disabled="b.locked"
+                            :disabled="isDisabled(b)"
                             @drag-start="dragStart(b.id, $event)"
                             @drag-move="dragMove(b.id, $event)"
                             @drag-end="setBlind(b.id, $event)"
                         />
                         <div class="buttons">
-                            <button type="button" :aria-label="t('Raise', 'Subir')" :disabled="b.locked" @click="moveBlind(b.id, 'up')"><ChevronUp :size="20" :stroke-width="2.4" /></button>
-                            <button type="button" :aria-label="t('Stop', 'Parar')" :disabled="b.locked" @click="stopBlind(b.id)"><Pause :size="15" :stroke-width="2.4" fill="currentColor" /></button>
-                            <button type="button" :aria-label="t('Lower', 'Bajar')" :disabled="b.locked" @click="moveBlind(b.id, 'down')"><ChevronDown :size="20" :stroke-width="2.4" /></button>
+                            <button type="button" :aria-label="t('Raise', 'Subir')" :disabled="isDisabled(b)" @click="moveBlind(b.id, 'up')"><ChevronUp :size="20" :stroke-width="2.4" /></button>
+                            <button type="button" :aria-label="t('Stop', 'Parar')" :disabled="isDisabled(b)" @click="stopBlind(b.id)"><Pause :size="15" :stroke-width="2.4" fill="currentColor" /></button>
+                            <button type="button" :aria-label="t('Lower', 'Bajar')" :disabled="isDisabled(b)" @click="moveBlind(b.id, 'down')"><ChevronDown :size="20" :stroke-width="2.4" /></button>
                         </div>
                     </div>
                 </div>

@@ -70,13 +70,13 @@ struct BlueprintView: View {
                             open(blind, scale: scale, originX: originX, originY: originY, finalFrame: finalFrame)
                         },
                         onTapLight: { light in
-                            if light.locked || light.connection?.online != true {
+                            if (light.locked && !isAdmin) || light.connection?.online != true {
                                 withAnimation(.snappy(duration: 0.25)) { selectedLightID = light.id }
                             } else {
                                 #if os(iOS)
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 #endif
-                                Task { await store.toggleLight(light.id) }
+                                Task { await store.toggleLight(light.id, isAdmin: isAdmin) }
                             }
                         },
                         onInspectLight: { light in

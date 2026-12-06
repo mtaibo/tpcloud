@@ -22,6 +22,7 @@ const light = computed(() => store.storage.lights?.[props.id])
 const isOn = computed(() => !!light.value?.state?.on)
 const online = computed(() => !!light.value?.connection?.online)
 const locked = computed(() => !!light.value?.locked)
+const controlsDisabled = computed(() => locked.value && !isAdmin.value)
 const busy = ref(false)
 const locking = ref(false)
 const savingPowerOn = ref(false)
@@ -97,7 +98,7 @@ const powerOnValue = computed({
 })
 
 async function toggleLight() {
-    if (locked.value) {
+    if (controlsDisabled.value) {
         toast(t('This light is locked', 'Esta luz está bloqueada'), 'warning')
         return
     }
@@ -143,7 +144,7 @@ function openSwitch(switchId) {
             <button
                 type="button"
                 class="pill-switch"
-                :class="{ on: isOn && online, off: !isOn || !online, disabled: locked || !online }"
+                :class="{ on: isOn && online, off: !isOn || !online, disabled: controlsDisabled || !online }"
                 :aria-pressed="isOn"
                 :aria-label="isOn ? t('Turn off', 'Apagar') : t('Turn on', 'Encender')"
                 @click="toggleLight"
@@ -162,7 +163,7 @@ function openSwitch(switchId) {
                     type="button"
                     class="round"
                     :class="{ lit: isOn && online }"
-                    :disabled="locked || !online || busy"
+                    :disabled="controlsDisabled || !online || busy"
                     :aria-label="t('Toggle', 'Conmutar')"
                     @click="toggleLight"
                 >

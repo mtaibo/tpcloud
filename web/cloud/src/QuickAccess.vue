@@ -34,14 +34,17 @@ const pinned = computed(() => {
   return chosen.length ? chosen : list.slice(0, 3)
 })
 
-const usable = b => b.connection?.online && !b.locked
+const usable = b => b.connection?.online && (!b.locked || props.user?.is_admin === true)
 
 function blindState(b) {
-  if (b.locked) return t('Locked', 'Bloqueada')
   if (!b.connection?.online) return t('Offline', 'Sin conexión')
-  if (b.state?.motor_state) return t('Moving…', 'Moviéndose…')
+  if (b.state?.motor_state) {
+    const moving = t('Moving…', 'Moviéndose…')
+    return b.locked ? `${moving} · ${t('Locked', 'Bloqueada')}` : moving
+  }
   const pos = openness(b)
-  return pos >= 100 ? t('Open', 'Abierta') : pos <= 0 ? t('Closed', 'Cerrada') : t(`${pos}%`, `${pos} %`)
+  const state = pos >= 100 ? t('Open', 'Abierta') : pos <= 0 ? t('Closed', 'Cerrada') : t(`${pos}%`, `${pos} %`)
+  return b.locked ? `${state} · ${t('Locked', 'Bloqueada')}` : state
 }
 // How open it is, 0 (down) to 100 (up), as tphome reports it.
 const openness = b => Math.min(100, Math.max(0, Math.round(b.state?.position ?? 0)))
@@ -60,7 +63,7 @@ async function command(b, action) {
 }
 
 // Admins only (tphome checks it too): a locked switch turns its lights off and ignores its
-// buttons and every command until it's unlocked.
+// wall buttons and non-admin commands, while admins can still move it from the app/dashboard.
 async function toggleLock(b) {
   const locking = !b.locked
   try {

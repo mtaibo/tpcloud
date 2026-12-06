@@ -4,6 +4,7 @@ import SwiftUI
 /// a translucent track, a stack of "slat" bars filling down from the top, and a gradient handle pill.
 struct BlindSlider: View {
     let position: Int
+    var isDisabled: Bool = false
     let onDrag: (Int) -> Void
     let onDragEnd: (Int) -> Void
 
@@ -50,10 +51,18 @@ struct BlindSlider: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 26))
             .contentShape(Rectangle())
+            .opacity(isDisabled ? 0.45 : 1)
+            .allowsHitTesting(!isDisabled)
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { value in onDrag(Self.position(fromY: value.location.y, height: height)) }
-                    .onEnded { value in onDragEnd(Self.position(fromY: value.location.y, height: height)) }
+                    .onChanged { value in
+                        guard !isDisabled else { return }
+                        onDrag(Self.position(fromY: value.location.y, height: height))
+                    }
+                    .onEnded { value in
+                        guard !isDisabled else { return }
+                        onDragEnd(Self.position(fromY: value.location.y, height: height))
+                    }
             )
             // The drag gesture above has no VoiceOver equivalent on its own — this exposes the
             // same control as an adjustable element, nudged 5% per swipe up/down.
@@ -61,6 +70,7 @@ struct BlindSlider: View {
             .accessibilityLabel("Blind position")
             .accessibilityValue("\(position) percent")
             .accessibilityAdjustableAction { direction in
+                guard !isDisabled else { return }
                 switch direction {
                 case .increment: onDragEnd(min(100, position + 5))
                 case .decrement: onDragEnd(max(0, position - 5))

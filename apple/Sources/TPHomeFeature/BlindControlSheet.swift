@@ -25,6 +25,7 @@ struct BlindControlSheet: View {
 
     private var currentBlind: Blind { store.blinds[blind.id] ?? blind }
     private var isLocked: Bool { currentBlind.locked }
+    private var controlsDisabled: Bool { isLocked && !isAdmin }
     private var livePosition: Int { currentBlind.state?.position ?? 0 }
     private var position: Int { dragPosition ?? livePosition }
 
@@ -53,6 +54,7 @@ struct BlindControlSheet: View {
                 VStack(spacing: 10) {
                     BlindSlider(
                         position: position,
+                        isDisabled: controlsDisabled,
                         onDrag: { dragPosition = $0 },
                         onDragEnd: { newPosition in
                             dragPosition = newPosition
@@ -77,11 +79,11 @@ struct BlindControlSheet: View {
 
                 HStack(spacing: 14) {
                     controlButton("chevron.up", label: "Raise") { Task { await store.sendUp(blind.id) } }
-                        .disabled(isLocked)
+                        .disabled(controlsDisabled)
                     controlButton("pause.fill", label: "Stop") { Task { await store.sendStop(blind.id) } }
-                        .disabled(isLocked)
+                        .disabled(controlsDisabled)
                     controlButton("chevron.down", label: "Lower") { Task { await store.sendDown(blind.id) } }
-                        .disabled(isLocked)
+                        .disabled(controlsDisabled)
                     if isAdmin {
                         Button {
                             Task { await store.setLocked(blind.id, locked: !isLocked) }

@@ -20,6 +20,7 @@ struct LightControlSheet: View {
     private var isOnline: Bool { current.connection?.online == true }
     private var isOn: Bool { isOnline && (current.state?.on == true) }
     private var isLocked: Bool { current.locked }
+    private var controlsDisabled: Bool { isLocked && !isAdmin }
 
     private var linkedButtons: [SwitchChannelRef] {
         var result: [SwitchChannelRef] = []
@@ -108,11 +109,11 @@ struct LightControlSheet: View {
                         }
                     }
                     .frame(width: 112, height: 204)
-                    .opacity(isOnline && !isLocked ? 1 : 0.45)
+                    .opacity(isOnline && !controlsDisabled ? 1 : 0.45)
                     .animation(.spring(response: 0.35, dampingFraction: 0.78), value: isOn)
                 }
                 .buttonStyle(.plain)
-                .disabled(!isOnline || isLocked || busy)
+                .disabled(!isOnline || controlsDisabled || busy)
                 .accessibilityLabel(isOn ? "Turn off \(current.name)" : "Turn on \(current.name)")
 
                 HStack(spacing: 16) {
@@ -126,7 +127,7 @@ struct LightControlSheet: View {
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
-                    .disabled(!isOnline || isLocked || busy)
+                    .disabled(!isOnline || controlsDisabled || busy)
                     .accessibilityLabel("Toggle light")
 
                     if isAdmin {
@@ -192,7 +193,7 @@ struct LightControlSheet: View {
 
     private var statusText: String {
         if !isOnline { return "Offline" }
-        if isLocked { return "Locked" }
+        if isLocked { return isOn ? "On · Locked" : "Off · Locked" }
         return isOn ? "On" : "Off"
     }
 
@@ -203,13 +204,13 @@ struct LightControlSheet: View {
     }
 
     private func toggle() {
-        guard !busy, isOnline, !isLocked else { return }
+        guard !busy, isOnline, !controlsDisabled else { return }
         #if os(iOS)
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         #endif
         busy = true
         Task {
-            await store.toggleLight(current.id)
+            await store.toggleLight(current.id, isAdmin: isAdmin)
             busy = false
         }
     }

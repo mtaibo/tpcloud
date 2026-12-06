@@ -39,7 +39,11 @@ public final class HomeStore: ObservableObject {
     }
 
     public var turnableLitLights: [Light] {
-        onlineLitLights.filter { !$0.locked }
+        turnableLitLights(isAdmin: false)
+    }
+
+    public func turnableLitLights(isAdmin: Bool) -> [Light] {
+        isAdmin ? onlineLitLights : onlineLitLights.filter { !$0.locked }
     }
 
     /// Starts the WebSocket listener (if not already running) and loads initial state.
@@ -293,8 +297,8 @@ public final class HomeStore: ObservableObject {
         await send { try await client.set(id, position: position) }
     }
 
-    public func toggleLight(_ id: String) async {
-        if let light = lights[id], light.locked {
+    public func toggleLight(_ id: String, isAdmin: Bool = false) async {
+        if !isAdmin, let light = lights[id], light.locked {
             commandError = "This light is locked."
             return
         }

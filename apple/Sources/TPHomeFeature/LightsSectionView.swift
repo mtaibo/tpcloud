@@ -65,7 +65,7 @@ struct LightsSectionView: View {
                                             .background(Color(red: 1, green: 0.84, blue: 0.25).opacity(0.18), in: .capsule)
                                     }
                                     Spacer()
-                                    let turnable = group.lights.filter { $0.connection?.online == true && $0.state?.on == true && !$0.locked }
+                                    let turnable = group.lights.filter { $0.connection?.online == true && $0.state?.on == true && (isAdmin || !$0.locked) }
                                     if group.lights.count > 1 && !turnable.isEmpty {
                                         Button("Turn off") {
                                             Task { await store.turnOffLights(turnable.map(\.id)) }
@@ -80,13 +80,13 @@ struct LightsSectionView: View {
                                         LightTile(
                                             light: light,
                                             onTap: {
-                                                if light.locked {
+                                                if light.locked && !isAdmin {
                                                     selectedLightID = light.id
                                                 } else if light.connection?.online == true {
                                                     #if os(iOS)
                                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                                     #endif
-                                                    Task { await store.toggleLight(light.id) }
+                                                    Task { await store.toggleLight(light.id, isAdmin: isAdmin) }
                                                 } else {
                                                     selectedLightID = light.id
                                                 }
@@ -131,7 +131,7 @@ struct LightsSectionView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            let turnable = store.turnableLitLights
+            let turnable = store.turnableLitLights(isAdmin: isAdmin)
             if !turnable.isEmpty {
                 Button {
                     turningOffAll = true
@@ -245,7 +245,7 @@ private struct LightTile: View {
 
     private var statusLabel: String {
         if !isOnline { return "Offline" }
-        if light.locked { return "Locked" }
+        if light.locked { return isOn ? "On · Locked" : "Off · Locked" }
         return isOn ? "On" : "Off"
     }
 }

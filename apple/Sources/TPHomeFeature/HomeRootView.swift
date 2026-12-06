@@ -40,7 +40,7 @@ public struct HomeRootView: View {
                 switch section {
                 case .blueprint: BlueprintView(store: store, isAdmin: isAdmin)
                 case .lights: LightsSectionView(store: store, isAdmin: isAdmin)
-                case .blinds: BlindsSectionView(store: store)
+                case .blinds: BlindsSectionView(store: store, isAdmin: isAdmin)
                 case .scenes: ScenesSectionView(store: store, isAdmin: isAdmin)
                 }
             }
@@ -115,7 +115,7 @@ public struct HomeRootView: View {
                             }
                         }
 
-                        let turnable = store.turnableLitLights
+                        let turnable = store.turnableLitLights(isAdmin: isAdmin)
                         if !turnable.isEmpty {
                             Divider()
                             Button(role: .destructive) {

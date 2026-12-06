@@ -4,9 +4,15 @@ import TPUI
 
 struct BlindsSectionView: View {
     @ObservedObject var store: HomeStore
+    let isAdmin: Bool
     @State private var inputText: [String: String] = [:]
 
     private let columns = [GridItem(.adaptive(minimum: 180), spacing: 16)]
+
+    init(store: HomeStore, isAdmin: Bool = false) {
+        self.store = store
+        self.isAdmin = isAdmin
+    }
 
     var body: some View {
         ScrollView {
@@ -18,6 +24,7 @@ struct BlindsSectionView: View {
                     ForEach(Array(store.blinds.values).sorted(by: { $0.name < $1.name })) { blind in
                         BlindCardView(
                             blind: blind,
+                            isAdmin: isAdmin,
                             inputText: Binding(
                                 get: { inputText[blind.id] ?? "" },
                                 set: { inputText[blind.id] = $0 }
@@ -37,11 +44,14 @@ struct BlindsSectionView: View {
 
 private struct BlindCardView: View {
     let blind: Blind
+    let isAdmin: Bool
     @Binding var inputText: String
     let onUp: () -> Void
     let onStop: () -> Void
     let onDown: () -> Void
     let onSet: (Int) -> Void
+
+    private var controlsDisabled: Bool { !isOnline || (blind.locked && !isAdmin) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -50,6 +60,12 @@ private struct BlindCardView: View {
                 Text(blind.name)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
+                if blind.locked {
+                    Image(systemName: "lock.fill")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel("Locked")
+                }
                 Spacer()
                 Text("\(blind.state?.position ?? 0)%")
                     .font(.system(.footnote, design: .monospaced).weight(.bold))
@@ -58,6 +74,7 @@ private struct BlindCardView: View {
             HStack(spacing: 8) {
                 BlindSlider(
                     position: blind.state?.position ?? 0,
+                    isDisabled: controlsDisabled,
                     onDrag: { _ in },
                     onDragEnd: { onSet($0) }
                 )
@@ -75,6 +92,7 @@ private struct BlindCardView: View {
                 .font(.body.weight(.medium))
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
+                .disabled(controlsDisabled)
             }
 
             HStack(spacing: 8) {
@@ -87,14 +105,14 @@ private struct BlindCardView: View {
                     #endif
                 Button("Set", action: commit)
                     .buttonStyle(.glass)
-                    .disabled(Int(inputText) == nil)
+                    .disabled(controlsDisabled || Int(inputText) == nil)
                     .accessibilityLabel("Set position")
             }
+            .disabled(controlsDisabled)
         }
         .padding(16)
         .background(.fill.tertiary, in: .rect(cornerRadius: 22))
         .opacity(isOnline ? 1 : 0.5)
-        .disabled(!isOnline)
     }
 
     private var isOnline: Bool { blind.connection?.online ?? false }

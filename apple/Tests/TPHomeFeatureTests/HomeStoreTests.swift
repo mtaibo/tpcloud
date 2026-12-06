@@ -97,4 +97,29 @@ import TPCore
         store.apply(.disconnected)
         #expect(store.isSocketConnected == false)
     }
+
+    @Test func adminIncludesLockedLightsInTurnableLitLights() {
+        let store = makeStore()
+        store.lights = [
+            "L0101": Light(
+                id: "L0101",
+                name: "Salon",
+                map: LightMap(x: 0, y: 0),
+                state: LightState(on: true),
+                connection: DeviceConnection(online: true, lastSeen: nil),
+                locked: true
+            ),
+            "L0102": Light(
+                id: "L0102",
+                name: "Cocina",
+                map: LightMap(x: 10, y: 10),
+                state: LightState(on: true),
+                connection: DeviceConnection(online: true, lastSeen: nil),
+                locked: false
+            ),
+        ]
+
+        #expect(store.turnableLitLights(isAdmin: false).map(\.id) == ["L0102"])
+        #expect(Set(store.turnableLitLights(isAdmin: true).map(\.id)) == Set(["L0101", "L0102"]))
+    }
 }

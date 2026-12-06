@@ -24,11 +24,11 @@ const fill = computed(() => positions[props.id] ?? 0)
 // How open it is, as the switch counts it, following the bar while it moves.
 const percent = computed(() => Math.round(Math.min(100, Math.max(0, fill.value))))
 const target = computed(() => handlePositions[props.id] ?? 0)
-const disabled = computed(() => !!device.value?.locked)
-
 // Admins can lock a blind from here too, straight away (the API checks it again): a locked switch
-// turns its lights off and ignores its buttons and every command until it's unlocked.
+// turns its lights off and ignores its wall buttons and non-admin commands, while admins can still
+// move it from the app/panel.
 const isAdmin = computed(() => session.user?.is_admin === true)
+const disabled = computed(() => !!device.value?.locked && !isAdmin.value)
 const locking = ref(false)
 async function toggleLock() {
     const lock = !device.value.locked
