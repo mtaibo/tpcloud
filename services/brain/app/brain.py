@@ -490,6 +490,10 @@ class Brain:
 
     def _prepare(self, access: Access, path: str, content: str, old_text: str | None) -> str:
         """Fill in the header the brain keeps itself (id, dates, author) and keep its guarantees."""
+        problem = N.header_error(content)
+        if problem:
+            # Never store a broken header as the note's text: say what's wrong instead.
+            raise BrainError(f"`{path}`: {problem}")
         new = N.parse(path, content)
         meta = dict(new.meta)
         if old_text is not None:

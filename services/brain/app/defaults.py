@@ -31,7 +31,7 @@ MANUAL = """---
 title: Manual for AIs
 type: guide
 summary: How any AI works with the owner and with this brain. It's always part of the overview.
-use_when: Always: it comes inside the overview.
+use_when: "Always: it comes inside the overview."
 ---
 
 # Manual for AIs

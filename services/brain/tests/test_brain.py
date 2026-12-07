@@ -1043,3 +1043,12 @@ def test_the_tree_over_mcp(client, monkeypatch):
     kinds = [c["type"] for c in res["content"]]
     assert kinds == ["text", "image"] and base64.b64decode(res["content"][1]["data"]) == jpeg
     assert res["content"][1]["mimeType"] == "image/jpeg"
+
+
+def test_a_broken_header_is_refused_not_stored(brains, me):
+    b = brains.get(OWNER)
+    with pytest.raises(Exception) as e:
+        b.write(me, "manual/x.md", "---\ntitle: X\ntype: guide\nsummary: X.\nuse_when: Always: now.\n---\n\n# X\n")
+    assert "isn't valid YAML" in str(e.value) and not b.vault.exists("manual/x.md")
+    meta = N.parse("manual/manual.md", b.vault.read("manual/manual.md")).meta
+    assert meta["use_when"].startswith("Always") and meta["type"] == "guide"

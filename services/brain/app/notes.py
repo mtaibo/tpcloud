@@ -245,6 +245,23 @@ def parse(path: str, text: str) -> Note:
     return Note(path=path, meta=meta, body=text[m.end():])
 
 
+def header_error(text: str) -> str | None:
+    """Why a note's header (the YAML between `---` lines at the top) can't be read, or None."""
+    m = _FRONT.match(text)
+    if not m:
+        return None
+    try:
+        meta = yaml.safe_load(m.group(1))
+    except yaml.YAMLError as e:
+        where = getattr(e, "problem_mark", None)
+        line = f" (line {where.line + 2})" if where is not None else ""
+        return (f"its header isn't valid YAML{line}: {getattr(e, 'problem', None) or e}. Quote any value "
+                "that contains `: ` or starts with a special character, e.g. `use_when: \"Always: …\"`.")
+    if meta is not None and not isinstance(meta, dict):
+        return "its header must be `key: value` lines."
+    return None
+
+
 def resolve_relative(from_path: str, target: str) -> str:
     base = from_path.rsplit("/", 1)[0] if "/" in from_path else ""
     parts = [p for p in (base.split("/") if base else [])]
