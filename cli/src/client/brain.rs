@@ -1,6 +1,6 @@
-//! `tpcloud brain`: the second brain from the command line, until its panel arrives. Connect an
-//! AI (a grant and its token, with the line that adds it to Claude Code, Codex or Gemini), see
-//! and revoke what's connected, and bring an old history in.
+//! `tpcloud brain`: the second brain from the command line. `install` connects every AI tool on this
+//! computer in one go; `connect` gives any other AI a token at one of three levels (full, read,
+//! inbox); `doctor` checks this computer; and the brain can be listed, revoked, copied and imported.
 
 use super::{connect, net::Remote};
 use crate::ui;
@@ -10,12 +10,25 @@ use std::path::Path;
 
 pub struct Connect {
     pub name: String,
+    /// full, read or inbox; the flags below, when given, make a custom access instead.
+    pub level: Option<String>,
     pub allow: Vec<String>,
     pub deny: Vec<String>,
-    pub write: String,
+    pub write: Option<String>,
     pub private: bool,
     pub system: bool,
     pub kind: String,
+}
+
+/// The three levels of access, in words people read (Miguel, 2026-12-07: «los permisos ni los entiendo»).
+/// (allow, write, private, what it means)
+fn level(name: &str) -> Option<(Vec<String>, &'static str, bool, &'static str)> {
+    match name {
+        "full" => Some((vec!["**".into()], "write", true, "reads everything but secret notes, and writes (the manual only with your OK)")),
+        "read" => Some((vec!["**".into()], "none", false, "reads everything but private and secret notes; writes nothing")),
+        "inbox" => Some((vec![], "append", false, "only leaves things in the inbox for you to sort; reads nothing but the manual")),
+        _ => None,
+    }
 }
 
 /// The address an AI in the cloud can reach: the network's public one, not home's.
@@ -60,7 +73,7 @@ pub fn list() -> Result<()> {
                 allow.join(", "),
                 g["write"].as_str().unwrap_or("none"),
                 if g["ceiling"] == "private" { "sees private notes" } else { "no private notes" },
-                if g["system"] == true { " · may edit _system" } else { "" },
+                if g["system"] == true { " · may edit the manual" } else { "" },
                 last
             ))
         );
@@ -69,28 +82,35 @@ pub fn list() -> Result<()> {
 }
 
 pub fn connect_ai(c: Connect) -> Result<()> {
-    if !["none", "append", "propose", "write"].contains(&c.write.as_str()) {
-        bail!("--write is none, append, propose or write");
-    }
+    let custom = !c.allow.is_empty() || !c.deny.is_empty() || c.write.is_some() || c.private || c.system;
+    let (allow, write, private, meaning) = if custom {
+        let write = c.write.clone().unwrap_or_else(|| "none".into());
+        if !["none", "append", "propose", "write"].contains(&write.as_str()) {
+            bail!("--write is none, append, propose or write");
+        }
+        let allow = if c.allow.is_empty() { vec!["**".to_string()] } else { c.allow.clone() };
+        (allow, write, c.private, "a custom access")
+    } else {
+        let name = c.level.clone().unwrap_or_else(|| "read".into());
+        let Some((allow, write, private, meaning)) = level(&name) else { bail!("--level is full, read or inbox") };
+        (allow, write.to_string(), private, meaning)
+    };
     let (remote, n) = connect()?;
-    // By default: projects, topics and university, so «save progress» works on any of them; never
-    // `me/` (the owner's own notes) unless asked.
-    let allow = if c.allow.is_empty() { ["projects/**", "topics/**", "udc/**"].map(String::from).to_vec() } else { c.allow };
     let g = remote
         .send(
             "POST",
             "/brain/api/grants",
             Some(json!({
-                "name": c.name, "kind": c.kind, "allow": allow, "deny": c.deny, "write": c.write,
-                "ceiling": if c.private { "private" } else { "normal" }, "system": c.system,
+                "name": c.name, "kind": c.kind, "allow": allow, "deny": c.deny, "write": write,
+                "ceiling": if private { "private" } else { "normal" }, "system": c.system,
             })),
         )
         .map_err(brain_error)?;
     let token = g["token"].as_str().unwrap_or_default();
     let url = format!("{}/brain/mcp", public_base(&remote, &n));
     println!();
-    ui::done(&format!("{} is connected to your brain.", c.name));
-    println!("  {}", ui::dim(&format!("Branches: {} · writes: {} · grant {}", allow.join(", "), c.write, g["id"].as_str().unwrap_or(""))));
+    ui::done(&format!("{} is connected to your brain: it {meaning}.", c.name));
+    println!("  {}", ui::dim(&format!("Grant {} · change or revoke it in the panel or with `tpcloud brain revoke`.", g["id"].as_str().unwrap_or(""))));
     println!();
     println!("  Address  {url}");
     println!("  Token    {token}");
@@ -103,7 +123,8 @@ pub fn connect_ai(c: Connect) -> Result<()> {
     println!("  {}", ui::bold("Gemini CLI"));
     println!("    ~/.gemini/settings.json:  \"mcpServers\": {{ \"brain\": {{ \"httpUrl\": \"{url}\", \"headers\": {{ \"Authorization\": \"Bearer {token}\" }} }} }}");
     println!();
-    println!("  {}", ui::dim("Apps like claude.ai or ChatGPT connect with a sign-in instead of a token: that comes in the next phase."));
+    println!("  {}", ui::dim("For the AI tools on this computer, `tpcloud brain install` does all of this by itself."));
+    println!("  {}", ui::dim("Apps like claude.ai or ChatGPT connect with a sign-in instead: add the address above as a connector."));
     println!();
     Ok(())
 }
@@ -285,121 +306,468 @@ fn hostname() -> String {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+        .or_else(|| {
+            // macOS: the name people gave the Mac ("MacBook de Miguel"), else the network name.
+            std::process::Command::new("scutil").args(["--get", "ComputerName"]).output().ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
         .or_else(|| std::process::Command::new("hostname").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()))
         .unwrap_or_else(|| "this computer".into())
 }
 
-fn which(cmd: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|p| p.join(cmd).is_file()))
+fn which(cmd: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|p| p.join(cmd)).find(|p| p.is_file()))
 }
 
-/// Writes an instruction file, keeping a copy of what was there if it wasn't ours.
-fn write_instructions(file: &Path, text: &str) -> Result<()> {
-    if let Ok(old) = std::fs::read_to_string(file) {
-        if old == text {
-            return Ok(());
-        }
-        if !old.contains("lives in his brain") && !old.contains("their brain") && !old.contains("# Agent context") {
-            std::fs::write(file.with_extension("md.before-brain"), old)?;
+/// How AI tools start this program: the `tpcloud` on the PATH as it's named there (a Nix profile or
+/// /usr/local/bin link survives updates; the resolved store path wouldn't), else this very binary.
+fn stable_exe() -> Result<String> {
+    if let Some(p) = which("tpcloud") {
+        return Ok(p.display().to_string());
+    }
+    Ok(std::env::current_exe()?.display().to_string())
+}
+
+fn shell_quote(s: &str) -> String {
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:@".contains(c)) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+// ── instruction files: one block of ours, between markers, the rest left as it was ──
+
+const BLOCK_START: &str = "<!-- tpcloud-brain: start · kept by `tpcloud brain install`; change the brain, not this -->";
+const BLOCK_END: &str = "<!-- tpcloud-brain: end -->";
+
+/// Whether a whole file is the pointer written by hand or by setup-agents before brain 2.
+fn is_old_pointer(text: &str) -> bool {
+    text.trim_start().starts_with("# Agent context") && (text.contains("lives in his brain") || text.contains("lives in their brain") || text.contains("their brain"))
+}
+
+fn with_block(old: &str, text: &str) -> String {
+    let block = format!("{BLOCK_START}\n{}\n{BLOCK_END}\n", text.trim_end());
+    if let (Some(a), Some(b)) = (old.find(BLOCK_START), old.find(BLOCK_END)) {
+        if a < b {
+            let rest = &old[b + BLOCK_END.len()..];
+            return format!("{}{}{}", &old[..a], block, rest.strip_prefix('\n').unwrap_or(rest));
         }
     }
-    std::fs::create_dir_all(file.parent().unwrap())?;
-    std::fs::write(file, text)?;
+    if old.trim().is_empty() || is_old_pointer(old) {
+        return block;
+    }
+    format!("{block}\n{old}")
+}
+
+fn without_block(old: &str) -> String {
+    match (old.find(BLOCK_START), old.find(BLOCK_END)) {
+        (Some(a), Some(b)) if a < b => {
+            let rest = &old[b + BLOCK_END.len()..];
+            format!("{}{}", &old[..a], rest.trim_start_matches('\n'))
+        }
+        _ => old.to_string(),
+    }
+}
+
+fn set_block(file: &Path, text: &str) -> Result<()> {
+    let old = std::fs::read_to_string(file).unwrap_or_default();
+    let new = with_block(&old, text);
+    if new != old {
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(file, new)?;
+    }
     Ok(())
 }
 
-/// `tpcloud brain setup-agents`: gives this computer its own brain access and connects every AI
-/// tool found here to it (through `tpcloud brain mcp`, so no tool keeps a token), writes each
-/// one's instruction file, and turns the local copy on.
-pub fn setup_agents(mirror: bool) -> Result<()> {
+fn remove_block(file: &Path) -> Result<()> {
+    let Ok(old) = std::fs::read_to_string(file) else { return Ok(()) };
+    let new = without_block(&old);
+    if new.trim().is_empty() {
+        std::fs::remove_file(file)?;
+    } else if new != old {
+        std::fs::write(file, new)?;
+    }
+    Ok(())
+}
+
+fn has_block(file: &Path) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|t| t.contains(BLOCK_START))
+}
+
+// ── Claude Code's SessionStart hook: the overview is in the context before the first message ──
+
+const HOOK_ARGS: &str = "brain overview --hook";
+
+fn read_json(file: &Path) -> Value {
+    std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
+}
+
+fn write_json(file: &Path, v: &Value) -> Result<()> {
+    std::fs::create_dir_all(file.parent().unwrap())?;
+    std::fs::write(file, serde_json::to_string_pretty(v)? + "\n")?;
+    Ok(())
+}
+
+/// The SessionStart entries without ours.
+fn hooks_without_ours(v: &Value) -> Vec<Value> {
+    v["hooks"]["SessionStart"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| {
+            !entry["hooks"].as_array().into_iter().flatten().any(|h| h["command"].as_str().is_some_and(|c| c.contains(HOOK_ARGS)))
+        })
+        .cloned()
+        .collect()
+}
+
+fn set_claude_hook(file: &Path, exe: &str) -> Result<()> {
+    let mut v = read_json(file);
+    let mut entries = hooks_without_ours(&v);
+    entries.push(json!({
+        "matcher": "startup|clear|compact",
+        "hooks": [{"type": "command", "command": format!("{} {HOOK_ARGS}", shell_quote(exe)), "timeout": 20}],
+    }));
+    if !v["hooks"].is_object() {
+        v["hooks"] = json!({});
+    }
+    v["hooks"]["SessionStart"] = json!(entries);
+    write_json(file, &v)
+}
+
+fn remove_claude_hook(file: &Path) -> Result<()> {
+    if !file.exists() {
+        return Ok(());
+    }
+    let mut v = read_json(file);
+    let entries = hooks_without_ours(&v);
+    if entries.is_empty() {
+        if let Some(h) = v["hooks"].as_object_mut() {
+            h.remove("SessionStart");
+        }
+        if v["hooks"].as_object().is_some_and(|h| h.is_empty()) {
+            v.as_object_mut().unwrap().remove("hooks");
+        }
+    } else {
+        v["hooks"]["SessionStart"] = json!(entries);
+    }
+    write_json(file, &v)
+}
+
+fn has_claude_hook(file: &Path) -> bool {
+    let v = read_json(file);
+    hooks_without_ours(&v).len() != v["hooks"]["SessionStart"].as_array().map_or(0, |a| a.len())
+}
+
+// ── Codex's config.toml ──
+
+fn codex_without_brain(old: &str) -> String {
+    let mut kept = String::new();
+    let mut skip = false;
+    for line in old.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            skip = t == "[mcp_servers.brain]" || t.starts_with("[mcp_servers.brain.");
+        }
+        if !skip {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    kept.trim_end().to_string()
+}
+
+// ── the AI tools this command knows ──
+
+struct Tool {
+    name: &'static str,
+    found: bool,
+    dir: std::path::PathBuf,
+    instructions: std::path::PathBuf,
+}
+
+fn tools() -> Vec<Tool> {
+    let h = home();
+    let tool = |name, cmd, dir: &str, file: &str| Tool {
+        name,
+        found: which(cmd).is_some() || h.join(dir).exists(),
+        dir: h.join(dir),
+        instructions: h.join(dir).join(file),
+    };
+    vec![
+        tool("Claude Code", "claude", ".claude", "CLAUDE.md"),
+        tool("Codex", "codex", ".codex", "AGENTS.md"),
+        tool("Gemini CLI", "gemini", ".gemini", "GEMINI.md"),
+    ]
+}
+
+fn mcp_call(token: &str, tool: &str) -> Result<String> {
+    let (mut remote, _) = connect()?;
+    remote.token = Some(token.to_string());
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": {}}}).to_string();
+    let answer = remote.mcp_post("/brain/mcp", &body)?.ok_or_else(|| anyhow::anyhow!("the brain didn't answer"))?;
+    let v: Value = serde_json::from_str(&answer)?;
+    if let Some(e) = v.get("error") {
+        bail!("{}", e["message"].as_str().unwrap_or("the brain refused the call"));
+    }
+    let text: String = v["result"]["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
+    if v["result"]["isError"] == true {
+        bail!("{text}");
+    }
+    Ok(text)
+}
+
+fn token_works(token: &str) -> Option<usize> {
+    let (mut remote, _) = connect().ok()?;
+    remote.token = Some(token.to_string());
+    let answer = remote.mcp_post("/brain/mcp", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#).ok()??;
+    let v: Value = serde_json::from_str(&answer).ok()?;
+    v["result"]["tools"].as_array().map(|t| t.len())
+}
+
+/// `tpcloud brain overview [--hook]`: the brain's root (manual, guides, how notes are built, the
+/// tree), as this computer's access sees it. With `--hook`, as Claude Code's SessionStart hook
+/// wants it: the text goes into the session's context before the first message, and a brain that
+/// doesn't answer never blocks the session.
+pub fn overview(hook: bool) -> Result<()> {
+    let cfg = load_config();
+    let result = match cfg["token"].as_str() {
+        Some(token) => mcp_call(token, "overview"),
+        None => Err(anyhow::anyhow!("this computer has no brain access yet: `tpcloud brain install`")),
+    };
+    if !hook {
+        println!("{}", result?);
+        return Ok(());
+    }
+    let context = match result {
+        Ok(text) => format!("The user's brain (MCP server `brain`): its overview, loaded when this session started. Follow its manual; `open` the guides it lists for the work at hand.\n\n{text}"),
+        Err(e) => format!("The user's brain (MCP server `brain`) couldn't be reached when this session started ({e}). Call its `overview` tool before working on anything about the user or their projects."),
+    };
+    println!("{}", json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}));
+    Ok(())
+}
+
+/// `tpcloud brain install`: everything an AI on this computer needs, in one go. Signs in if needed
+/// (in the browser), gives this computer its own brain access, connects Claude Code, Codex and Gemini
+/// CLI to it through `tpcloud brain mcp` (so no tool keeps a token, and home or the public address is
+/// picked by itself), puts a short block in each one's instruction file, and in Claude Code a
+/// SessionStart hook so every session starts with the brain's overview already loaded.
+pub fn install(copy: bool) -> Result<()> {
+    if connect().is_err() {
+        println!("  {}", ui::dim("First, sign in to your TPCloud: the brain is part of it."));
+        super::login(None, None, false)?;
+    }
     let (remote, _) = connect()?;
     let mut cfg = load_config();
     let host = hostname();
-    // This computer's grant: reused while it works, made again otherwise.
-    let usable = cfg["token"].as_str().is_some_and(|t| {
-        let mut r = connect().map(|(r, _)| r).ok();
-        if let Some(r) = r.as_mut() {
-            r.token = Some(t.to_string());
-            r.mcp_post("/brain/mcp", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#).is_ok()
-        } else {
-            false
-        }
-    });
-    if !usable {
+    let kept = cfg["token"].as_str().and_then(token_works).is_some();
+    if kept {
+        ui::done("This computer's brain access works: kept.");
+    } else {
         let g = remote
             .send("POST", "/brain/api/grants", Some(json!({
-                "name": format!("AI tools ({host})"), "kind": "local", "allow": ["**"], "write": "write",
+                "name": format!("AI tools ({host})"), "kind": "local", "allow": ["**"], "write": "write", "ceiling": "private",
             })))
             .map_err(brain_error)?;
         cfg["token"] = g["token"].clone();
         cfg["grant"] = g["id"].clone();
         save_config(&cfg)?;
-        ui::done(&format!("This computer has its own brain access: «AI tools ({host})», every branch, writes (not _system, never secret)."));
-    } else {
-        ui::done("This computer's brain access still works: kept.");
+        ui::done(&format!("This computer has its own brain access: «AI tools ({host})», full (reads everything but secret notes, writes; the manual only with your OK)."));
     }
     let instructions = remote.get_text("/brain/api/agent-instructions").map_err(brain_error)?;
-    let exe = std::env::current_exe()?.canonicalize()?.display().to_string();
-    let h = home();
+    let exe = stable_exe()?;
     let mut done = vec![];
-
-    if which("claude") || h.join(".claude").exists() {
-        if which("claude") {
-            let _ = std::process::Command::new("claude").args(["mcp", "remove", "brain", "-s", "user"]).output();
-            let ok = std::process::Command::new("claude")
-                .args(["mcp", "add", "--scope", "user", "brain", "--", &exe, "brain", "mcp"])
-                .output()
-                .is_ok_and(|o| o.status.success());
-            if !ok {
-                ui::warn("Couldn't add the MCP to Claude Code: run `claude mcp add --scope user brain -- tpcloud brain mcp` yourself.");
+    for t in tools().into_iter().filter(|t| t.found) {
+        match t.name {
+            "Claude Code" => {
+                if which("claude").is_some() {
+                    let _ = std::process::Command::new("claude").args(["mcp", "remove", "brain", "-s", "user"]).output();
+                    let ok = std::process::Command::new("claude")
+                        .args(["mcp", "add", "--scope", "user", "brain", "--", &exe, "brain", "mcp"])
+                        .output()
+                        .is_ok_and(|o| o.status.success());
+                    if !ok {
+                        ui::warn(&format!("Couldn't add the MCP to Claude Code: run `claude mcp add --scope user brain -- {exe} brain mcp`."));
+                    }
+                } else {
+                    ui::warn("Claude Code's folder is here but not the `claude` command: the MCP is added when it's on the PATH (run this again).");
+                }
+                set_claude_hook(&t.dir.join("settings.json"), &exe)?;
             }
-        }
-        write_instructions(&h.join(".claude/CLAUDE.md"), &instructions)?;
-        done.push("Claude Code");
-    }
-    if which("codex") || h.join(".codex").exists() {
-        let file = h.join(".codex/config.toml");
-        let old = std::fs::read_to_string(&file).unwrap_or_default();
-        let mut kept = String::new();
-        let mut skip = false;
-        for line in old.lines() {
-            let t = line.trim();
-            if t.starts_with('[') {
-                skip = t == "[mcp_servers.brain]" || t.starts_with("[mcp_servers.brain.");
+            "Codex" => {
+                let file = t.dir.join("config.toml");
+                let old = std::fs::read_to_string(&file).unwrap_or_default();
+                let block = format!("[mcp_servers.brain]\ncommand = {exe:?}\nargs = [\"brain\", \"mcp\"]\n");
+                let kept = codex_without_brain(&old);
+                std::fs::create_dir_all(&t.dir)?;
+                std::fs::write(&file, if kept.is_empty() { block } else { format!("{kept}\n\n{block}") })?;
             }
-            if !skip {
-                kept.push_str(line);
-                kept.push('\n');
+            "Gemini CLI" => {
+                let file = t.dir.join("settings.json");
+                let mut settings = read_json(&file);
+                if !settings["mcpServers"].is_object() {
+                    settings["mcpServers"] = json!({});
+                }
+                settings["mcpServers"]["brain"] = json!({"command": exe, "args": ["brain", "mcp"]});
+                write_json(&file, &settings)?;
             }
+            _ => {}
         }
-        let block = format!("\n[mcp_servers.brain]\ncommand = {exe:?}\nargs = [\"brain\", \"mcp\"]\n");
-        std::fs::create_dir_all(file.parent().unwrap())?;
-        std::fs::write(&file, kept.trim_end().to_string() + "\n" + &block)?;
-        write_instructions(&h.join(".codex/AGENTS.md"), &instructions)?;
-        done.push("Codex");
-    }
-    if which("gemini") || h.join(".gemini").exists() {
-        let file = h.join(".gemini/settings.json");
-        let mut settings: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| json!({}));
-        if !settings.is_object() {
-            settings = json!({});
-        }
-        if !settings["mcpServers"].is_object() {
-            settings["mcpServers"] = json!({});
-        }
-        settings["mcpServers"]["brain"] = json!({"command": exe, "args": ["brain", "mcp"]});
-        std::fs::create_dir_all(file.parent().unwrap())?;
-        std::fs::write(&file, serde_json::to_string_pretty(&settings)?)?;
-        write_instructions(&h.join(".gemini/GEMINI.md"), &instructions)?;
-        done.push("Gemini CLI");
+        set_block(&t.instructions, &instructions)?;
+        done.push(t.name);
     }
     if done.is_empty() {
         println!("  {}", ui::dim("No AI tool found here (Claude Code, Codex, Gemini CLI). Install one and run this again."));
     } else {
-        ui::done(&format!("Connected to the brain: {}. Each one reads its instructions and uses `tpcloud brain mcp`.", done.join(", ")));
+        ui::done(&format!("Connected: {}.", done.join(", ")));
+        println!("  {}", ui::dim("Each one uses `tpcloud brain mcp` and has a short block in its instruction file."));
+        if done.contains(&"Claude Code") {
+            println!("  {}", ui::dim("Claude Code loads the brain's overview at the start of every session (a SessionStart hook)."));
+        }
+        println!("  {}", ui::dim("Open a new session of your AI to start with it. `tpcloud brain doctor` checks it all."));
     }
-    if mirror {
+    if copy {
         sync(None)?;
     }
     Ok(())
+}
+
+/// `tpcloud brain setup-agents`: the name `install` had before brain 2.
+pub fn setup_agents(mirror: bool) -> Result<()> {
+    install(mirror)
+}
+
+/// `tpcloud brain uninstall [--revoke]`: undoes `install` on this computer: the MCP entries, the
+/// blocks in the instruction files and the hook go; with `--revoke`, this computer's access too.
+pub fn uninstall(revoke: bool) -> Result<()> {
+    for t in tools() {
+        match t.name {
+            "Claude Code" => {
+                if which("claude").is_some() {
+                    let _ = std::process::Command::new("claude").args(["mcp", "remove", "brain", "-s", "user"]).output();
+                }
+                remove_claude_hook(&t.dir.join("settings.json"))?;
+            }
+            "Codex" => {
+                let file = t.dir.join("config.toml");
+                if let Ok(old) = std::fs::read_to_string(&file) {
+                    std::fs::write(&file, codex_without_brain(&old) + "\n")?;
+                }
+            }
+            "Gemini CLI" => {
+                let file = t.dir.join("settings.json");
+                if file.exists() {
+                    let mut settings = read_json(&file);
+                    if let Some(m) = settings["mcpServers"].as_object_mut() {
+                        m.remove("brain");
+                    }
+                    write_json(&file, &settings)?;
+                }
+            }
+            _ => {}
+        }
+        remove_block(&t.instructions)?;
+    }
+    ui::done("The AI tools here no longer use the brain.");
+    if revoke {
+        let mut cfg = load_config();
+        if let Some(id) = cfg["grant"].as_str().map(str::to_string) {
+            let (remote, _) = connect()?;
+            remote.send("DELETE", &format!("/brain/api/grants/{id}"), None).map_err(brain_error)?;
+            ui::done("This computer's brain access is revoked.");
+        }
+        if let Some(o) = cfg.as_object_mut() {
+            o.remove("token");
+            o.remove("grant");
+        }
+        save_config(&cfg)?;
+    }
+    Ok(())
+}
+
+/// `tpcloud brain doctor`: is every piece in place on this computer?
+pub fn doctor() -> Result<()> {
+    let mut ok = true;
+    let mut line = |good: bool, text: &str, fix: &str| {
+        if good {
+            println!("  {} {text}", ui::green("✓"));
+        } else {
+            ok = false;
+            println!("  {} {text}  {}", ui::warn_text("✗"), ui::dim(fix));
+        }
+    };
+    let net = connect();
+    line(net.is_ok(), "Signed in, and the network answers", &net.as_ref().err().map(|e| e.to_string()).unwrap_or_default());
+    let cfg = load_config();
+    let tools_count = cfg["token"].as_str().and_then(token_works);
+    line(tools_count.is_some(), &format!("This computer's brain access works{}", tools_count.map(|n| format!(" ({n} tools)")).unwrap_or_default()),
+         "run `tpcloud brain install`");
+    let exe = stable_exe().unwrap_or_default();
+    for t in tools().into_iter().filter(|t| t.found) {
+        let (mcp, hook) = match t.name {
+            "Claude Code" => {
+                let listed = which("claude").is_some_and(|_| {
+                    std::process::Command::new("claude").args(["mcp", "get", "brain"]).output()
+                        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("brain mcp"))
+                });
+                (listed, Some(has_claude_hook(&t.dir.join("settings.json"))))
+            }
+            "Codex" => (std::fs::read_to_string(t.dir.join("config.toml")).is_ok_and(|c| c.contains("[mcp_servers.brain]") && c.contains("\"brain\", \"mcp\"")), None),
+            "Gemini CLI" => (read_json(&t.dir.join("settings.json"))["mcpServers"]["brain"]["args"] == json!(["brain", "mcp"]), None),
+            _ => (false, None),
+        };
+        line(mcp, &format!("{}: MCP server `brain` → `{exe} brain mcp`", t.name), "run `tpcloud brain install`");
+        line(has_block(&t.instructions), &format!("{}: block in {}", t.name, t.instructions.display()), "run `tpcloud brain install`");
+        if let Some(h) = hook {
+            line(h, &format!("{}: the overview loads at session start (hook)", t.name), "run `tpcloud brain install`");
+        }
+    }
+    if let Some(token) = cfg["token"].as_str() {
+        if let Ok(text) = mcp_call(token, "overview") {
+            println!("  {}", ui::dim(&format!("The overview is about {} tokens.", text.len() / 4)));
+        }
+    }
+    if ok {
+        ui::done("Everything's in place.");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_are_ours_alone() {
+        let mine = "# My notes\n\nKeep this.\n";
+        let once = with_block(mine, "# Brain\n\nUse it.");
+        assert!(once.starts_with(BLOCK_START) && once.ends_with(mine));
+        let twice = with_block(&once, "# Brain\n\nUse it more.");
+        assert_eq!(twice.matches(BLOCK_START).count(), 1);
+        assert!(twice.contains("Use it more.") && !twice.contains("Use it.\n") && twice.ends_with(mine));
+        assert_eq!(without_block(&twice), mine);
+        // The old hand-written pointer is replaced whole.
+        let old = "# Agent context\n\nMiguel's context lives in his brain: the `brain` MCP server.\n";
+        assert!(with_block(old, "x").starts_with(BLOCK_START) && !with_block(old, "x").contains("Agent context"));
+    }
+
+    #[test]
+    fn the_hook_is_added_once_and_removed_cleanly() {
+        let dir = std::env::temp_dir().join(format!("tpcloud-brain-hook-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        let theirs = json!({"model": "opus", "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}});
+        write_json(&file, &theirs).unwrap();
+        set_claude_hook(&file, "/usr/local/bin/tpcloud").unwrap();
+        set_claude_hook(&file, "/usr/local/bin/tpcloud").unwrap();
+        let v = read_json(&file);
+        assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
+        assert!(has_claude_hook(&file) && v["model"] == "opus");
+        remove_claude_hook(&file).unwrap();
+        assert_eq!(read_json(&file), theirs);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

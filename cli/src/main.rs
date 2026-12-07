@@ -105,7 +105,7 @@ enum Command {
         /// The session's number, from the list.
         id: Option<i64>,
     },
-    /// Your second brain: connect an AI to it (MCP), see what's connected, revoke, import a history.
+    /// Your second brain: `install` connects the AI tools here; also connect other AIs, check, revoke, import.
     Brain {
         #[command(subcommand)]
         action: Option<BrainAction>,
@@ -274,24 +274,47 @@ enum SyncAction {
 enum BrainAction {
     /// The AIs connected to your brain (the same as `tpcloud brain`).
     List,
-    /// Connect an AI: makes its grant and token and shows how to add it to Claude Code, Codex or Gemini.
+    /// Connect every AI tool on this computer (Claude Code, Codex, Gemini CLI) to the brain, in one go.
+    Install {
+        /// Also keep a read-only copy of the brain as Markdown in ~/Brain.
+        #[arg(long)]
+        copy: bool,
+    },
+    /// Check that the brain is set up right on this computer.
+    Doctor,
+    /// Undo `install` on this computer.
+    Uninstall {
+        /// Also revoke this computer's brain access.
+        #[arg(long)]
+        revoke: bool,
+    },
+    /// The brain's overview (what an AI reads first), as this computer's access sees it.
+    Overview {
+        /// Print it as Claude Code's SessionStart hook expects (what `install` sets up).
+        #[arg(long)]
+        hook: bool,
+    },
+    /// Give another AI a token: makes its access and shows how to add it.
     Connect {
         /// What to call it, e.g. "Claude Code on the desktop".
         name: String,
-        /// A branch it may read, e.g. 'projects/**' or 'udc/sistemas-operativos' (repeat for more; default projects/**, topics/**, udc/**).
+        /// full (reads all but secret notes, writes), read (reads all but private and secret notes; the default) or inbox (only leaves captures).
         #[arg(long)]
+        level: Option<String>,
+        /// Advanced: a branch it may read, e.g. 'udc/sistemas-operativos' (repeat for more). Makes a custom access.
+        #[arg(long, hide_short_help = true)]
         allow: Vec<String>,
-        /// A branch kept from it even inside an allowed one (repeat for more).
-        #[arg(long)]
+        /// Advanced: a branch kept from it even inside an allowed one (repeat for more).
+        #[arg(long, hide_short_help = true)]
         deny: Vec<String>,
-        /// What it may write: none, append (captures and saved sessions), propose (changes you approve) or write.
-        #[arg(long, default_value = "append")]
-        write: String,
-        /// Let it see private notes too (secret ones never reach any AI).
-        #[arg(long)]
+        /// Advanced: what it may write: none, append (captures and saved sessions), propose (changes you approve) or write.
+        #[arg(long, hide_short_help = true)]
+        write: Option<String>,
+        /// Advanced: let it see private notes too (secret ones never reach any AI).
+        #[arg(long, hide_short_help = true)]
         private: bool,
-        /// Let it change the brain's own rules (_system/).
-        #[arg(long)]
+        /// Advanced: let it change the manual for AIs (manual/).
+        #[arg(long, hide_short_help = true)]
         system: bool,
         /// What kind of client it is (claude-code, codex, gemini, local…), shown in the panel.
         #[arg(long, default_value = "other")]
@@ -307,9 +330,10 @@ enum BrainAction {
         #[arg(long)]
         to: Option<std::path::PathBuf>,
     },
-    /// The brain as an MCP server over stdio, for AI tools on this computer (what setup-agents connects them to).
+    /// The brain as an MCP server over stdio, for AI tools on this computer (what `install` connects them to).
     Mcp,
-    /// Connect every AI tool here (Claude Code, Codex, Gemini CLI) to the brain and write their instructions.
+    /// The old name of `install`.
+    #[command(hide = true)]
     SetupAgents {
         /// Don't keep a local copy in ~/Brain.
         #[arg(long)]
@@ -431,8 +455,12 @@ fn run() -> Result<()> {
         },
         Some(Command::Brain { action }) => match action {
             None | Some(BrainAction::List) => client::brain::list(),
-            Some(BrainAction::Connect { name, allow, deny, write, private, system, kind }) => {
-                client::brain::connect_ai(client::brain::Connect { name, allow, deny, write, private, system, kind })
+            Some(BrainAction::Install { copy }) => client::brain::install(copy),
+            Some(BrainAction::Doctor) => client::brain::doctor(),
+            Some(BrainAction::Uninstall { revoke }) => client::brain::uninstall(revoke),
+            Some(BrainAction::Overview { hook }) => client::brain::overview(hook),
+            Some(BrainAction::Connect { name, level, allow, deny, write, private, system, kind }) => {
+                client::brain::connect_ai(client::brain::Connect { name, level, allow, deny, write, private, system, kind })
             }
             Some(BrainAction::Revoke { grant }) => client::brain::revoke(&grant),
             Some(BrainAction::Import { bundle }) => client::brain::import(&bundle),
