@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(name = "tphome", version, about = "Control the house's blinds and lights from the terminal.", styles = crate::help::styles())]
-#[command(after_help = "Examples:\n  tphome                                  every blind and its state\n  tphome --blind B0301 up                 raise it (also: down, stop)\n  tphome --blind B0301 50                 move it to 50 % open (0 closed, 100 open)\n  tphome firmware upload fw.uf2           interactive firmware upload wizard\n  tphome firmware upload fw.uf2 -v 2.0.4  upload and activate in one command")]
+#[command(after_help = "Examples:\n  tphome                                  every blind and its state\n  tphome --blind B0301 up                 raise it (also: down, stop)\n  tphome --blind B0301 50                 move it to 50 % open (0 closed, 100 open)\n  tphome firmware upload fw.uf2           interactive firmware upload wizard\n  tphome firmware upload fw.uf2 -v 2.0.4  upload and activate in one command\n  tphome firmware ota lights              update every light switch, a few at a time")]
 pub struct HomeCli {
     /// The blind to act on (e.g. B0301); alone, shows its state.
     #[arg(short, long, value_name = "ID")]
@@ -80,10 +80,33 @@ enum FirmwareCommand {
     Activate {
         id: i64,
     },
-    /// Trigger an OTA update on a device (e.g. S0501 2.0.4).
+    /// Update switches over the air with the active firmware, a few at a time.
+    #[command(after_help = "Examples:\n  tphome firmware ota lights              every light switch not on the active version\n  tphome firmware ota blinds --dry-run    what would be updated, without touching anything\n  tphome firmware ota lights -v 2.1.2     only if the active lights firmware is 2.1.2\n  tphome firmware ota S0501 S0302         just these switches (a light id like L0502 means its switch)\n  tphome firmware ota status              progress of the running update\n  tphome firmware ota cancel              stop queueing more switches")]
     Ota {
-        device_id: String,
-        version: String,
+        /// lights, blinds, all, device ids (S0501, B0101, L0502), or status / cancel.
+        #[arg(required = true, value_name = "WHAT")]
+        targets: Vec<String>,
+        /// Only go ahead if the active firmware is this version (a version among WHAT works too).
+        #[arg(short = 'v', long)]
+        version: Option<String>,
+        /// Also update switches that already run that version.
+        #[arg(long)]
+        force: bool,
+        /// Also send it to switches marked offline.
+        #[arg(long)]
+        offline: bool,
+        /// Show the plan without updating anything.
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        /// Switches downloading at the same time.
+        #[arg(short = 'j', long, default_value_t = 2)]
+        concurrency: u32,
+        /// Seconds to wait for each switch to come back on the new version.
+        #[arg(long, default_value_t = 180)]
+        timeout: u32,
+        /// Start it and return instead of following its progress.
+        #[arg(short = 'd', long)]
+        detach: bool,
     },
 }
 
@@ -148,6 +171,14 @@ impl Api {
             .call()
             .map_err(api_error)?;
         Ok(())
+    }
+
+    /// A JSON request to an admin route: those need a session, so only through `tpcloud login`.
+    fn send_json(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+        match self {
+            Api::Remote(r) => r.send(method, &format!("/home/api{path}"), body).map_err(friendly),
+            Api::Local(_) => bail!("firmware admin actions require signing in with `tpcloud login` first"),
+        }
     }
 
     fn post_multipart(&self, path: &str, fields: &[(&str, &str)], file_field: &str, file: &std::path::Path) -> Result<Value> {
@@ -517,14 +548,175 @@ fn run_firmware(api: &Api, action: Option<FirmwareCommand>) -> Result<()> {
             ui::done(&format!("Firmware #{id} is now active"));
             Ok(())
         }
-        FirmwareCommand::Ota { device_id, version } => {
-            let id = device_id.to_ascii_uppercase();
-            let q = crate::client::net::query_value(&version);
-            api.post(&format!("/admin/{id}/ota?version={q}"))?;
-            ui::done(&format!("OTA v{version} sent to {id}"));
-            Ok(())
+        FirmwareCommand::Ota { targets, version, force, offline, dry_run, concurrency, timeout, detach } => {
+            bulk_ota(api, targets, version, force, offline, dry_run, concurrency, timeout, detach)
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bulk_ota(
+    api: &Api,
+    targets: Vec<String>,
+    version: Option<String>,
+    force: bool,
+    offline: bool,
+    dry_run: bool,
+    concurrency: u32,
+    timeout: u32,
+    detach: bool,
+) -> Result<()> {
+    let words: Vec<String> = targets.iter().map(|t| t.trim().to_ascii_lowercase()).collect();
+    match words.as_slice() {
+        [w] if w == "status" => {
+            let job = api.send_json("GET", "/admin/ota", None)?;
+            if job["state"] == "idle" {
+                println!("No OTA update has run since home-api started.");
+                return Ok(());
+            }
+            print_ota_plan(&job);
+            return if job["state"] == "running" && !detach { follow_ota(api, job) } else { print_ota_summary(&job) };
+        }
+        [w] if w == "cancel" => {
+            api.send_json("DELETE", "/admin/ota", None)?;
+            ui::done("Cancelled: no more switches will be sent the update (the ones downloading finish on their own)");
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    let mut version = version;
+    let mut target: Option<String> = None;
+    let mut ids: Vec<String> = Vec::new();
+    for w in &words {
+        if valid_version(w) {
+            if version.as_deref().is_some_and(|v| normalize_version(v) != normalize_version(w)) {
+                bail!("two different versions given");
+            }
+            version = Some(w.clone());
+        } else if matches!(w.as_str(), "lights" | "light" | "luces" | "blinds" | "blind" | "persianas" | "all" | "todo") {
+            if target.is_some() {
+                bail!("give one of lights, blinds or all");
+            }
+            target = Some(match w.as_str() {
+                "lights" | "light" | "luces" => "lights",
+                "blinds" | "blind" | "persianas" => "blinds",
+                _ => "all",
+            }.to_string());
+        } else {
+            ids.push(w.to_ascii_uppercase());
+        }
+    }
+    if target.is_some() && !ids.is_empty() {
+        bail!("give either a kind (lights, blinds, all) or device ids, not both");
+    }
+    if let Some(v) = &version {
+        if !valid_version(v) {
+            bail!("invalid version {v:?}: expected major.minor.patch (e.g. 2.1.2)");
+        }
+    }
+
+    let body = serde_json::json!({
+        "target": target,
+        "ids": if ids.is_empty() { Value::Null } else { serde_json::json!(ids) },
+        "version": version.as_deref().map(normalize_version),
+        "force": force,
+        "include_offline": offline,
+        "concurrency": concurrency,
+        "timeout": timeout,
+        "dry_run": dry_run,
+    });
+    let job = api.send_json("POST", "/admin/ota", Some(body))?;
+    print_ota_plan(&job);
+    match job["state"].as_str() {
+        Some("dry_run") => {
+            let n = count_status(&job, "queued");
+            println!();
+            println!("  {}", ui::dim(&format!("Dry run: {n} switch(es) would be updated. Run it again without --dry-run to go ahead.")));
+            Ok(())
+        }
+        Some("nothing_to_do") => {
+            println!();
+            ui::done("Nothing to update: every switch is up to date, offline or skipped");
+            Ok(())
+        }
+        _ if detach => {
+            println!();
+            ui::done("Update started on the server; follow it with `tphome firmware ota status`");
+            Ok(())
+        }
+        _ => follow_ota(api, job),
+    }
+}
+
+fn count_status(job: &Value, status: &str) -> usize {
+    job["devices"].as_array().map_or(0, |d| d.iter().filter(|x| x["status"] == status).count())
+}
+
+fn ota_line(d: &Value) -> String {
+    let id = d["id"].as_str().unwrap_or("?");
+    let from = d["from"].as_str().unwrap_or("?");
+    let to = d["to"].as_str().unwrap_or("?");
+    let status = d["status"].as_str().unwrap_or("?");
+    let detail = d["detail"].as_str().filter(|s| !s.is_empty()).map(|s| format!(" · {s}")).unwrap_or_default();
+    let mark = match status {
+        "updated" => ui::green("●"),
+        "failed" => ui::warn_dot(),
+        "updating" => ui::accent("↻"),
+        "queued" => ui::dim("○"),
+        _ => ui::dim("–"),
+    };
+    let text = format!("{id:<6} {from:>7} → {to:<7} {status}{detail}");
+    let text = if matches!(status, "skipped" | "cancelled") { ui::dim(&text) } else { text };
+    format!("  {mark} {text}")
+}
+
+fn print_ota_plan(job: &Value) {
+    for d in job["devices"].as_array().into_iter().flatten() {
+        println!("{}", ota_line(d));
+    }
+}
+
+fn follow_ota(api: &Api, mut job: Value) -> Result<()> {
+    println!();
+    println!("  {}", ui::dim("Following the update (Ctrl-C stops watching, not the update)…"));
+    let mut seen: std::collections::HashMap<String, String> = job["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| (d["id"].as_str().unwrap_or("").to_string(), d["status"].as_str().unwrap_or("").to_string()))
+        .collect();
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        job = api.send_json("GET", "/admin/ota", None)?;
+        for d in job["devices"].as_array().into_iter().flatten() {
+            let id = d["id"].as_str().unwrap_or("").to_string();
+            let status = d["status"].as_str().unwrap_or("").to_string();
+            if seen.get(&id) != Some(&status) {
+                println!("{}", ota_line(d));
+                seen.insert(id, status);
+            }
+        }
+        if !matches!(job["state"].as_str(), Some("running") | Some("cancelling")) {
+            break;
+        }
+    }
+    print_ota_summary(&job)
+}
+
+fn print_ota_summary(job: &Value) -> Result<()> {
+    let updated = count_status(job, "updated");
+    let failed = count_status(job, "failed");
+    let skipped = count_status(job, "skipped");
+    println!();
+    let line = format!("{updated} updated, {failed} failed, {skipped} skipped");
+    match job["state"].as_str() {
+        Some("cancelled") => ui::warn(&format!("Update cancelled: {line}")),
+        Some("running") | Some("cancelling") => println!("  {}", ui::dim(&format!("Still running: {line}"))),
+        _ if failed > 0 => ui::warn(&format!("Update finished: {line}")),
+        _ => ui::done(&format!("Update finished: {line}")),
+    }
+    Ok(())
 }
 
 fn list_firmwares(api: &Api) -> Result<()> {
