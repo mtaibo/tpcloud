@@ -184,8 +184,6 @@ tpcloud/
 
 The gateway strips each module's prefix, so the services behind it still see the `/api/...` paths they always had. On a server everything above runs as plain processes under one systemd service: the services listen only on `127.0.0.1`, and the gateway is the only way in (with Home, the switches also reach the MQTT broker on the local network).
 
-The whole design (the single-file host and its supervisor, sessions and pinned certificates, the clients, folders on demand, releases and updates) is explained in [ARCHITECTURE.md](ARCHITECTURE.md).
-
 ## How it works
 
 Opening a protected service without being signed in:
@@ -355,4 +353,4 @@ Store runs behind the `store` profile, Brain behind `brain` and Home's control p
 
 Beyond localhost the gateway only publishes what `.env` asks for: port 443 for your own domain or the home network, and, where tphome is installed, port 80 on the local network for nothing but `/firmware`, so its switches can download OTA updates.
 
-The app is built from [`apple/`](apple/) with Xcode; see its [README](apple/README.md). The Linux desktop app is `desktop/build.sh` (or `tpcloud-app-linux-<arch>` from a release): one file, nothing to install; on NixOS it needs nix-ld.
+The app is built from [`apple/`](apple/) with Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen): `make build` and `make test` build and test every Swift module without Xcode; copy `App/Config/Local.xcconfig.example` to `App/Config/Local.xcconfig` with your `DEVELOPMENT_TEAM`, then `make open` (the Xcode project), `make app` (the Mac app, installed and launched) or `make device` (the iPhone app on the connected phone). The Linux desktop app is `desktop/build.sh` (or `tpcloud-app-linux-<arch>` from a release): one file, nothing to install; on NixOS it needs nix-ld.
