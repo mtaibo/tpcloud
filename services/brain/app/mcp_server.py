@@ -376,12 +376,17 @@ def build(brains: Brains) -> MCPServer:
     @tool(annotations=DESTRUCTIVE)
     def delete(
         ctx: Context,
-        note: Annotated[str, Field(description="The capture's path, e.g. 'inbox/2026-12-02-....md' or 'tasks/inbox/2026-12-05-....md'.")],
-        message: Annotated[str | None, Field(description="Where its content went, e.g. 'merged into tasks/wallpapers-por-usuario.md'.")] = None,
+        note: Annotated[str, Field(description="A note ('inbox/2026-12-02-....md') or a whole folder ('projects/dotfiles/files'), deleted in one commit.")],
+        message: Annotated[str | None, Field(description="Why, or where its content went, e.g. 'merged into tasks/wallpapers-por-usuario.md'.")] = None,
     ) -> str:
-        """Delete an `inbox/` or `tasks/inbox/` capture once what's worth keeping from it is in the
-        right notes. It stays in the history and can be restored."""
+        """Delete inbox captures once what's worth keeping is in the right notes, or notes and folders the
+        user let you delete (ask with `request_access(what='delete', value='<folder>/**')`). Everything
+        stays in the history and can be restored."""
         access, brain = access_of(ctx)
+        target = (note or "").strip().strip("/")
+        if target and not target.endswith(".md") and brain.is_folder(access, target):
+            gone = brain.delete_folder(access, target, message)
+            return f"Deleted {len(gone)} notes under `{target}/` in one commit (they stay in the history)."
         path = brain._resolve(access, note)
         brain.delete(access, path, None, message)
         return f"Deleted `{path}` (it stays in the history)."
@@ -503,9 +508,9 @@ def build(brains: Brains) -> MCPServer:
     @tool(annotations=WRITE)
     def request_access(
         ctx: Context,
-        what: Annotated[str, Field(description="What you need: 'branch' (a folder you can't see or write), 'private' (private notes), 'write' (to write more than you may now), 'system' (to change the manual), 'files' (a Store folder outside the branches) or 'repo'.")],
+        what: Annotated[str, Field(description="What you need: 'branch' (a folder you can't see or write), 'private' (private notes), 'write' (to write more than you may now), 'system' (to change the manual), 'files' (a Store folder outside the branches), 'repo', or 'delete' (to delete notes beyond inbox captures).")],
         reason: Annotated[str, Field(description="Why, in a sentence or two: the user reads it before deciding.")],
-        value: Annotated[str | None, Field(description="For 'branch': the folder, e.g. 'me/**'. For 'write': append, propose or write. For 'files': a Store folder, e.g. 'UDC/**'. For 'repo': e.g. 'udc-so'.")] = None,
+        value: Annotated[str | None, Field(description="For 'branch': the folder, e.g. 'me/**'. For 'write': append, propose or write. For 'files': a Store folder, e.g. 'UDC/**'. For 'repo': e.g. 'udc-so'. For 'delete': a note or folder pattern, e.g. 'projects/dotfiles/files/**'.")] = None,
     ) -> str:
         """Ask the user for a permission your access doesn't have. They decide in the brain's panel
         (for an hour, a day or for good). Only when the task really needs it."""

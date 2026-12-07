@@ -602,12 +602,12 @@ class Brain:
         return self.write(access, path, text.replace(old, new, 1), N.version_of(text), message)
 
     def delete(self, access: Access, path: str, base_version: str | None = None, message: str | None = None) -> str:
-        """The owner deletes anything; an AI with `write` only inbox captures it has already sorted.
+        """The owner deletes anything; an AI that writes, inbox captures and what the owner gave it to delete.
         Nothing is lost: the note stays in the history."""
         path = check_path(path)
-        if not access.is_owner and not (_is_capture(path) and access.grant.write == "write"):
-            raise Denied("Only the owner deletes notes. An AI with write access can delete inbox or task-inbox captures "
-                         "once their content is in the right notes; ask with `request_access` for anything else.")
+        if not access.can_delete(path):
+            raise Denied("You can delete inbox captures once their content is in the right notes. For anything else, "
+                         "ask the owner with `request_access(what='delete', value='<folder>/**')`.")
         with self.vault.lock:
             text = self.vault.read(path)
             row = self.index.get(path)
@@ -619,6 +619,22 @@ class Brain:
         self.index.sync([path])
         self._log(access, "delete", [path], message or "")
         return commit
+
+    def delete_folder(self, access: Access, folder: str, message: str | None = None) -> list[str]:
+        """Every note the caller sees under `folder`, deleted in one commit, if it may delete each one."""
+        folder = check_path(folder).strip("/")
+        paths = [r["path"] for r in self.index.all() if r["path"].startswith(folder + "/") and self._visible(access, r)]
+        if not paths:
+            raise NotFound(f"No notes under `{folder}/` (or none you can see).")
+        refused = [p for p in paths if not access.can_delete(p)]
+        if refused:
+            raise Denied(f"You may not delete {len(refused)} of the {len(paths)} notes under `{folder}/` "
+                         f"(e.g. `{refused[0]}`). Ask the owner with `request_access(what='delete', value='{folder}/**')`.")
+        with self.vault.lock:
+            commit = self.vault.apply({p: None for p in paths}, _message(message, f"docs: remove {folder}/"), access.author)
+        self.index.sync(paths)
+        self._log(access, "delete", paths[:50], message or f"{folder}/ ({len(paths)} notes)")
+        return paths
 
     def move(self, access: Access, ref: str, to: str, message: str | None = None) -> WriteResult:
         """Move or rename a note. Its id stays, so links by id or title keep working."""
@@ -1210,6 +1226,12 @@ class Brain:
             kind = "write"
         elif what == "system":
             kind, value = "system", "true"
+        elif what == "delete":
+            if not value or not value.strip():
+                raise BrainError("Say what you need to delete, as a note or a folder pattern, e.g. 'projects/dotfiles/files/**'.")
+            kind, value = "delete", value.strip().strip("/")
+            if ".." in value.split("/"):
+                raise BrainError("Not a valid pattern.")
         elif what in ("files", "repo"):
             if not value or not value.strip():
                 raise BrainError("Say which folder (e.g. 'UDC/**') or repo (e.g. 'udc-so').")
@@ -1217,7 +1239,7 @@ class Brain:
             if ".." in value.split("/"):
                 raise BrainError("Not a valid pattern.")
         else:
-            raise BrainError("what is branch, private, write, system, files or repo.")
+            raise BrainError("what is branch, private, write, system, files, repo or delete.")
         pending = [p for p in self.grants.proposals(self.owner) if p["kind"] == "access" and p["grant_id"] == g.id
                    and p["path"] == f"{kind}:{value}"]
         if pending:

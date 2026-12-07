@@ -290,6 +290,7 @@ class GrantPatch(BaseModel):
     expires: float | None = Field(default=None)
     files: list[str] | None = None
     repos: list[str] | None = None
+    deletes: list[str] | None = None
 
 
 @app.get("/api/grants")

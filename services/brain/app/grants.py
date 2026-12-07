@@ -86,8 +86,9 @@ create index if not exists proposals_owner on proposals(owner, status);
 AUDIT_DAYS = 180
 # Columns added after the first release, put on older databases at start.
 TOKEN_COLUMNS = {"kind": "text not null default 'personal'", "expires": "real", "client_id": "text", "family": "text"}
-GRANT_COLUMNS = {"files": "text not null default '[]'", "repos": "text not null default '[]'"}
-ELEVATION_KINDS = ("allow", "ceiling", "write", "system", "files", "repos")
+GRANT_COLUMNS = {"files": "text not null default '[]'", "repos": "text not null default '[]'",
+                 "deletes": "text not null default '[]'"}
+ELEVATION_KINDS = ("allow", "ceiling", "write", "system", "files", "repos", "delete")
 
 
 @dataclass
@@ -105,6 +106,8 @@ class Grant:
     # Sources: folders of the owner's Store and repos this grant may read (patterns; empty = none).
     files: list[str] = field(default_factory=list)
     repos: list[str] = field(default_factory=list)
+    # Notes it may delete besides inbox captures (patterns; empty = none), given by the owner on request.
+    deletes: list[str] = field(default_factory=list)
     created: float = 0.0
     last_used: float | None = None
     expires: float | None = None
@@ -134,6 +137,7 @@ def _row_to_grant(r: sqlite3.Row) -> Grant:
         expires=r["expires"], revoked=r["revoked"],
         files=json.loads(r["files"]) if "files" in r.keys() and r["files"] else [],
         repos=json.loads(r["repos"]) if "repos" in r.keys() and r["repos"] else [],
+        deletes=json.loads(r["deletes"]) if "deletes" in r.keys() and r["deletes"] else [],
     )
 
 
@@ -211,7 +215,7 @@ class Grants:
         cols = {}
         if "name" in changes and changes["name"] is not None:
             cols["name"] = str(changes["name"]).strip()[:80] or g.name
-        for key in ("allow", "deny", "files", "repos"):
+        for key in ("allow", "deny", "files", "repos", "deletes"):
             if changes.get(key) is not None:
                 cols[key] = json.dumps(check_patterns(changes[key]))
         if changes.get("ceiling") is not None:
@@ -351,7 +355,7 @@ class Grants:
             raise KeyError(grant_id)
         if kind not in ELEVATION_KINDS:
             raise ValueError(f"kind must be one of {ELEVATION_KINDS}")
-        if kind in ("allow", "files", "repos"):
+        if kind in ("allow", "files", "repos", "delete"):
             value = check_patterns([value])[0]
         elif kind == "ceiling" and value not in CEILINGS:
             raise ValueError(f"ceiling must be one of {CEILINGS}")
@@ -361,6 +365,7 @@ class Grants:
             changes = {"allow": {"allow": g.allow + ([value] if value not in g.allow else [])},
                        "files": {"files": g.files + ([value] if value not in g.files else [])},
                        "repos": {"repos": g.repos + ([value] if value not in g.repos else [])},
+                       "delete": {"deletes": g.deletes + ([value] if value not in g.deletes else [])},
                        "ceiling": {"ceiling": value}, "write": {"write": value}, "system": {"system": True}}[kind]
             self.update(owner, grant_id, **changes)
             return
@@ -394,6 +399,8 @@ class Grants:
                 g.write = e["value"]
             elif e["kind"] == "system":
                 g.system = True
+            elif e["kind"] == "delete" and e["value"] not in g.deletes:
+                g.deletes = g.deletes + [e["value"]]
 
     def owners_with_grants(self) -> list[str]:
         with self.lock:

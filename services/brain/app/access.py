@@ -120,6 +120,16 @@ class Access:
         short = name.split("/", 1)[-1]
         return allowed(name, self.grant.repos) or allowed(short, self.grant.repos)
 
+    def can_delete(self, path: str) -> bool:
+        """Whether this caller may delete a note: the owner always; an AI that writes, for inbox captures
+        and for whatever the owner gave it to delete (`deletes`, asked for with `request_access`)."""
+        if self.grant is None:
+            return True
+        if self.grant.write != "write" or self.write_level(path) != "write" and not path.startswith(("inbox/", "tasks/inbox/")):
+            return False
+        capture = path.startswith(("inbox/", "tasks/inbox/")) and path.rsplit("/", 1)[-1] not in ("inbox.md",)
+        return capture or matches(path, self.grant.deletes)
+
     def write_level(self, path: str) -> str:
         """What this caller may do to `path`: none, append, propose or write."""
         if self.grant is None:
@@ -155,4 +165,6 @@ class Access:
         files = (" Files: those of the branches you can see (each has `Brain/<branch>` in Store, plus any folder it's given)"
                  + (f", and {', '.join(g.files)}." if g.files else "."))
         repos = f" Repos you may read: {', '.join(g.repos)}." if g.repos else " No repos."
+        if g.deletes:
+            repos += f" You may delete: {', '.join(g.deletes)}."
         return f"Access: {g.name}. Branches: {allow}{deny}. {private} {writes}{system}{files}{repos}"

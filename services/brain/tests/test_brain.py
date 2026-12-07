@@ -1052,3 +1052,29 @@ def test_a_broken_header_is_refused_not_stored(brains, me):
     assert "isn't valid YAML" in str(e.value) and not b.vault.exists("manual/x.md")
     meta = N.parse("manual/manual.md", b.vault.read("manual/manual.md")).meta
     assert meta["use_when"].startswith("Always") and meta["type"] == "guide"
+
+
+def test_delete_permission_is_asked_for_and_given(client):
+    owner = {"cookie": "session=ok"}
+    for i in range(3):
+        client.put("/api/note", headers=owner, json={"path": f"projects/dotfiles/files/f{i}.md", "content": f"# F{i}\n"})
+    client.put("/api/note", headers=owner, json={"path": "projects/dotfiles/dotfiles.md", "content": "# Dotfiles\n"})
+    g = client.post("/api/grants", headers=owner, json={"name": "Claude", "allow": ["**"], "write": "write"}).json()
+
+    def call(name, args):
+        res = rpc(client, g["token"], "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res, "".join(c.get("text", "") for c in res["content"])
+
+    res, text = call("delete", {"note": "projects/dotfiles/files"})
+    assert res.get("isError") and "request_access" in text
+    _, text = call("request_access", {"what": "delete", "value": "projects/dotfiles/files/**", "reason": "Generated copies of the repo"})
+    assert "Request sent" in text
+    req = next(r for r in client.get("/api/proposals", headers=owner).json() if r["path"] == "delete:projects/dotfiles/files/**")
+    assert client.post(f"/api/requests/{req['id']}/approve", headers=owner, json={"duration": "hour"}).status_code == 200
+    res, text = call("delete", {"note": "projects/dotfiles/files", "message": "generated copies; the repo is read live"})
+    assert not res.get("isError") and "Deleted 3 notes" in text, text
+    tree = {n["path"] for n in client.get("/api/tree", headers=owner).json()}
+    assert "projects/dotfiles/dotfiles.md" in tree and not any(p.startswith("projects/dotfiles/files/") for p in tree)
+    # Only what was given: the project's own note stays out of reach.
+    res, text = call("delete", {"note": "projects/dotfiles/dotfiles.md"})
+    assert res.get("isError")
