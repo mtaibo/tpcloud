@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import { folderNote } from '../paths.js'
 import Icon from '@ui/Icon.vue'
 import Spinner from '@ui/Spinner.vue'
 import { toast } from '@ui/dialog.js'
@@ -236,7 +237,7 @@ onMounted(async () => {
       <article class="card c-projects">
         <header><Icon name="app" :size="18" class="h-icon" /><h2>{{ t('Projects', 'Proyectos') }}</h2><button type="button" class="more" @click="go('graph', { open: 'projects' })">{{ t('See map', 'Ver mapa') }}</button></header>
         <div class="tiles">
-          <button v-for="g in projects" :key="g.path" type="button" class="tile" @click="openNote(`${g.path}/_index.md`)">
+          <button v-for="g in projects" :key="g.path" type="button" class="tile" @click="openNote(folderNote(g.path))">
             <span class="tile-top"><i :style="{ background: `var(--${tintOf(g.path + '/x')})` }" /><b>{{ g.path.split('/')[1] }}</b>
               <small v-if="g.activity?.last">{{ ago(new Date(g.activity.last.date)) }}</small></span>
             <span class="tile-sum">{{ plain(g.summary) }}</span>
@@ -251,7 +252,7 @@ onMounted(async () => {
       <article v-if="subjects.length" class="card c-uni">
         <header><Icon name="pages" :size="18" class="h-icon" /><h2>{{ t('University', 'Universidad') }}</h2></header>
         <div class="uni-grid">
-          <button v-for="g in subjects" :key="g.path" type="button" class="subject" @click="openNote(`${g.path}/_index.md`)">
+          <button v-for="g in subjects" :key="g.path" type="button" class="subject" @click="openNote(folderNote(g.path))">
             <span class="s-name">{{ g.title }}</span>
             <Sparkline v-if="g.activity" :values="g.activity.weeks" tint="green" />
             <span class="s-meta">{{ g.activity?.last ? `${t('last commit', 'último commit')} ${ago(new Date(g.activity.last.date))}` : `${g.notes} ${t('notes', 'notas')}` }}</span>

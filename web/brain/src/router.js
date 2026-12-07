@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
 
 // A small router for the panel's few screens, under /brain/: the path picks the screen and the
-// query carries what's open in it (/brain/notes?path=projects/tpcloud/_index.md).
+// query carries what's open in it (/brain/notes?path=projects/tpcloud/tpcloud.md).
 const BASE = '/brain/'
 
 function read() {

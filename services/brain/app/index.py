@@ -132,7 +132,9 @@ class Index:
         updates = []
         for link in self.db.execute("select rowid, target from links").fetchall():
             t = link["target"].strip().strip("/")
-            dst = (by_path.get(t) or by_bare.get(t) or by_bare.get(t.removesuffix("/") + "/_index")
+            old = N.legacy_path(t)
+            dst = (by_path.get(t) or by_bare.get(t) or by_path.get(N.folder_note(t))
+                   or by_path.get(old) or by_bare.get(old)
                    or by_id.get(t) or by_title.get(t.lower()) or by_stem.get(t.lower()))
             updates.append((dst, link["rowid"]))
         self.db.executemany("update links set dst = ? where rowid = ?", updates)
@@ -152,11 +154,14 @@ class Index:
         ref = ref.strip().strip("/")
         if not ref:
             return None
+        old = N.legacy_path(ref)
         with self.lock:
             for sql, arg in (
                 ("select path from notes where path = ?", ref),
                 ("select path from notes where path = ?", ref + ".md"),
-                ("select path from notes where path = ?", ref + "/_index.md"),
+                ("select path from notes where path = ?", N.folder_note(ref)),
+                ("select path from notes where path = ?", old),
+                ("select path from notes where path = ?", old + ".md"),
                 ("select path from notes where id = ?", ref),
                 ("select path from notes where lower(title) = lower(?) order by length(path)", ref),
                 ("select path from notes where path like ? order by length(path)", "%/" + ref.removesuffix(".md") + ".md"),

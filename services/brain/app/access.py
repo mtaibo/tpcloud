@@ -16,8 +16,8 @@ from .grants import Grant
 
 ORDER = {"public": 0, "normal": 1, "private": 2, "secret": 3}
 
-# Every grant can read these: the brain's map and the rules for writing in it.
-ALWAYS_READABLE = ("_index.md", "_system/**")
+# Every grant can read these: the brain's own note and the manual for AIs.
+ALWAYS_READABLE = ("brain.md", "manual/**")
 # What `append` lets an AI create: captures, task inbox captures, saved sessions and journal lines.
 APPEND_PATHS = ("inbox/**", "tasks/inbox/**", "**/sessions/**", "journal/**")
 
@@ -124,7 +124,7 @@ class Access:
         """What this caller may do to `path`: none, append, propose or write."""
         if self.grant is None:
             return "write"
-        if path.startswith("_system/") and not self.grant.system:
+        if path.startswith("manual/") and not self.grant.system:
             return "none"
         mode = self.grant.write
         if mode == "none":
@@ -132,7 +132,7 @@ class Access:
         in_branch = matches(path, self.grant.allow) and not matches(path, self.grant.deny)
         if mode == "append":
             return "append" if matches(path, APPEND_PATHS) and (in_branch or path.startswith(("inbox/", "tasks/inbox/", "journal/"))) else "none"
-        if not in_branch and not path.startswith("_system/"):
+        if not in_branch and not path.startswith("manual/"):
             # Captures and journal lines are always allowed to a writing grant.
             return "append" if path.startswith(("inbox/", "tasks/inbox/", "journal/")) else "none"
         return mode
@@ -146,13 +146,13 @@ class Access:
         deny = f" (except {', '.join(g.deny)})" if g.deny else ""
         writes = {
             "none": "You can only read.",
-            "append": "You can add captures (`remember`) and save sessions (`save_session`), but not change notes.",
+            "append": "You can add captures (`capture`) and save sessions (`save_session`), but not change notes.",
             "propose": "Your changes to notes are proposals the owner approves in the panel; captures and saved sessions are written directly.",
             "write": "You can create and change notes; every change is recorded and can be undone.",
         }[g.write]
         private = "You can also see private notes." if g.ceiling == "private" else "Private notes are hidden from you."
-        system = " You may edit `_system/`." if g.system else ""
-        files = (" Store files: those in the folders of the branches you can see (`files_list` with `branch`)"
-                 + (f", plus {', '.join(g.files)}." if g.files else "."))
+        system = " You may edit the manual (`manual/`)." if g.system else ""
+        files = (" Files: those of the branches you can see (each has `Brain/<branch>` in Store, plus any folder it's given)"
+                 + (f", and {', '.join(g.files)}." if g.files else "."))
         repos = f" Repos you may read: {', '.join(g.repos)}." if g.repos else " No repos."
         return f"Access: {g.name}. Branches: {allow}{deny}. {private} {writes}{system}{files}{repos}"

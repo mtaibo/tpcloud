@@ -191,6 +191,10 @@ class Vault:
                 bundle.store_objects(self.repo.object_store)
             self.repo.refs[BRANCH] = tip
             porcelain.reset(self.repo, "hard", tip)
+            # A bundle made in the first layout (agents, `_system/`, `_index.md`) is moved to the current one first.
+            from . import layout
+
+            layout.migrate(self)
             missing = {p: t for p, t in defaults.seed_files().items() if not (self.root / p).exists()}
             if missing:
                 for path, text in missing.items():

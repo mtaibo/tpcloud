@@ -59,6 +59,9 @@ create table if not exists source_settings (
 """
 
 
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".tif", ".tiff", ".bmp"}
+
+
 class SourceError(Exception):
     pass
 
@@ -194,6 +197,15 @@ class Files:
         if text is not None:
             cached.write_text(text, encoding="utf-8")
         return text, facts
+
+
+    async def image(self, owner: str, path: str) -> bytes:
+        """A photo as a JPEG an AI can look at: Store's 2048 px preview (HEIC included), never the original."""
+        path = path.strip("/")
+        if Path(path).suffix.lower() not in IMAGE_EXT:
+            raise SourceError(f"{path!r} isn't a photo.")
+        r = await self._get(owner, "/api/files/preview", path=self.store_path(owner, path))
+        return r.content
 
 
 # ── repos ──

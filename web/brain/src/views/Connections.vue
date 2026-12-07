@@ -196,7 +196,7 @@ onMounted(async () => {
         <div class="field"><span>{{ t('What it sees', 'Qué ve') }}</span><Segmented v-model="edit.ceiling" :options="ceilingOptions" /></div>
         <div class="field"><span>{{ t('What it may write', 'Qué puede escribir') }}</span><Segmented v-model="edit.write" :options="writeOptions" />
           <p class="footnote secondary">{{ writeHelp[edit.write] }}</p></div>
-        <div class="field row-toggle"><span>{{ t('May change the brain’s rules (_system)', 'Puede cambiar las reglas del cerebro (_system)') }}</span><Toggle v-model="edit.system" /></div>
+        <div class="field row-toggle"><span>{{ t('May change the manual for AIs (manual/)', 'Puede cambiar el manual para IAs (manual/)') }}</span><Toggle v-model="edit.system" /></div>
         <label class="field"><span>{{ t('Store folders it may read (one per line)', 'Carpetas de Store que puede leer (una por línea)') }}</span>
           <textarea v-model="edit.files" rows="2" placeholder="UDC/**" /></label>
         <label class="field"><span>{{ t('Repos it may read', 'Repos que puede leer') }}</span>
@@ -236,7 +236,7 @@ onMounted(async () => {
         <div class="field"><span>{{ t('What it sees', 'Qué ve') }}</span><Segmented v-model="form.ceiling" :options="ceilingOptions" /></div>
         <div class="field"><span>{{ t('What it may write', 'Qué puede escribir') }}</span><Segmented v-model="form.write" :options="writeOptions" />
           <p class="footnote secondary">{{ writeHelp[form.write] }}</p></div>
-        <div class="field row-toggle"><span>{{ t('May change the brain’s rules (_system)', 'Puede cambiar las reglas del cerebro (_system)') }}</span><Toggle v-model="form.system" /></div>
+        <div class="field row-toggle"><span>{{ t('May change the manual for AIs (manual/)', 'Puede cambiar el manual para IAs (manual/)') }}</span><Toggle v-model="form.system" /></div>
         <label class="field"><span>{{ t('Store folders it may read (one per line)', 'Carpetas de Store que puede leer (una por línea)') }}</span>
           <textarea v-model="form.files" rows="2" placeholder="UDC/**" /></label>
         <label class="field"><span>{{ t('Repos it may read', 'Repos que puede leer') }}</span>

@@ -38,7 +38,7 @@ async function load() {
     const parts = n.path.split('/')
     for (let i = 1; i < parts.length; i++) set.add(parts.slice(0, i).join('/'))
   }
-  folders.value = [...set].filter(f => !f.startsWith('_system') && !f.startsWith('inbox')).sort()
+  folders.value = [...set].filter(f => !f.startsWith('manual') && !f.startsWith('inbox')).sort()
 }
 
 async function showPreview() {

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { isFolderNote } from '../paths.js'
 import Icon from '@ui/Icon.vue'
 import Spinner from '@ui/Spinner.vue'
 import { confirmDestructive, prompt, toast } from '@ui/dialog.js'
@@ -25,11 +26,11 @@ const history = ref([])
 const revision = reactive({ rev: '', text: '' })
 const content = ref(null)
 
-// A branch's files: the Store folders its `_index.md` is given, listed live, with what each file
-// is for (its `_files.md`) and a lock to keep any of them away from every AI.
+// A branch's files: its own `Brain/<branch>` folder in Store and the folders its note is given, listed
+// live, with what each file is for (its note's `## Files`) and a lock to keep any of them away from every AI.
 const files = ref(null)
 const filesError = ref('')
-const isIndex = computed(() => !!note.value && /(^|\/)_index\.md$/.test(note.value.path))
+const isIndex = computed(() => !!note.value && isFolderNote(note.value.path))
 const branchOf = path => path.split('/').slice(0, -1).join('/')
 const undescribed = computed(() => (files.value?.files || []).filter(f => !f.hidden && !f.purpose).length)
 async function loadFiles() {

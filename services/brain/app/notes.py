@@ -17,7 +17,16 @@ from datetime import date, datetime, timezone
 import yaml
 
 SENSITIVITIES = ("public", "normal", "private", "secret")
-TYPES = ("project", "topic", "person", "decision", "session", "profile", "journal", "source", "rule", "task", "note")
+TYPES = ("project", "architecture", "decision", "guide", "topic", "person", "session", "profile", "journal", "source",
+         "task", "note")
+# Older names still read: `rule` was what the manual's notes were called before they became guides.
+TYPE_ALIASES = {"rule": "guide"}
+
+# The manual for AIs: how to talk to the owner, their code and design style, how to write here.
+MANUAL = "manual"
+# The brain's own note (the root of the tree). Every other folder's note is named after the folder:
+# `projects/tpcloud/tpcloud.md`. Nothing starts with `_` (Miguel, 2026-12-07: «se ve raro»).
+ROOT_NOTE = "brain.md"
 TASK_STATES = ("todo", "doing", "done", "cancelled")
 PRIORITIES = ("urgent", "high", "normal", "low")
 
@@ -54,6 +63,45 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def folder_note(folder: str) -> str:
+    """The note that describes a folder: `projects/tpcloud` → `projects/tpcloud/tpcloud.md`."""
+    folder = folder.strip("/")
+    return f"{folder}/{folder.rsplit('/', 1)[-1]}.md" if folder else ROOT_NOTE
+
+
+def is_folder_note(path: str) -> bool:
+    if path == ROOT_NOTE:
+        return True
+    folder, _, name = path.rpartition("/")
+    return bool(folder) and name == folder.rsplit("/", 1)[-1] + ".md"
+
+
+def described_folder(path: str) -> str | None:
+    """The folder a folder note describes ('' for the root), or None for any other note."""
+    if path == ROOT_NOTE:
+        return ""
+    return path.rpartition("/")[0] if is_folder_note(path) else None
+
+
+def legacy_path(ref: str) -> str:
+    """A path written before the brain 2 layout (2026-12-07), in the new one: `_system/x` → `manual/x`,
+    `a/b/_index(.md)` → `a/b/b(.md)`, `_index` → `brain`. Anything else comes back unchanged."""
+    ref = ref.strip()
+    md = ref.endswith(".md")
+    bare = ref.removesuffix(".md").strip("/")
+    if bare == "_system" or bare.startswith("_system/"):
+        bare = MANUAL + bare[len("_system"):]
+        if bare == f"{MANUAL}/rules":
+            bare = f"{MANUAL}/writing"
+        elif bare == f"{MANUAL}/note-format":
+            bare = f"{MANUAL}/notes"
+    if bare == "_index":
+        bare = ROOT_NOTE.removesuffix(".md")
+    elif bare.endswith("/_index"):
+        bare = folder_note(bare[: -len("/_index")]).removesuffix(".md")
+    return bare + (".md" if md else "")
+
+
 @dataclass
 class Note:
     path: str
@@ -68,9 +116,6 @@ class Note:
         if m:
             return m.group(1).strip()
         name = self.path.rsplit("/", 1)[-1].removesuffix(".md")
-        if name == "_index":
-            parent = self.path.rsplit("/", 2)
-            name = parent[-2] if len(parent) > 1 else "brain"
         return name.replace("-", " ").replace("_", " ").strip() or name
 
     @property
@@ -106,11 +151,11 @@ class Note:
 
     @property
     def is_task_inbox(self) -> bool:
-        return self.path.startswith("tasks/inbox/") and not self.path.endswith("_index.md")
+        return self.path.startswith("tasks/inbox/") and not is_folder_note(self.path)
 
     @property
     def is_task(self) -> bool:
-        if self.is_task_inbox or self.path.endswith("/_index.md") or self.path == "_index.md":
+        if self.is_task_inbox or is_folder_note(self.path):
             return False
         raw = str(self.meta.get("type", "")).lower()
         return raw == "task" or self.path.startswith("tasks/")
@@ -140,12 +185,13 @@ class Note:
     @property
     def type(self) -> str:
         value = str(self.meta.get("type", "")).lower()
+        value = TYPE_ALIASES.get(value, value)
         if value in TYPES:
             return value
-        if self.path.endswith("/_index.md") or self.path == "_index.md":
+        if self.path.startswith(MANUAL + "/") and not is_folder_note(self.path):
+            return "guide"
+        if is_folder_note(self.path):
             return "topic"
-        if self.path.startswith("_system/"):
-            return "rule"
         if self.path.startswith("tasks/") and not self.is_task_inbox:
             return "task"
         return "note"
@@ -238,6 +284,9 @@ def normalize_project(value) -> str | None:
     elif s.endswith(".md"):
         s = s[:-3]
     s = s.strip("/")
+    # A folder's own note stands for the folder: `projects/tpcloud/tpcloud` → `projects/tpcloud`.
+    if "/" in s and is_folder_note(s + ".md"):
+        s = s.rpartition("/")[0]
     return s or None
 
 

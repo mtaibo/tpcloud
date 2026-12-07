@@ -36,13 +36,13 @@ const writeHelp = computed(() => ({
 const NAMES = {
   projects: ['Projects', 'Proyectos'], topics: ['Topics and your views', 'Temas y tus opiniones'], udc: ['University', 'Universidad'],
   me: ['About you (profile, people, history)', 'Sobre ti (perfil, personas, historia)'], journal: ['Journal', 'Diario'],
-  inbox: ['Inbox', 'Bandeja'], _system: ['The rules (always readable)', 'Las reglas (siempre legibles)'],
+  inbox: ['Inbox', 'Bandeja'], manual: ['The manual (always readable)', 'El manual (siempre legible)'],
 }
 
 async function decide(yes) {
   busy.value = true
   try {
-    const allow = [...chosen].filter(b => b !== '_system').map(b => `${b}/**`)
+    const allow = [...chosen].filter(b => b !== 'manual').map(b => `${b}/**`)
     for (const line of extra.value.split(/[\n,]/).map(s => s.trim()).filter(Boolean)) allow.push(line)
     const r = yes
       ? await send('POST', `/oauth/requests/${route.query.r}/approve`, { allow, ceiling: form.ceiling, write: form.write, system: form.system })
@@ -64,7 +64,7 @@ onMounted(async () => {
     const [r, tree] = await Promise.all([get(`/oauth/requests/${encodeURIComponent(route.query.r || '')}`), get('/tree')])
     req.value = r
     const tops = [...new Set(tree.map(n => (n.path.includes('/') ? n.path.split('/')[0] : null)).filter(Boolean))]
-    branches.value = tops.filter(b => b !== '_system').sort()
+    branches.value = tops.filter(b => b !== 'manual').sort()
     if (r.existing) {
       chosen.clear()
       for (const p of r.existing.allow) {

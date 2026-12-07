@@ -21,6 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from pydantic import BaseModel, Field
 
 from . import branchfiles as BF, mcp_server, owners
+from . import notes as N
 from .access import Access
 from .auth import get_current_user
 from .brain import Brains, BrainError, Conflict, Denied, NotFound, _is_task_inbox, _is_task_row, _UNSET
@@ -797,7 +798,7 @@ def dashboard(access: Access = Depends(owner)):
     for parent in ("projects", "udc"):
         for r in rows:
             parts = r["path"].split("/")
-            if len(parts) != 3 or parts[0] != parent or parts[2] != "_index.md":
+            if len(parts) != 3 or parts[0] != parent or parts[2] != parts[1] + ".md":
                 continue
             folder = f"{parts[0]}/{parts[1]}"
             inside = [x for x in rows if x["path"].startswith(folder + "/")]
@@ -818,6 +819,6 @@ def dashboard(access: Access = Depends(owner)):
         "groups": groups,
         "recent": [r.__dict__ for r in brain.vault.history(limit=14)],
         "ais": [{"id": g.id, "name": g.name, "kind": g.kind, "last_used": g.last_used} for g in brains.grants.list(access.owner) if g.active],
-        "inbox": sum(1 for r in rows if r["path"].startswith("inbox/") and not r["path"].endswith("_index.md") and r["status"] != "superseded"),
-        "me": by_path.get("me/_index.md")["summary"] if by_path.get("me/_index.md") else None,
+        "inbox": sum(1 for r in rows if r["path"].startswith("inbox/") and not N.is_folder_note(r["path"]) and r["status"] != "superseded"),
+        "me": by_path.get(N.folder_note("me"))["summary"] if by_path.get(N.folder_note("me")) else None,
     }

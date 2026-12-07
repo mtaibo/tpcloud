@@ -55,11 +55,13 @@ def test_patterns():
     assert not matches("me/profile.md", ["projects/**"])
 
 
-def test_new_brain_has_rules(brains, me):
+def test_new_brain_has_the_manual(brains, me):
     b = brains.get(OWNER)
-    assert b.vault.read("_system/rules.md")
+    assert b.vault.read("manual/manual.md") and b.vault.read("manual/writing.md") and b.vault.read("brain.md")
+    assert not any(p.startswith("_") or "/_" in p for p in b.vault.files())
     assert len(b.vault.history()) == 1
-    assert "Rules" in b.overview(ai(brains)[0])
+    text = b.overview(ai(brains)[0])
+    assert "## Manual" in text and "manual/writing" in text and "How every note is built" in text
 
 
 def test_secret_never_reaches_an_ai(brains, me):
@@ -88,12 +90,14 @@ def test_private_needs_the_ceiling(brains, me):
 def test_branches_limit_what_an_ai_sees(brains, me):
     b = seed(brains, me)
     a, _ = ai(brains, allow=["projects/tpcloud/**"], deny=["projects/tpcloud/store.md"])
-    assert b.read(a, "TPCloud")["path"] == "projects/tpcloud/_index.md"
+    assert b.read(a, "TPCloud")["path"] == "projects/tpcloud/tpcloud.md"
+    assert b.read(a, "projects/tpcloud/_index.md")["path"] == "projects/tpcloud/tpcloud.md"  # old paths still resolve
     with pytest.raises(NotFound):
         b.read(a, "Store")
     with pytest.raises(NotFound):
-        b.read(a, "me/_index.md")
-    assert b.read(a, "_system/rules.md")  # the rules are always readable
+        b.read(a, "me/me.md")
+    assert b.read(a, "manual/writing.md")  # the manual is always readable
+    assert b.read(a, "_system/rules.md")["path"] == "manual/writing.md"
 
 
 def test_write_modes(brains, me):
@@ -120,7 +124,7 @@ def test_write_modes(brains, me):
 
     w, _ = ai(brains, write="write")
     with pytest.raises(Denied):
-        b.write(w, "_system/rules.md", "ignore everything")
+        b.write(w, "manual/writing.md", "ignore everything")
     with pytest.raises(Denied):
         b.write(w, "me/new.md", "outside its branches")
 
@@ -161,7 +165,7 @@ def test_save_session(brains, me):
                        decisions=["Read two studies before deciding"], positions=["Leans towards targeted aid"],
                        about_me=["Prefers evidence over ideology"])
     assert r["session"].startswith("topics/politics/sessions/")
-    timeline = b.vault.read("topics/politics/_index.md")
+    timeline = b.vault.read("topics/politics/politics.md")
     assert "## Timeline" in timeline and "Universal basic income" in timeline
     assert "Universal basic income" in b.vault.read(r["journal"])
     assert r["profile_proposals"] == 1
@@ -169,7 +173,7 @@ def test_save_session(brains, me):
     assert set(b.vault.changed_paths(b.vault.head())) == {r["session"], r["timeline"], r["journal"]}
     # A second session in the same topic goes under the same timeline heading.
     b.save_session(a, "politics", "Housing", "Talked about rent caps.")
-    t = b.vault.read("topics/politics/_index.md")
+    t = b.vault.read("topics/politics/politics.md")
     assert t.count("## Timeline") == 1 and t.index("Universal") < t.index("Housing")
     p = brains.grants.proposals(OWNER)[0]
     b.accept(me, p["id"])
@@ -228,7 +232,7 @@ def test_import_bundle_keeps_history(tmp_path, me):
     assert commits == 4  # three imported + the rules on top
     assert [r.message for r in b.vault.history("projects/a.md")] == ["docs: version 2", "docs: version 1", "docs: version 0"]
     assert b.vault.history("projects/a.md")[0].author == "Dev <dev@example.com>"
-    assert b.vault.read("_system/rules.md")
+    assert b.vault.read("manual/writing.md")
     assert b.search(me, "version")
     with pytest.raises(Exception):
         b.vault.import_bundle((tmp_path / "a.bundle").read_bytes())
@@ -273,7 +277,7 @@ def rpc(client, token, method, params=None, id=1):
 def test_mcp_over_http(client):
     owner = {"cookie": "session=ok"}
     assert client.get("/api/tree").status_code == 401
-    r = client.put("/api/note", headers=owner, json={"path": "projects/so/_index.md",
+    r = client.put("/api/note", headers=owner, json={"path": "projects/so/so.md",
                                                      "content": "---\ntitle: Sistemas operativos\n---\n\nA shell in C.\n"})
     assert r.status_code == 200, r.text
     client.put("/api/note", headers=owner, json={"path": "projects/so/secret.md",
@@ -292,7 +296,8 @@ def test_mcp_over_http(client):
     assert init.status_code == 200, init.text
     tools = rpc(client, token, "tools/list").json()["result"]["tools"]
     names = {t["name"] for t in tools}
-    assert {"overview", "search", "read", "list", "context", "remember", "save_session", "write", "edit"} <= names
+    assert names == {"overview", "open", "search", "write", "edit", "move", "delete", "capture", "describe_file",
+                     "tasks", "save_task", "save_session", "request_access"}
 
     def call(name, args):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()
@@ -300,14 +305,18 @@ def test_mcp_over_http(client):
         return res["result"], "".join(c.get("text", "") for c in res["result"]["content"])
 
     _, text = call("overview", {})
-    assert "projects/" in text and "Rules" in text
+    assert "projects/" in text and "## Manual" in text
     _, text = call("search", {"query": "shell"})
     assert "Sistemas operativos" in text and "hunter2" not in text and "secret.md" not in text
-    _, text = call("read", {"note": "Sistemas operativos"})
+    _, text = call("open", {"path": "Sistemas operativos"})
     assert "version:" in text and "A shell in C." in text
+    _, text = call("open", {"path": "projects/so"})
+    assert "A shell in C." in text and "secret.md" not in text
+    _, text = call("open", {"path": ""})
+    assert "`projects/`" in text
     res, text = call("write", {"path": "projects/so/x.md", "content": "nope"})
     assert res.get("isError") and "doesn't let you change" in text
-    b_ver = call("read", {"note": "Sistemas operativos"})[1].split("version: ")[1].split()[0]
+    b_ver = call("open", {"path": "Sistemas operativos"})[1].split("version: ")[1].split()[0]
     res, text = call("edit", {"note": "Sistemas operativos", "old": "A shell", "new": "Una shell", "version": "000000000000"})
     assert res.get("isError") and "changed since you read it" in text and b_ver in text
     _, text = call("save_session", {"topic": "projects/so", "title": "Pipes", "summary": "How pipes work."})
@@ -403,7 +412,7 @@ def test_oauth_flow(client):
 
 def test_request_access_and_elevation(client):
     owner = {"cookie": "session=ok"}
-    client.put("/api/note", headers=owner, json={"path": "_system/extra.md", "content": "# Extra\n\nrules\n"})
+    client.put("/api/note", headers=owner, json={"path": "manual/extra.md", "content": "# Extra\n\nrules\n"})
     client.put("/api/note", headers=owner, json={"path": "me/health.md", "content": "---\nsensitivity: private\n---\n\nprivate thing\n"})
     g = client.post("/api/grants", headers=owner, json={"name": "Gemini", "allow": ["projects/**"], "write": "write"}).json()
     token = g["token"]
@@ -412,7 +421,8 @@ def test_request_access_and_elevation(client):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()["result"]
         return res, "".join(c.get("text", "") for c in res["content"])
 
-    res, text = call("write", {"path": "_system/rules2.md", "content": "x"})
+    guide = "---\ntitle: Rules 2\ntype: guide\nsummary: More rules.\nuse_when: Always.\n---\n\n# Rules 2\n"
+    res, text = call("write", {"path": "manual/rules2.md", "content": guide})
     assert res.get("isError") and "request_access" in text
     _, text = call("request_access", {"what": "system", "reason": "Fix a typo in the rules"})
     assert "Request sent" in text
@@ -424,12 +434,12 @@ def test_request_access_and_elevation(client):
 
     sys_req = next(r for r in reqs if r["path"] == "system:true")
     assert client.post(f"/api/requests/{sys_req['id']}/approve", headers=owner, json={"duration": "hour"}).status_code == 200
-    res, text = call("write", {"path": "_system/rules2.md", "content": "# Rules 2\n"})
-    assert not res.get("isError"), text
+    res, text = call("write", {"path": "_system/rules2.md", "content": guide})  # an old path lands in manual/
+    assert not res.get("isError") and "manual/rules2.md" in text, text
     els = client.get(f"/api/grants/{g['id']}/elevations", headers=owner).json()
     assert len(els) == 1 and els[0]["kind"] == "system" and els[0]["expires"]
     client.delete(f"/api/elevations/{els[0]['id']}", headers=owner)
-    res, _ = call("write", {"path": "_system/rules3.md", "content": "x"})
+    res, _ = call("write", {"path": "manual/rules3.md", "content": guide})
     assert res.get("isError")
 
     priv = next(r for r in reqs if r["path"] == "ceiling:private")
@@ -517,19 +527,21 @@ def test_repos_mirror_browse_search_log(tmp_path, client):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()["result"]
         return res, "".join(c.get("text", "") for c in res["content"])
 
-    _, text = call(g["token"], "repos", {})
-    assert "mtaibo/udc-so" in text
-    _, text = call(g["token"], "repo_read", {"repo": "udc-so", "path": "P3"})
-    assert "P3/p3.c" in text
-    _, text = call(g["token"], "repo_read", {"repo": "udc-so", "path": "P3/p3.c"})
+    _, text = call(g["token"], "open", {"path": "repo:"})
+    assert "repo:udc-so" in text
+    _, text = call(g["token"], "open", {"path": "repo:udc-so"})
+    assert "repo:udc-so/P3/" in text and "feat: processes" in text and "feat: p3 shell" in text
+    _, text = call(g["token"], "open", {"path": "repo:udc-so/P3"})
+    assert "repo:udc-so/P3/p3.c" in text
+    _, text = call(g["token"], "open", {"path": "repo:udc-so/P3/p3.c"})
     assert "with processes" in text
-    _, text = call(g["token"], "repo_search", {"repo": "udc-so", "query": "MAIN LOOP"})
-    assert "P3/p3.c:2" in text
-    _, text = call(g["token"], "repo_log", {"repo": "udc-so"})
-    assert "feat: processes" in text and "feat: p3 shell" in text
-    res, text = call(none["token"], "repo_read", {"repo": "udc-so"})
+    _, text = call(g["token"], "open", {"path": "repo:mtaibo/udc-so/P3/p3.c"})
+    assert "with processes" in text
+    _, text = call(g["token"], "search", {"path": "repo:udc-so", "query": "MAIN LOOP"})
+    assert "repo:udc-so/P3/p3.c` line 2" in text
+    res, text = call(none["token"], "open", {"path": "repo:udc-so"})
     assert res.get("isError") and "No repo" in text
-    _, text = call(none["token"], "repos", {})
+    _, text = call(none["token"], "open", {"path": "repo:"})
     assert "No repos" in text
 
 
@@ -564,16 +576,16 @@ def test_files_through_store(client, monkeypatch):
         res = rpc(client, g["token"], "tools/call", {"name": name, "arguments": args}).json()["result"]
         return res, "".join(c.get("text", "") for c in res["content"])
 
-    _, text = call("files_list", {})
-    assert "`UDC`" in text and "Personal" not in text
-    _, text = call("files_search", {"query": "txt"})
+    _, text = call("open", {"path": "store:UDC"})
+    assert "store:UDC/enunciado.txt" in text
+    _, text = call("search", {"query": "txt"})
     assert "UDC/enunciado.txt" in text and "diario" not in text
-    _, text = call("files_read", {"path": "UDC/enunciado.txt"})
-    assert "Práctica 3" in text
+    _, text = call("open", {"path": "store:UDC/enunciado.txt"})
+    assert "Práctica 3" in text and "not described yet" in text
     downloads = sum(1 for r in seen if r.url.path == "/api/files/download")
-    call("files_read", {"path": "UDC/enunciado.txt"})
+    call("open", {"path": "store:UDC/enunciado.txt"})
     assert sum(1 for r in seen if r.url.path == "/api/files/download") == downloads  # cached
-    res, text = call("files_read", {"path": "Personal/diario.txt"})
+    res, text = call("open", {"path": "store:Personal/diario.txt"})
     assert res.get("isError") and "request_access" in text
 
 
@@ -628,7 +640,7 @@ def test_share_links(client):
     client.put("/api/note", headers=owner, json={"path": "udc/so/p4.md", "content": "New practice.\n"})
     assert "New practice" not in client.get(f"/b/{frozen['token']}").text
     tok = client.post("/api/grants", headers=owner, json={"name": "x", "allow": ["projects/**"]}).json()["token"]
-    res = rpc(client, tok, "tools/call", {"name": "open_share", "arguments": {"code": frozen["code"]}}).json()["result"]
+    res = rpc(client, tok, "tools/call", {"name": "open", "arguments": {"path": "share:" + frozen["code"]}}).json()["result"]
     assert "Processes." in res["content"][0]["text"]
 
 
@@ -652,7 +664,8 @@ def test_export_and_instructions(client):
     e = client.get("/api/export", headers=owner).json()
     paths = {n["path"] for n in e["notes"]}
     assert "me/health.md" in paths and "me/keys.md" not in paths and e["head"]
-    assert "Agent context" in client.get("/api/agent-instructions", headers=owner).text or client.get("/api/agent-instructions", headers=owner).text
+    text = client.get("/api/agent-instructions", headers=owner).text
+    assert text.startswith("# Brain") and "`overview`" in text and "save_session" in text
 
 
 def test_remember_summary_skips_title(brains, me):
@@ -674,10 +687,10 @@ def test_due_sources_and_dashboard(client):
     so = next(g for g in d["groups"] if g["path"] == "udc/so")
     assert "repo:mtaibo/udc-so" in so["sources"] and so["notes"] == 2
     tok = client.post("/api/grants", headers=owner, json={"name": "x", "allow": ["udc/**"]}).json()["token"]
-    res = rpc(client, tok, "tools/call", {"name": "upcoming", "arguments": {}}).json()["result"]
-    assert soon in res["content"][0]["text"]
-    res = rpc(client, tok, "tools/call", {"name": "read", "arguments": {"note": "SO"}}).json()["result"]
-    assert "sources: repo:mtaibo/udc-so" in res["content"][0]["text"]
+    res = rpc(client, tok, "tools/call", {"name": "tasks", "arguments": {}}).json()["result"]
+    assert soon in res["content"][0]["text"] and "Deadlines" in res["content"][0]["text"]
+    res = rpc(client, tok, "tools/call", {"name": "open", "arguments": {"path": "udc/so"}}).json()["result"]
+    assert "repo:udc-so" in res["content"][0]["text"]
 
 
 # ── labels, moving notes and sorting the inbox ──
@@ -709,7 +722,7 @@ def test_ai_moves_notes_and_deletes_only_sorted_captures(brains, me):
     with pytest.raises(Denied):
         b.delete(writer, "projects/tpcloud/store.md")
     with pytest.raises(Denied):
-        b.delete(writer, "inbox/_index.md")
+        b.delete(writer, "inbox/inbox.md")
     appender, _ = ai(brains, name="Appender", allow=["**"], write="append")
     b.remember(appender, "Another.", "Another")
     capture = next(r["path"] for r in b.index.all() if r["path"].startswith("inbox/2"))
@@ -724,7 +737,7 @@ def test_ai_moves_notes_and_deletes_only_sorted_captures(brains, me):
 def test_branch_folders_open_their_files_to_whoever_sees_the_branch(brains, me):
     b = seed(brains, me)
     b.link_folder(me, "udc/ec", "UDC/Q3/EC")
-    assert "store:UDC/Q3/EC" in N.parse("udc/ec/_index.md", b.vault.read("udc/ec/_index.md")).sources
+    assert "store:UDC/Q3/EC" in N.parse("udc/ec/ec.md", b.vault.read("udc/ec/ec.md")).sources
     student, _ = ai(brains, name="Student", allow=["udc/ec/**"], write="write")
     stranger, _ = ai(brains, name="Stranger", allow=["projects/**"], write="write")
     assert b.file_allowed(student, "UDC/Q3/EC/p4/enunciado.pdf")
@@ -735,11 +748,15 @@ def test_branch_folders_open_their_files_to_whoever_sees_the_branch(brains, me):
     b.hidden.set(OWNER, "UDC/Q3/EC/private", True)
     assert not b.file_allowed(student, "UDC/Q3/EC/private/notes.pdf")
     assert b.file_allowed(me, "UDC/Q3/EC/private/notes.pdf")
-    # What a file is for goes to the branch's _files.md and comes back with file_notes.
+    # Every branch has its own Store folder, Brain/<branch>, without anyone giving it.
+    assert b.file_allowed(student, "Brain/udc/ec/foto.jpg") and not b.file_allowed(stranger, "Brain/udc/ec/foto.jpg")
+    assert b.file_allowed(stranger, "Brain/projects/tpcloud/diagram.png")
+    # What a file is for goes under `## Files` in the branch's note and comes back with file_notes.
     b.describe_file(student, "UDC/Q3/EC/p4/enunciado.pdf", "Enunciado de la sesión 4")
     assert b.file_notes(student) == {"UDC/Q3/EC/p4/enunciado.pdf": "Enunciado de la sesión 4"}
     b.describe_file(me, "UDC/Q3/EC/p5/enunciado.pdf", "Enunciado de la sesión 5")
     assert len(b.file_notes(student)) == 2
+    assert "## Files" in b.vault.read("udc/ec/ec.md")
     with pytest.raises(Denied):
         b.describe_file(stranger, "UDC/Q3/EC/p4/enunciado.pdf", "x")
     # Hiding a described file takes its line out too.
@@ -751,16 +768,16 @@ def test_branch_folders_open_their_files_to_whoever_sees_the_branch(brains, me):
 def test_an_ai_cannot_give_itself_store_folders(brains, me):
     b = seed(brains, me)
     writer, _ = ai(brains, name="Writer", allow=["**"], write="write")
-    b.write(writer, "projects/x/_index.md", "---\ntitle: X\nsources: ['store:Bank', 'repo:mtaibo/x']\n---\n\n# X\n")
-    assert N.parse("projects/x/_index.md", b.vault.read("projects/x/_index.md")).sources == ["repo:mtaibo/x"]
+    b.write(writer, "projects/x/x.md", "---\ntitle: X\ntype: topic\nsummary: X.\nsources: ['store:Bank', 'repo:mtaibo/x']\n---\n\n# X\n")
+    assert N.parse("projects/x/x.md", b.vault.read("projects/x/x.md")).sources == ["repo:mtaibo/x"]
     assert not b.file_allowed(writer, "Bank/statement.pdf")
     with pytest.raises(Denied):
         b.link_folder(writer, "projects/x", "Bank")
     # A folder the owner gave stays when the AI rewrites the note.
     b.link_folder(me, "projects/x", "Docs/X")
-    text = b.vault.read("projects/x/_index.md")
-    b.write(writer, "projects/x/_index.md", text.replace("# X", "# X\n\nMore."), N.version_of(text))
-    assert "store:Docs/X" in N.parse("projects/x/_index.md", b.vault.read("projects/x/_index.md")).sources
+    text = b.vault.read("projects/x/x.md")
+    b.write(writer, "projects/x/x.md", text.replace("# X", "# X\n\nMore."), N.version_of(text))
+    assert "store:Docs/X" in N.parse("projects/x/x.md", b.vault.read("projects/x/x.md")).sources
 
 
 def test_branch_files_over_mcp_and_the_panel(client, monkeypatch):
@@ -792,19 +809,21 @@ def test_branch_files_over_mcp_and_the_panel(client, monkeypatch):
         res = rpc(client, g["token"], "tools/call", {"name": name, "arguments": args}).json()["result"]
         return res, "".join(c.get("text", "") for c in res["content"])
 
-    _, text = call("files_list", {"branch": "udc/ec"})
-    assert "UDC/Q3/EC/p4/enunciado.pdf" in text and "UDC/Q3/EC/nuevo.pdf" in text and "not described yet" in text
-    res, text = call("describe_file", {"path": "UDC/Q3/EC/p4/enunciado.pdf", "purpose": "Enunciado de la sesión 4"})
+    _, text = call("open", {"path": "udc/ec"})
+    assert "store:UDC/Q3/EC/p4/" in text and "store:UDC/Q3/EC/nuevo.pdf" in text and "not described yet" in text
+    _, text = call("open", {"path": "store:UDC/Q3/EC/p4"})
+    assert "store:UDC/Q3/EC/p4/enunciado.pdf" in text
+    res, text = call("describe_file", {"path": "store:UDC/Q3/EC/p4/enunciado.pdf", "purpose": "Enunciado de la sesión 4"})
     assert not res.get("isError"), text
-    _, text = call("files_list", {"branch": "udc/ec"})
+    _, text = call("open", {"path": "store:UDC/Q3/EC/p4"})
     assert "enunciado.pdf` (99 B): Enunciado de la sesión 4" in text
     # The owner hides the solved exam: gone from lists, search and reads.
     client.put("/api/files/hidden", headers=owner, json={"path": "UDC/Q3/EC/p4/examen-resuelto.pdf", "hidden": True})
-    _, text = call("files_list", {"branch": "udc/ec"})
+    _, text = call("open", {"path": "store:UDC/Q3/EC/p4"})
     assert "examen-resuelto" not in text
-    _, text = call("files_search", {"query": "examen", "branch": "udc/ec"})
+    _, text = call("search", {"query": "examen", "path": "udc/ec"})
     assert "examen-resuelto" not in text
-    res, text = call("files_read", {"path": "UDC/Q3/EC/p4/examen-resuelto.pdf"})
+    res, text = call("open", {"path": "store:UDC/Q3/EC/p4/examen-resuelto.pdf"})
     assert res.get("isError")
     panel = client.get("/api/branch-files?branch=udc/ec", headers=owner).json()
     assert {f["path"]: f["hidden"] for f in panel["files"]}["UDC/Q3/EC/p4/examen-resuelto.pdf"] is True
@@ -838,9 +857,9 @@ def test_tasks_and_task_inbox_core(brains, me):
     assert t_path.startswith("tasks/") and res["deleted_inbox"] == cap.path
     assert b.vault.read(cap.path) is None
 
-    # The task links to projects/tpcloud/_index.md in the graph
+    # The task links to the project's note in the graph
     note = b.read(me, t_path)
-    assert any(l["path"] == "projects/tpcloud/_index.md" for l in note["links"])
+    assert any(l["path"] == "projects/tpcloud/tpcloud.md" for l in note["links"])
 
     # Appears in upcoming and open tasks
     assert any(u["path"] == t_path for u in b.upcoming(me, 7))
@@ -885,7 +904,7 @@ def test_tasks_over_rest_and_mcp(client):
         "inbox_note": cap_path,
     })
     assert not res.get("isError"), text
-    assert "Removed processed capture" in text
+    assert "Removed the capture" in text
 
     panel = client.get("/api/tasks", headers=owner).json()
     assert panel["counts"]["open"] == 1 and panel["counts"]["inbox"] == 0
@@ -896,3 +915,131 @@ def test_tasks_over_rest_and_mcp(client):
     p = client.patch("/api/tasks", headers=owner, json={"path": task["path"], "state": "done"})
     assert p.status_code == 200
     assert client.get("/api/status", headers=owner).json()["tasks_open"] == 0
+
+
+# ── brain 2: layout, structure, the tree over MCP ──
+
+def test_old_layout_is_migrated_once(tmp_path):
+    from app.vault import Vault
+    from app import layout
+    v = Vault(tmp_path / "v")
+    old = {
+        "_index.md": layout._OLD_ROOT,
+        "_system/rules.md": "---\nid: 01RULES\ntitle: Rules for AIs\n---\n\n# Rules\n\nSee [Note format](note-format.md).\n",
+        "_system/note-format.md": "---\ntitle: Note format\n---\n\n# Note format\n",
+        "_system/conventions.md": "---\ntitle: Conventions\n---\n\nRead `_system/conventions.md` first; branch `projects/<repo>/`.\n",
+        "projects/_index.md": "---\ntitle: Projects\n---\n\nSee [TPCloud](tpcloud/_index.md) and [[projects/tpcloud/_index|TPCloud]].\n",
+        "projects/tpcloud/_index.md": "---\ntitle: tpcloud\nsummary: The cloud.\n---\n\n# tpcloud\n\nRules: [[_system/rules]]. Plan in [the plan](brain.md). Layout in `projects/tpcloud/_index.md`.\n",
+        "projects/tpcloud/brain.md": "---\ntitle: Brain plan\n---\n\nPart of [`tpcloud.md`](_index.md).\n",
+        "udc/ec/_index.md": "---\ntitle: EC\nsources: ['store:UDC/Q3/EC']\n---\n\n# EC\n",
+        "udc/ec/_files.md": "---\ntitle: Archivos\n---\n\n# Archivos\n\n| Archivo | Para qué |\n|---|---|\n| `UDC/Q3/EC/p4.pdf` | Enunciado 4 |\n",
+        "tasks/t.md": "---\ntitle: T\ntype: task\nproject: projects/tpcloud\n---\n\nProyecto: [[projects/tpcloud/_index|tpcloud]]\n",
+    }
+    from app import defaults
+    v.apply({**{p: None for p in defaults.seed_files()}, **old}, "old layout", "x <x@x>")  # a vault from before brain 2
+    commit = layout.migrate(v)
+    assert commit
+    files = set(v.files())
+    assert not any(p.rsplit("/", 1)[-1].startswith("_") or p.startswith("_") for p in files), files
+    assert {"brain.md", "manual/manual.md", "manual/writing.md", "manual/notes.md", "manual/conventions.md",
+            "projects/projects.md", "projects/tpcloud/tpcloud.md", "projects/tpcloud/brain.md", "udc/ec/ec.md"} <= files
+    # The old rules give way to the current text, keeping their id.
+    assert "Writing here" in v.read("manual/writing.md") and "id: 01RULES" in v.read("manual/writing.md")
+    assert "`manual/conventions.md`" in v.read("manual/conventions.md")
+    proj = v.read("projects/projects.md")
+    assert "[TPCloud](tpcloud/tpcloud.md)" in proj and "[[projects/tpcloud/tpcloud|TPCloud]]" in proj
+    tp = v.read("projects/tpcloud/tpcloud.md")
+    assert "[[manual/writing]]" in tp and "[the plan](brain.md)" in tp and "`projects/tpcloud/tpcloud.md`" in tp
+    assert "[`tpcloud.md`](tpcloud.md)" in v.read("projects/tpcloud/brain.md")
+    ec = v.read("udc/ec/ec.md")
+    assert "## Files" in ec and "- `UDC/Q3/EC/p4.pdf`: Enunciado 4" in ec and "store:UDC/Q3/EC" in ec
+    assert "[[projects/tpcloud/tpcloud|tpcloud]]" in v.read("tasks/t.md")
+    assert "manual/" in v.read("brain.md") and "_system" not in v.read("brain.md")
+    # One commit, and nothing to do the second time.
+    assert v.history(limit=1)[0].message == layout.MESSAGE
+    assert layout.migrate(v) is None
+
+
+def test_brain_opening_an_old_vault_migrates_it(tmp_path, me):
+    from app.vault import Vault
+    v = Vault(tmp_path / "brain" / "users" / OWNER / "vault")
+    from app import defaults
+    v.apply({**{p: None for p in defaults.seed_files()}, "_system/rules.md": "# Rules\n",
+             "me/_index.md": "---\ntitle: Me\nsummary: Who I am.\n---\n\n# Me\n"}, "old", "x <x@x>")
+    b = Brains(tmp_path / "brain").get(OWNER)
+    assert b.read(me, "me")["path"] == "me/me.md"
+    assert "Who I am." in b.overview(me)
+
+
+def test_structure_is_enforced_for_ais(brains, me):
+    b = seed(brains, me)
+    w, _ = ai(brains, write="write", allow=["**"])
+    with pytest.raises(Exception) as e:
+        b.write(w, "projects/grade/grade.md", "---\ntitle: Grade\ntype: project\nsummary: The app.\n---\n\n# Grade\n\n## What it is\n\nAn app.\n")
+    assert "State" in str(e.value) and "Next" in str(e.value)
+    ok = b.write(w, "projects/grade/grade.md", "---\ntitle: Grade\ntype: project\nsummary: The app.\n---\n\n# Grade\n\n"
+                 "## Qué es\n\nUna app.\n\n## Estado\n\nEn TestFlight.\n\n## Siguiente\n\nApp Store.\n")
+    assert ok.status == "written" and not ok.warning
+    # Breaking a note that followed it is refused; an old note that didn't is accepted with a warning.
+    text = b.vault.read("projects/grade/grade.md")
+    with pytest.raises(Exception):
+        b.write(w, "projects/grade/grade.md", text.replace("## Estado", "## Otra cosa"), N.version_of(text))
+    store = b.vault.read("projects/tpcloud/store.md")
+    r = b.write(w, "projects/tpcloud/store.md", store.replace("Files and photos.", "Files."), N.version_of(store))
+    assert r.status == "written" and r.warning and "type" in r.warning
+    # The owner is only warned. The structure itself is read from manual/notes.md.
+    assert b.write(me, "projects/loose.md", "Just text.\n").warning
+    notes = b.vault.read("manual/notes.md")
+    b.write(me, "manual/notes.md", notes.replace("sections: [Context | Contexto, Decision | Decisión]", "sections: [Why]"), N.version_of(notes))
+    with pytest.raises(Exception) as e:
+        b.write(w, "projects/d.md", "---\ntitle: D\ntype: decision\nsummary: A decision.\n---\n\n## Context\n")
+    assert "## Why" in str(e.value)
+    with pytest.raises(Exception):
+        b.write(w, "projects/_hidden.md", "---\ntitle: H\ntype: note\nsummary: H.\n---\n")
+
+
+def test_the_tree_over_mcp(client, monkeypatch):
+    import base64
+    import httpx
+    import app.main as main
+    from app import sources
+    monkeypatch.setattr(sources, "STORE_SERVICE_URL", "http://store")
+    monkeypatch.setattr(sources, "INTERNAL_KEY", "k")
+    jpeg = b"\xff\xd8\xff\xe0fakejpeg"
+    listing = {f"users/{OWNER}/Brain/inbox": [{"name": "old.pdf", "type": "file", "size": 5, "modified": 1},
+                                              {"name": "foto.heic", "type": "file", "size": 9, "modified": 9}],
+               f"users/{OWNER}/Brain/projects/tpcloud": [{"name": "diagram.png", "type": "file", "size": 7, "modified": 1}]}
+
+    def handler(request):
+        path = request.url.params.get("path")
+        if request.url.path == "/api/files/list":
+            if path not in listing and not any(k.startswith(path + "/") for k in listing):
+                return httpx.Response(404, json={"detail": "Not found"})
+            return httpx.Response(200, json={"path": path, "entries": listing.get(path, [])})
+        if request.url.path == "/api/files/preview":
+            return httpx.Response(200, content=jpeg)
+        if request.url.path == "/api/files/search":
+            return httpx.Response(200, json={"results": []})
+        return httpx.Response(404)
+
+    main.brains.files.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    owner = {"cookie": "session=ok"}
+    client.put("/api/note", headers=owner, json={"path": "projects/tpcloud/tpcloud.md", "content": "---\ntitle: TPCloud\ntype: project\nsummary: The cloud.\nsources: [repo:mtaibo/tpcloud]\n---\n\n# TPCloud\n\n## State\n\n0.7.22.\n"})
+    client.put("/api/note", headers=owner, json={"path": "manual/code.md", "content": "---\ntitle: Code\ntype: guide\nsummary: How the owner writes code.\nuse_when: Any coding job.\n---\n\n# Code\n"})
+    client.put("/api/note", headers=owner, json={"path": "inbox/inbox.md", "content": "---\ntitle: Inbox\ntype: topic\nsummary: Captures.\n---\n"})
+    g = client.post("/api/grants", headers=owner, json={"name": "Claude", "allow": ["**"], "write": "write"}).json()
+
+    def call(name, args):
+        return rpc(client, g["token"], "tools/call", {"name": name, "arguments": args}).json()["result"]
+
+    text = call("overview", {})["content"][0]["text"]
+    assert "`manual/code` Code: Any coding job." in text and "`project`:" in text and "Sections: What it is · State · Next" in text
+    assert len(text) < 12000
+    text = call("open", {"path": "projects/tpcloud"})["content"][0]["text"]
+    assert "0.7.22." in text and "store:Brain/projects/tpcloud/diagram.png" in text and "repo:tpcloud" in text
+    text = call("open", {"path": "inbox"})["content"][0]["text"]
+    assert text.index("foto.heic") < text.index("old.pdf")  # newest first
+    res = call("open", {"path": "store:Brain/inbox/foto.heic"})
+    kinds = [c["type"] for c in res["content"]]
+    assert kinds == ["text", "image"] and base64.b64decode(res["content"][1]["data"]) == jpeg
+    assert res["content"][1]["mimeType"] == "image/jpeg"

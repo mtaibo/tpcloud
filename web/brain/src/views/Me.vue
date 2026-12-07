@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { isFolderNote } from '../paths.js'
 import Icon from '@ui/Icon.vue'
 import Spinner from '@ui/Spinner.vue'
 import { t } from '@ui/i18n.js'
@@ -17,9 +18,9 @@ const profile = ref(null)
 const timeline = ref(null)
 
 const me = computed(() => (tree.value || []).filter(n => n.path.startsWith('me/')))
-const topics = computed(() => (tree.value || []).filter(n => /^topics\/[^/]+\/_index\.md$/.test(n.path)))
+const topics = computed(() => (tree.value || []).filter(n => (/^topics\/[^/]+\/[^/]+\.md$/.test(n.path) && isFolderNote(n.path))))
 const sessions = computed(() => (tree.value || []).filter(n => n.type === 'session').sort((a, b) => (b.updated || '').localeCompare(a.updated || '')).slice(0, 12))
-const journal = computed(() => (tree.value || []).filter(n => n.path.startsWith('journal/') && n.path !== 'journal/_index.md').sort((a, b) => b.path.localeCompare(a.path)).slice(0, 8))
+const journal = computed(() => (tree.value || []).filter(n => n.path.startsWith('journal/') && n.path !== 'journal/journal.md').sort((a, b) => b.path.localeCompare(a.path)).slice(0, 8))
 const months = computed(() => {
   const text = timeline.value?.body || ''
   const out = []
@@ -30,7 +31,7 @@ const maxMonth = computed(() => Math.max(1, ...months.value.map(m => m.n)))
 
 onMounted(async () => {
   tree.value = await get('/tree')
-  for (const p of ['me/profile.md', 'me/_index.md']) {
+  for (const p of ['me/profile.md', 'me/me.md']) {
     try { profile.value = await get(`/note?path=${encodeURIComponent(p)}`); break } catch { /* not there yet */ }
   }
   try { timeline.value = await get('/note?path=projects/timeline.md') } catch { /* no timeline */ }

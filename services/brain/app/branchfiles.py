@@ -1,10 +1,13 @@
-"""Each branch's files: the Store folders a branch is given, what the owner hides, and what each file is for.
+"""Each branch's files: the Store folders a branch has, what the owner hides, and what each file is for.
 
-A branch gets folders by listing them in a note's `sources` (`store:UDC/Q3/EC`), usually its
-`_index.md`. Whoever can see that note can find and read the files under those folders, live from
-Store: a PDF uploaded today is there today, read as text by the server (no AI in between). The owner
-can hide any file or folder from every AI. What each file is for lives in the branch's `_files.md`, a
-plain table any AI with write access fills in for the files nobody has described yet.
+Every branch has its own folder in Store without anyone setting it up: `Brain/<branch>` (Store's
+`Brain/` mirrors the tree; `Brain/inbox/` is what the owner hands to an AI). A branch can also be
+given other folders by listing them in its folder note's `sources` (`store:UDC/Q3/EC`). Whoever can
+see the branch finds and reads those files live from Store: a PDF uploaded today is there today,
+read as text by the server (no AI in between). The owner can hide any file or folder from every AI.
+What each file is for is a line under `## Files` in the folder's note, which any AI with write
+access fills in for the files nobody has described yet. (`_files.md` tables were the first way of
+keeping it, before brain 2; `layout` moves them into the section.)
 """
 
 from __future__ import annotations
@@ -13,7 +16,10 @@ import re
 import sqlite3
 import threading
 
-FILES_NOTE = "_files.md"
+FILES_NOTE = "_files.md"  # the first layout's table, only read by the migration
+STORE_ROOT = "Brain"      # Store's folder that mirrors the tree
+_LINE = re.compile(r"^-\s*`([^`]+)`\s*(?::\s*(.*))?$")
+_SECTION = re.compile(r"(?m)^## Files[ \t]*$")
 _ROW = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*(.*?)\s*\|\s*$")
 
 HIDDEN_SCHEMA = """
@@ -28,6 +34,12 @@ create table if not exists hidden_files (
 def under(path: str, folder: str) -> bool:
     path, folder = path.strip("/"), folder.strip("/")
     return not folder or path == folder or path.startswith(folder + "/")
+
+
+def own_folder(branch: str) -> str:
+    """A branch's own Store folder: `projects/tpcloud` → `Brain/projects/tpcloud` (the root's is `Brain`)."""
+    branch = branch.strip("/")
+    return f"{STORE_ROOT}/{branch}" if branch else STORE_ROOT
 
 
 def store_folders(sources: list[str]) -> list[str]:
@@ -73,31 +85,32 @@ def parse_table(text: str) -> dict[str, str]:
     return out
 
 
-def render_table(title: str, folders: list[str], rows: dict[str, str], body_before: str = "") -> str:
-    """The `_files.md` note. Anything written above the table by hand is kept."""
-    head = ("---\n"
-            f"title: \"Archivos · {title}\"\n"
-            "label: Archivos\n"
-            "type: source\n"
-            f"summary: \"Para qué sirve cada archivo de {', '.join(folders) or 'las carpetas de esta rama'} en Store.\"\n"
-            "---\n\n")
-    intro = body_before.strip() or (
-        "# Archivos\n\n"
-        f"Carpetas de Store de esta rama: {', '.join(f'`{f}`' for f in folders) or '(ninguna)'}. "
-        "Los archivos se leen en vivo desde Store (`files_list`, `files_read`); aquí solo se apunta para "
-        "qué sirve cada uno.")
-    lines = ["| Archivo | Para qué |", "|---|---|"]
-    for path in sorted(rows):
-        purpose = rows[path].replace("|", "/").replace("\n", " ").strip()
-        lines.append(f"| `{path}` | {purpose} |")
-    return head + intro + "\n\n" + "\n".join(lines) + "\n"
-
-
-def split_note(body: str) -> str:
-    """The part of a `_files.md` body above its table (to keep it when the table is rewritten)."""
-    keep = []
-    for line in body.splitlines():
-        if line.strip().startswith("| Archivo") or _ROW.match(line.strip()):
+def parse_section(body: str) -> dict[str, str]:
+    """A folder note's `## Files` section → {path: purpose}."""
+    m = _SECTION.search(body or "")
+    if not m:
+        return {}
+    out = {}
+    for line in body[m.end():].splitlines():
+        if line.startswith("## "):
             break
-        keep.append(line)
-    return "\n".join(keep).strip()
+        found = _LINE.match(line.strip())
+        if found:
+            out[found.group(1).strip("/")] = (found.group(2) or "").strip()
+    return out
+
+
+def set_section(body: str, rows: dict[str, str]) -> str:
+    """The body with its `## Files` section holding `rows` (added at the end if missing, dropped if empty)."""
+    lines = [f"- `{p}`: {rows[p]}" if rows[p] else f"- `{p}`" for p in sorted(rows)]
+    m = _SECTION.search(body or "")
+    if m:
+        rest = body[m.end():]
+        nxt = re.search(r"(?m)^## ", rest)
+        after = rest[nxt.start():] if nxt else ""
+        before = body[:m.start()].rstrip("\n")
+        block = ("\n\n## Files\n\n" + "\n".join(lines) + "\n") if lines else "\n"
+        return before + block + (("\n" + after) if after else "")
+    if not lines:
+        return body
+    return (body or "").rstrip("\n") + "\n\n## Files\n\n" + "\n".join(lines) + "\n"

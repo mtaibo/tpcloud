@@ -24,7 +24,7 @@ function what(p) {
     allow: t(`See and use the branch ${value}`, `Ver y usar la rama ${value}`),
     ceiling: t('See your private notes', 'Ver tus notas privadas'),
     write: t(`Write: ${value}`, `Escribir: ${value}`),
-    system: t('Change the brain’s rules (_system)', 'Cambiar las reglas del cerebro (_system)'),
+    system: t('Change the manual for AIs (manual/)', 'Cambiar el manual para IAs (manual/)'),
     files: t(`Read your files in ${value}`, `Leer tus archivos de ${value}`),
     repos: t(`Read the repo ${value}`, `Leer el repo ${value}`),
   }[kind] || p.path
@@ -34,7 +34,7 @@ async function load() {
   try {
     const [p, tree] = await Promise.all([get('/proposals'), get('/tree')])
     items.value = p
-    inbox.value = tree.filter(n => n.path.startsWith('inbox/') && n.path !== 'inbox/_index.md')
+    inbox.value = tree.filter(n => n.path.startsWith('inbox/') && n.path !== 'inbox/inbox.md')
   } finally { loading.value = false }
 }
 

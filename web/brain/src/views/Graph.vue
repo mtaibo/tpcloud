@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
+import { ROOT_NOTE, folderNote } from '../paths.js'
 import Icon from '@ui/Icon.vue'
 import Spinner from '@ui/Spinner.vue'
 import Toggle from '@ui/Toggle.vue'
@@ -50,7 +51,7 @@ let pivot = { x: 0, y: 0, z: 0 }                    // the centre, gliding to th
 // Entered into a node (right click): the map starts from it instead of the brain. A folder shows
 // what it holds; a note, the notes it links to and that link to it.
 const focus = shallowRef(null)                      // null | { id: 'udc/ec/' | 'udc/ec/p4.md', kind: 'folder' | 'note' }
-const rootId = () => focus.value?.id || '_index.md'
+const rootId = () => focus.value?.id || ROOT_NOTE
 const fullscreen = ref(false)
 const canFullscreen = typeof document !== 'undefined' && !!document.documentElement.requestFullscreen
 const FOCAL = 1700
@@ -58,10 +59,10 @@ const phase = new Map()  // each node's own breathing
 const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 const palette = {}
 
-// Names people read: the note's `label`, else its title tidied up; folders by their `_index` label
+// Names people read: the note's `label`, else its title tidied up; folders by their own note's label
 // or title; the top branches by what they are.
 const BRANCH_NAMES = {
-  _system: ['System', 'Sistema'], inbox: ['Inbox', 'Bandeja'], tasks: ['Tasks', 'Tareas'], me: ['Me', 'Yo'], projects: ['Projects', 'Proyectos'],
+  manual: ['Manual', 'Manual'], inbox: ['Inbox', 'Bandeja'], tasks: ['Tasks', 'Tareas'], me: ['Me', 'Yo'], projects: ['Projects', 'Proyectos'],
   udc: ['University', 'Universidad'], topics: ['Topics', 'Temas'], journal: ['Journal', 'Diario'], sources: ['Sources', 'Fuentes'],
 }
 const cap = s => s ? s[0].toLocaleUpperCase() + s.slice(1) : s
@@ -80,7 +81,7 @@ function folderName(f) {
   if (!f.includes('/') && BRANCH_NAMES[f]) return t(...BRANCH_NAMES[f])
   const title = node?.title || ''
   const seg = f.split('/').pop()
-  // An `_index` title that's just the folder's own name (or a repo name) says nothing more.
+  // A folder note's title that's just the folder's own name (or a repo name) says nothing more.
   if (!title || title.toLowerCase().replace(/[^a-z0-9]/g, '') === seg.toLowerCase().replace(/[^a-z0-9]/g, '')) return human(seg)
   return pretty(title)
 }
@@ -167,7 +168,7 @@ function visibleTree() {
     // The whole brain, or the inside of one folder with the folder as the root.
     const inside = fo ? fo.id.slice(0, -1) : ''
     for (const n of notes.value) {
-      if (n.id === '_index.md' || (fo && (!n.id.startsWith(`${inside}/`) || n.id === `${inside}/_index.md`))) continue
+      if (n.id === ROOT_NOTE || (fo && (!n.id.startsWith(`${inside}/`) || n.id === folderNote(inside)))) continue
       let parent = ''
       const anc = ancestors(n.id).filter(a => a.length > inside.length)
       let shown = true
@@ -279,7 +280,7 @@ function sync(animate = true) {
   const pos = layout(tree)
   few = tree.size <= 45
   const want = new Map()
-  const rootNote = byId.value.get('_index.md')
+  const rootNote = byId.value.get(ROOT_NOTE)
   const root = rootId()
   const rc = focus.value ? col(root) : palette.purple
   const rootLabel = !focus.value ? t('Brain', 'Cerebro')
@@ -310,7 +311,7 @@ function sync(animate = true) {
       })
     }
   }
-  if (!rootNote && !focus.value) want.get('_index.md').label = t('Brain', 'Cerebro')
+  if (!rootNote && !focus.value) want.get(ROOT_NOTE).label = t('Brain', 'Cerebro')
   // What the projection scales or fades every frame starts from these.
   // Sigma sizes are in pixels: on a phone the same nodes would crowd the screen.
   const shrink = Math.min(1, Math.pow((box.value?.clientWidth || 900) / 900, 0.7))
@@ -555,7 +556,7 @@ function enter(node) {
   else if (node === here) {
     const up = ancestors(node.replace(/\/$/, '')).pop()
     next = up ? { id: `${up}/`, kind: 'folder' } : null
-  } else if (node === '_index.md') next = null
+  } else if (node === ROOT_NOTE) next = null
   else if (node.endsWith('/')) next = { id: node, kind: 'folder' }
   else next = { id: node, kind: 'note' }
   if ((next?.id || null) === (focus.value?.id || null)) return
@@ -664,9 +665,9 @@ async function click(node) {
   }
   if (attrs.kind === 'root') {
     const f = focus.value
-    if (!f) openNote('_index.md')
+    if (!f) openNote(ROOT_NOTE)
     else if (f.kind === 'note') await showPreview(f.id, node)
-    else if (byId.value.has(`${f.id}_index.md`)) await showPreview(`${f.id}_index.md`, node)
+    else if (byId.value.has(folderNote(f.id))) await showPreview(folderNote(f.id), node)
     return
   }
   await showPreview(node, node)
@@ -752,7 +753,7 @@ onMounted(async () => {
       if (asked.includes('all')) openFolder(f)
       else if (asked.some(a => a === f || a.startsWith(`${f}/`))) openFolder(f)
     }
-    if (!asked.length) for (const f of folderSet.value) if (!f.includes('/') && !['_system', 'inbox', 'journal'].includes(f)) openFolder(f)
+    if (!asked.length) for (const f of folderSet.value) if (!f.includes('/') && !['manual', 'inbox', 'journal'].includes(f)) openFolder(f)
     graph = new Graph({ type: 'undirected' })
     loading.value = false
     await new Promise(r => requestAnimationFrame(r))

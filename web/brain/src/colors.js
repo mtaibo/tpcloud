@@ -1,6 +1,6 @@
 // One colour per top-level branch, from the system colours, used by the graph and the lists.
 const BY_BRANCH = {
-  projects: 'blue', tasks: 'indigo', me: 'pink', topics: 'orange', udc: 'green', journal: 'teal', inbox: 'yellow', _system: 'gray',
+  projects: 'blue', tasks: 'indigo', me: 'pink', topics: 'orange', udc: 'green', journal: 'teal', inbox: 'yellow', manual: 'gray',
 }
 const SPARE = ['indigo', 'mint', 'cyan', 'red', 'purple']
 
