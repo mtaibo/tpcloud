@@ -132,6 +132,22 @@ export const api = {
         return client.post(`/admin/${id}/ota`, null, { params: { version } })
     },
 
+    // Bulk OTA: { target: lights|blinds|all } or { ids: [...] }, plus force, include_offline, dry_run…
+    async startBulkOTA(body) {
+        const response = await client.post('/admin/ota', body)
+        return response.data
+    },
+
+    async getBulkOTA() {
+        const response = await client.get('/admin/ota')
+        return response.data
+    },
+
+    async cancelBulkOTA() {
+        const response = await client.delete('/admin/ota')
+        return response.data
+    },
+
     async uploadFirmware(file, metadata) {
         const formData = new FormData()
         formData.append('file', file)
