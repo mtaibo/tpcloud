@@ -501,6 +501,9 @@ fn tools() -> Vec<Tool> {
         tool("Claude Code", "claude", ".claude", "CLAUDE.md"),
         tool("Codex", "codex", ".codex", "AGENTS.md"),
         tool("Gemini CLI", "gemini", ".gemini", "GEMINI.md"),
+        // Antigravity CLI (`agy`) shares ~/.gemini and its GEMINI.md, but keeps its MCP servers apart.
+        Tool { name: "Antigravity", found: which("agy").is_some() || h.join(".gemini/config").exists(),
+               dir: h.join(".gemini/config"), instructions: h.join(".gemini/GEMINI.md") },
     ]
 }
 
@@ -614,13 +617,22 @@ pub fn install(copy: bool) -> Result<()> {
                 settings["mcpServers"]["brain"] = json!({"command": exe, "args": ["brain", "mcp"]});
                 write_json(&file, &settings)?;
             }
+            "Antigravity" => {
+                let file = t.dir.join("mcp_config.json");
+                let mut config = read_json(&file);
+                if !config["mcpServers"].is_object() {
+                    config["mcpServers"] = json!({});
+                }
+                config["mcpServers"]["brain"] = json!({"command": exe, "args": ["brain", "mcp"], "disabled": false});
+                write_json(&file, &config)?;
+            }
             _ => {}
         }
         set_block(&t.instructions, &instructions)?;
         done.push(t.name);
     }
     if done.is_empty() {
-        println!("  {}", ui::dim("No AI tool found here (Claude Code, Codex, Gemini CLI). Install one and run this again."));
+        println!("  {}", ui::dim("No AI tool found here (Claude Code, Codex, Gemini CLI, Antigravity). Install one and run this again."));
     } else {
         ui::done(&format!("Connected: {}.", done.join(", ")));
         println!("  {}", ui::dim("Each one uses `tpcloud brain mcp` and has a short block in its instruction file."));
@@ -657,8 +669,8 @@ pub fn uninstall(revoke: bool) -> Result<()> {
                     std::fs::write(&file, codex_without_brain(&old) + "\n")?;
                 }
             }
-            "Gemini CLI" => {
-                let file = t.dir.join("settings.json");
+            "Gemini CLI" | "Antigravity" => {
+                let file = t.dir.join(if t.name == "Antigravity" { "mcp_config.json" } else { "settings.json" });
                 if file.exists() {
                     let mut settings = read_json(&file);
                     if let Some(m) = settings["mcpServers"].as_object_mut() {
@@ -717,6 +729,7 @@ pub fn doctor() -> Result<()> {
             }
             "Codex" => (std::fs::read_to_string(t.dir.join("config.toml")).is_ok_and(|c| c.contains("[mcp_servers.brain]") && c.contains("\"brain\", \"mcp\"")), None),
             "Gemini CLI" => (read_json(&t.dir.join("settings.json"))["mcpServers"]["brain"]["args"] == json!(["brain", "mcp"]), None),
+            "Antigravity" => (read_json(&t.dir.join("mcp_config.json"))["mcpServers"]["brain"]["args"] == json!(["brain", "mcp"]), None),
             _ => (false, None),
         };
         line(mcp, &format!("{}: MCP server `brain` → `{exe} brain mcp`", t.name), "run `tpcloud brain install`");

@@ -274,7 +274,7 @@ enum SyncAction {
 enum BrainAction {
     /// The AIs connected to your brain (the same as `tpcloud brain`).
     List,
-    /// Connect every AI tool on this computer (Claude Code, Codex, Gemini CLI) to the brain, in one go.
+    /// Connect every AI tool on this computer (Claude Code, Codex, Gemini CLI, Antigravity) to the brain, in one go.
     Install {
         /// Also keep a read-only copy of the brain as Markdown in ~/Brain.
         #[arg(long)]
