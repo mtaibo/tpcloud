@@ -318,8 +318,8 @@ On Linux it first asks whether this computer signs in to a cloud or *is* one (th
 | `tpcloud users [add\|remove\|admin]` | Accounts (admins) |
 | `tpcloud sessions [--all] [revoke <id>]` | Your sessions, or everyone's (admins), and close one |
 | `tpcloud host [check\|update]` | The server's version, and update it (admins) |
-| `tpcloud brain setup-agents` · `brain sync` · `brain mcp` | Connect every AI tool on this computer (Claude Code, Codex, Gemini CLI) to your brain through a local MCP, writing their instructions; keep a Markdown copy of it in `~/Brain` |
-| `tpcloud brain connect <name>` · `brain` · `brain revoke <grant>` | Connect an AI to your brain (its branches, whether it sees private notes, what it may write), printing its MCP address and token with the line for Claude Code, Codex or Gemini; list or disconnect them |
+| `tpcloud brain install` · `brain doctor` · `brain uninstall` | Connect every AI tool on this computer (Claude Code, Codex, Gemini CLI) to your brain in one go: a local MCP (`brain mcp`), a short block in each one's instructions and, in Claude Code, the brain's overview loaded at the start of every session; check it; undo it (`brain sync` keeps a Markdown copy in `~/Brain`) |
+| `tpcloud brain connect <name> --level full\|read\|inbox` · `brain` · `brain revoke <grant>` | Give any other AI a token at one of three levels (full: reads all but secret notes and writes; read: reads all but private and secret; inbox: only leaves captures), printing its MCP address; list or disconnect them |
 | `tphome` | The house, over the network |
 | `tpcloud update` · `delete` | Update this command, or remove every trace of it, sign-ins included |
 
