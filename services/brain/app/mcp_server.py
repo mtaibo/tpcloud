@@ -28,7 +28,7 @@ from .access import Access
 from . import owners
 from .brain import Brains, BrainError, Conflict, Denied
 from . import branchfiles as BF
-from .sources import IMAGE_EXT, SourceError
+from .sources import IMAGE_EXT, VIDEO_EXT, SourceError
 from .vault import VaultError
 
 INSTRUCTIONS = """This server is the user's second brain: one place with their context (who they are, how they
@@ -113,7 +113,7 @@ def build(brains: Brains) -> MCPServer:
     @tool(annotations=READ)
     async def open(
         ctx: Context,
-        path: Annotated[str, Field(description="What to open. '' = the root. A folder ('projects/tpcloud') gives its note, sub-folders, notes and files. A note ('projects/tpcloud/architecture', title or id) gives its text and version. 'store:<path>' a Store file (photos as images, PDFs and documents as text) or folder. 'repo:<name>/<path>' a repo's folder or file ('repo:tpcloud' lists it with its last commits). 'share:<code>' a share the user gave you.")] = "",
+        path: Annotated[str, Field(description="What to open. '' = the root. A folder ('projects/tpcloud') gives its note, sub-folders, notes and files. A note ('projects/tpcloud/architecture', title or id) gives its text and version. 'store:<path>' a Store file (photos as images, videos as frames, PDFs and documents as text) or folder. 'repo:<name>/<path>' a repo's folder or file ('repo:tpcloud' lists it with its last commits). 'share:<code>' a share the user gave you.")] = "",
         start: Annotated[int, Field(description="For long files and notes: the character to start from (the answer says where the next part starts).")] = 0,
     ) -> Any:
         """Walk the brain's tree: folders, notes, the user's files and repos, all by path. Every
@@ -201,7 +201,8 @@ def build(brains: Brains) -> MCPServer:
                 lines.append(f"- … {len(entries) - 80} more in `store:{folder_path}/`")
         return lines
 
-    async def open_file(access, brain, path, start=0):
+    async def store_entry(access, brain, path):
+        """A Store file or folder the caller may see: its entry, and the rules to filter what's inside."""
         if not path:
             raise BrainError(f"Say which file, e.g. 'store:{BF.STORE_ROOT}/inbox/photo.jpg'.")
         links = brain.branch_folders(access)
@@ -216,19 +217,44 @@ def build(brains: Brains) -> MCPServer:
             raise BrainError(f"No file or folder `store:{path}`.")
         if not brain.file_allowed(access, path, entry["type"] == "directory", links, hidden):
             raise Denied(f"You can't see `store:{path}`.")
+        return entry, links, hidden
+
+    def file_about(access, brain, path, entry):
+        purpose = brain.file_notes(access).get(path)
+        return f"`store:{path}` · {size(entry.get('size'))}" + (f" · {purpose}" if purpose else
+                                                              " · not described yet: once read, say what it is with `describe_file`")
+
+    async def frames_answer(access, path, about, start, end, count, size_px, hint):
+        v = await brains.files.frames(access.owner, path, start, end, count, size_px)
+        if not v["frames"]:
+            return f"{about}\nCouldn't take any frames from this video."
+        span = f"{v['frames'][0]['time']:.3f}s to {v['frames'][-1]['time']:.3f}s" if len(v["frames"]) > 1 else f"{v['frames'][0]['time']:.3f}s"
+        head = (f"{about}\nVideo: {v['duration']:.2f} s · {v['fps']:g} fps (a frame every {1000 / v['fps']:.1f} ms) · "
+                f"{v['width']}×{v['height']}. {len(v['frames'])} frames from {span}." if v.get("fps") else
+                f"{about}\nVideo: {v['duration']:.2f} s · {v['width']}×{v['height']}. {len(v['frames'])} frames from {span}.")
+        out: list = [head + (f"\n{hint}" if hint else "")]
+        for f in v["frames"]:
+            out += [f"t = {f['time']:.3f} s", Image(data=f["jpeg"], format="jpeg")]
+        return out
+
+    async def open_file(access, brain, path, start=0):
+        entry, links, hidden = await store_entry(access, brain, path)
+        name = path.rsplit("/", 1)[-1]
         notes = brain.file_notes(access)
         if entry["type"] == "directory":
             inside = [e for e in await brains.files.list(access.owner, path)
                       if brain.file_allowed(access, e["path"], e["type"] == "directory", links, hidden)]
             brain._log(access, "open", [f"store:{path}"])
             return "\n".join([f"# `store:{path}/`", ""] + [file_line(e, notes) for e in inside]) if inside else "Empty."
-        purpose = notes.get(path)
-        about = f"`store:{path}` · {size(entry.get('size'))}" + (f" · {purpose}" if purpose else
-                                                               " · not described yet: once read, say what it is with `describe_file`")
+        about = file_about(access, brain, path, entry)
         brain._log(access, "open", [f"store:{path}"])
         if PurePath(name).suffix.lower() in IMAGE_EXT:
             data = await brains.files.image(access.owner, path)
             return [about, Image(data=data, format="jpeg")]
+        if PurePath(name).suffix.lower() in VIDEO_EXT:
+            return await frames_answer(access, path, about, 0, None, 8, 768,
+                                       "An overview spread over the whole video. To look closer (how something moves, "
+                                       "frame by frame), call `video_frames` with a start, an end and how many frames.")
         text, facts = await brains.files.read(access.owner, path)
         if text is None:
             return f"{about}\nIt isn't a photo, a text file or a PDF, so it can't be read here."
@@ -237,6 +263,27 @@ def build(brains: Brains) -> MCPServer:
         more = start + limit < len(text)
         tail = f"\n\n[… {len(text) - start - limit:,} more characters: open again with start={start + limit}]" if more else ""
         return f"{about} · {len(text):,} characters\n\n{part}{tail}"
+
+    @tool(annotations=READ)
+    async def video_frames(
+        ctx: Context,
+        path: Annotated[str, Field(description="The video, e.g. 'store:Brain/projects/x/recording.mov'.")],
+        start: Annotated[float, Field(description="First frame's time, in seconds (decimals for precision: 12.35).")] = 0,
+        end: Annotated[float | None, Field(description="Last frame's time, in seconds. Leave it out for the end of the video.")] = None,
+        frames: Annotated[int, Field(description="How many frames, spread evenly from start to end, both included (1-30). For every frame of a stretch, make (end - start) × fps + 1 frames.")] = 12,
+        size: Annotated[int, Field(description="Long side of each frame in pixels (160-1280). Smaller is cheaper; go bigger to read small text or detail.")] = 768,
+    ) -> Any:
+        """Look at a video from the user's files as frames, each with the exact time it shows. `open`
+        on a video gives an overview of the whole thing (its length and frame rate too); use this to
+        look closer: a short stretch with many frames shows how something moves, frame by frame."""
+        access, brain = access_of(ctx)
+        path = (path or "").strip().removeprefix("store:").strip().strip("/")
+        entry, _, _ = await store_entry(access, brain, path)
+        if entry["type"] == "directory" or PurePath(path).suffix.lower() not in VIDEO_EXT:
+            raise BrainError(f"`store:{path}` isn't a video.")
+        brain._log(access, "open", [f"store:{path}"])
+        return await frames_answer(access, path, file_about(access, brain, path, entry), start, end,
+                                   max(1, min(frames, 30)), max(160, min(size, 1280)), "")
 
     def open_repo(access, brain, ref):
         if not ref:

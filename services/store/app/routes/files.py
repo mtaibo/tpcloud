@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -733,6 +734,29 @@ async def poster_file(
     except Exception:
         raise HTTPException(500, "Failed to build poster")
     return FileResponse(path=str(poster), media_type="image/jpeg", headers=_media_headers(v))
+
+
+@router.get("/frames")
+async def video_frames(
+    request: Request,
+    path: str = Query(...),
+    location: str = Query(default="external"),
+    start: float = Query(default=0, ge=0),
+    end: float | None = Query(default=None, ge=0),
+    count: int = Query(default=8, ge=1, le=media.MAX_FRAMES),
+    size: int = Query(default=768, ge=160, le=media.POSTER_SIZE),
+):
+    """Frames of a video for an AI to look at (the brain's `video_frames`): `count` JPEGs from
+    `start` to `end` seconds, each with the time it shows, base64 in JSON, never the video."""
+    file_path = await _media_file(request, path, location)
+    if not media.is_video(file_path):
+        raise HTTPException(404, "Video not found")
+    try:
+        result = await media.video_frames(file_path, start, end, count, size)
+    except Exception:
+        raise HTTPException(500, "Failed to read the video's frames")
+    result["frames"] = [{"time": f["time"], "jpeg": base64.b64encode(f["jpeg"]).decode()} for f in result["frames"]]
+    return result
 
 
 @router.get("/preview")

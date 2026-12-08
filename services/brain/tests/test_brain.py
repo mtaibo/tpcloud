@@ -296,7 +296,7 @@ def test_mcp_over_http(client):
     assert init.status_code == 200, init.text
     tools = rpc(client, token, "tools/list").json()["result"]["tools"]
     names = {t["name"] for t in tools}
-    assert names == {"overview", "open", "search", "write", "edit", "move", "delete", "capture", "describe_file",
+    assert names == {"overview", "open", "video_frames", "search", "write", "edit", "move", "delete", "capture", "describe_file",
                      "tasks", "save_task", "save_session", "request_access"}
 
     def call(name, args):
@@ -586,6 +586,54 @@ def test_files_through_store(client, monkeypatch):
     call("open", {"path": "store:UDC/enunciado.txt"})
     assert sum(1 for r in seen if r.url.path == "/api/files/download") == downloads  # cached
     res, text = call("open", {"path": "store:Personal/diario.txt"})
+    assert res.get("isError") and "request_access" in text
+
+
+def test_video_frames_through_store(client, monkeypatch):
+    import base64
+    import httpx
+    import app.main as main
+    from app import sources
+    monkeypatch.setattr(sources, "STORE_SERVICE_URL", "http://store")
+    monkeypatch.setattr(sources, "INTERNAL_KEY", "k")
+    asked = []
+    jpeg = base64.b64encode(b"\xff\xd8fake\xff\xd9").decode()
+
+    def handler(request):
+        if request.url.path == "/api/files/list":
+            listing = {f"users/{OWNER}/Clips": [{"name": "anim.MP4", "type": "file", "size": 509 * 1024 * 1024, "modified": 1},
+                                                {"name": "notes.txt", "type": "file", "size": 3, "modified": 1}]}
+            return httpx.Response(200, json={"entries": listing.get(request.url.params.get("path"), [])})
+        if request.url.path == "/api/files/frames":
+            asked.append(dict(request.url.params))
+            count = int(request.url.params["count"])
+            start = float(request.url.params["start"])
+            return httpx.Response(200, json={"duration": 10.0, "fps": 60.0, "width": 1179, "height": 2556,
+                                             "frames": [{"time": start + i / 60, "jpeg": jpeg} for i in range(count)]})
+        if request.url.path == "/api/files/download":
+            raise AssertionError("a video is never downloaded")
+        return httpx.Response(404)
+
+    main.brains.files.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    owner = {"cookie": "session=ok"}
+    g = client.post("/api/grants", headers=owner, json={"name": "Claude", "files": ["Clips/**"]}).json()
+    none = client.post("/api/grants", headers=owner, json={"name": "Other"}).json()
+
+    def call(token, name, args):
+        res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res, "".join(c.get("text", "") for c in res["content"]), [c for c in res["content"] if c["type"] == "image"]
+
+    _, text, images = call(g["token"], "open", {"path": "store:Clips/anim.MP4"})
+    assert len(images) == 8 and "60 fps" in text and "video_frames" in text and "t = 0.000 s" in text
+    assert asked[-1]["count"] == "8" and "end" not in asked[-1]
+    _, text, images = call(g["token"], "video_frames", {"path": "store:Clips/anim.MP4", "start": 2.5, "end": 2.75, "frames": 16, "size": 512})
+    assert len(images) == 16 and "t = 2.500 s" in text
+    assert asked[-1] == {"path": f"users/{OWNER}/Clips/anim.MP4", "start": "2.5", "end": "2.75", "count": "16", "size": "512"}
+    _, _, images = call(g["token"], "video_frames", {"path": "Clips/anim.MP4", "frames": 500, "size": 9999})
+    assert len(images) == 30 and asked[-1]["size"] == "1280"
+    res, text, _ = call(g["token"], "video_frames", {"path": "store:Clips/notes.txt"})
+    assert res.get("isError") and "isn't a video" in text
+    res, text, _ = call(none["token"], "video_frames", {"path": "store:Clips/anim.MP4"})
     assert res.get("isError") and "request_access" in text
 
 

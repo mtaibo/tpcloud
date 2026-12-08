@@ -217,7 +217,8 @@ class Brain:
 
         out += ["## Moving around", "",
                 "`open` walks the tree: `''` is the root, a folder gives its note, sub-folders, notes and files, a note "
-                "gives its text, `store:<path>` reads a file (photos come back as images, PDFs as text), "
+                "gives its text, `store:<path>` reads a file (photos come back as images, videos as frames, PDFs as text; "
+                "`video_frames` looks closer at a stretch of a video, frame by frame), "
                 "`repo:<name>/<path>` a repo's file. `search` looks in notes, files and repos at once. Change notes "
                 "with `write` and `edit` (checked against the structure above), `capture` when unsure where something "
                 "goes, `tasks` and `save_task` for pending work, `save_session` when the owner says «guarda el "

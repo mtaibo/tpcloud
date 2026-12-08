@@ -13,6 +13,7 @@ Grants reach them only through their own allow lists (`files`, `repos`), empty b
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import os
@@ -60,6 +61,7 @@ create table if not exists source_settings (
 
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".tif", ".tiff", ".bmp"}
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm"}
 
 
 class SourceError(Exception):
@@ -206,6 +208,29 @@ class Files:
             raise SourceError(f"{path!r} isn't a photo.")
         r = await self._get(owner, "/api/files/preview", path=self.store_path(owner, path))
         return r.content
+
+    async def frames(self, owner: str, path: str, start: float = 0, end: float | None = None,
+                     count: int = 8, size: int = 768) -> dict:
+        """Frames of a video, which Store cuts with ffmpeg where the video is: only JPEGs travel,
+        never the video. Each `{"time", "jpeg"}` (bytes), plus duration, fps, width, height."""
+        path = path.strip("/")
+        if Path(path).suffix.lower() not in VIDEO_EXT:
+            raise SourceError(f"{path!r} isn't a video.")
+        params = {"path": self.store_path(owner, path), "start": max(start, 0), "count": count, "size": size}
+        if end is not None:
+            params["end"] = max(end, 0)
+        if not self.available:
+            raise SourceError("Files aren't available: Store isn't on in this network.")
+        # A 4K clip takes a while to seek through on the Pi: more time than the other calls.
+        r = await self.client.get(f"{STORE_SERVICE_URL}/api/files/frames", params=params,
+                                  headers=self._headers(owner), timeout=300)
+        if r.status_code == 404:
+            raise SourceError("Not found.")
+        if r.status_code >= 400:
+            raise SourceError(f"Store answered {r.status_code}: couldn't read the video's frames.")
+        data = r.json()
+        data["frames"] = [{"time": f["time"], "jpeg": base64.b64decode(f["jpeg"])} for f in data.get("frames", [])]
+        return data
 
 
 # ── repos ──

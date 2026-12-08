@@ -21,7 +21,9 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
+import tempfile
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -222,6 +224,93 @@ async def ensure_image_preview(file_path: Path, background: bool = False) -> Pat
             await run_in_threadpool(_build_image_preview, file_path, target)
 
     return await _once(target, build)
+
+
+# ── Frames, for an AI to watch a video ────────────────────────────────────────
+
+MAX_FRAMES = 30
+_SHOWINFO_TIME = re.compile(r"pts_time:\s*(-?[\d.]+)")
+
+
+async def _frame_rate(file_path: Path) -> float:
+    out = await _run(FFPROBE, "-v", "error", "-select_streams", "v:0",
+                     "-show_entries", "stream=avg_frame_rate,r_frame_rate", "-of", "json", str(file_path))
+    stream = (json.loads(out).get("streams") or [{}])[0]
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        num, _, den = str(stream.get(key) or "0/0").partition("/")
+        try:
+            rate = float(num) / float(den or 1)
+        except (ValueError, ZeroDivisionError):
+            continue
+        if rate > 0:
+            return rate
+    return 0.0
+
+
+async def video_frames(file_path: Path, start: float = 0, end: float | None = None,
+                       count: int = 8, size: int = 768) -> dict:
+    """`count` frames from `start` to `end` (seconds, both included), as JPEGs whose long side
+    is `size`, each with the time it really shows, plus the clip's duration, frame rate and size.
+
+    A long span (an overview) seeks to each time on its own, so a three-minute clip isn't
+    decoded whole; a short one (an animation, frame by frame) is decoded once from `start` and
+    the frames picked as they go by, which is faster and gives each frame's exact time. Seeking
+    is accurate either way: a frame is the first one at or after its time."""
+    if not FFMPEG or not FFPROBE:
+        raise RuntimeError("ffmpeg isn't installed")
+    info = await video_info(file_path)
+    fps = await _frame_rate(file_path)
+    duration = info["duration"]
+    count = max(1, min(int(count), MAX_FRAMES))
+    size = max(160, min(int(size), POSTER_SIZE))
+    last = max(duration - (1 / fps if fps else 0.05), 0) if duration else 0
+    start = min(max(float(start), 0), last)
+    end = last if end is None else min(max(float(end), start), last)
+    span = end - start
+    if span <= 0:
+        count = 1
+    scale = f"scale=w={size}:h={size}:force_original_aspect_ratio=decrease"
+    out_vf = f"{scale},{_TONEMAP},format=yuvj420p" if info["hdr"] else f"{scale},format=yuvj420p"
+
+    frames: list[dict] = []
+    with tempfile.TemporaryDirectory(dir=MEDIA_DIR if MEDIA_DIR.exists() else None) as tmp:
+        folder = Path(tmp)
+        async with _image_sem:
+            if count > 1 and span <= count * 1.0:
+                # One pass: the first frame of each `step` slice from `start` on (every frame
+                # when the slices are shorter than a frame).
+                step = span / (count - 1)
+                pick = f"select='isnan(prev_selected_t)+gt(floor((t+0.0005)/{step:.6f}),floor((prev_selected_t+0.0005)/{step:.6f}))'"
+                process = await asyncio.create_subprocess_exec(
+                    FFMPEG, "-v", "info", "-nostats", "-threads", "2", "-ss", f"{start:.4f}", "-i", str(file_path),
+                    "-t", f"{span + step / 2 + (1 / fps if fps else 0.05):.4f}", "-map", "0:v:0",
+                    "-vf", f"{pick},showinfo,{out_vf}", "-fps_mode", "passthrough", "-frames:v", str(count),
+                    "-q:v", "4", "-y", str(folder / "%03d.jpg"),
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+                )
+                _, stderr = await process.communicate()
+                if process.returncode != 0:
+                    raise RuntimeError(f"ffmpeg failed: {stderr.decode(errors='replace')[-500:]}")
+                times = []
+                for line in stderr.decode(errors="replace").splitlines():
+                    found = _SHOWINFO_TIME.search(line) if "showinfo" in line else None
+                    if found:
+                        times.append(float(found.group(1)))
+                for i, jpg in enumerate(sorted(folder.glob("*.jpg"))):
+                    rel = times[i] if i < len(times) else i * step
+                    if (rel + 0.0005) // step > count - 1:
+                        break  # past `end`: decoding ran on a little to catch the last frame
+                    frames.append({"time": round(start + rel, 3), "jpeg": jpg.read_bytes()})
+            else:
+                times = [start + i * span / (count - 1) for i in range(count)] if count > 1 else [start]
+                for i, at in enumerate(times):
+                    jpg = folder / f"{i:03d}.jpg"
+                    await _run(FFMPEG, "-v", "error", "-threads", "2", "-ss", f"{at:.4f}", "-i", str(file_path),
+                               "-map", "0:v:0", "-frames:v", "1", "-vf", out_vf, "-q:v", "4", "-y", str(jpg))
+                    if jpg.exists():
+                        frames.append({"time": round(at, 3), "jpeg": jpg.read_bytes()})
+    return {"duration": duration, "fps": round(fps, 3), "width": info["width"], "height": info["height"],
+            "frames": frames}
 
 
 # ── Video previews ────────────────────────────────────────────────────────────
