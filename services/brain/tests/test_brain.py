@@ -298,7 +298,7 @@ def test_mcp_over_http(client):
     names = {t["name"] for t in tools}
     assert names == {"task_context", "changes_since", "events", "host_status", "request_action",
                      "overview", "open", "video_frames", "search", "write", "edit", "move", "delete",
-                     "capture", "describe_file", "tasks", "save_task", "monitors", "save_monitor", "save_session", "request_access"}
+                     "capture", "describe_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "save_session", "request_access"}
 
     def call(name, args):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()
@@ -1386,3 +1386,77 @@ def test_changes_since_groups_mass_edits_and_events_skip_unchanged_repos(brains,
     ev = O.build_events(b, me_all, repos_service=FakeRepos())
     md = O.format_events_md(ev)
     assert "repo:busy`: 1 new commit, latest «fix: something real»" in md and "quiet" not in md
+
+
+def test_tasks_check_start_and_tidy(brains, me):
+    from datetime import date, timedelta
+
+    b = seed(brains, me)
+    writer_ai, _ = ai(brains, name="Writer AI", allow=["**"], write="write")
+    future = (date.today() + timedelta(days=5)).isoformat()
+
+    t = b.save_task(writer_ai, "Run bulk OTA", "Update every switch.", project="projects/tphome",
+                    check="every light reports firmware 02.01.02 in host_status")["task"]["path"]
+    w = b.save_task(writer_ai, "Email the coordinator", "After the list.", start=future)["task"]["path"]
+    with pytest.raises(Exception):
+        b.save_task(writer_ai, "Bad", start="next week")
+
+    # Waiting tasks are hidden from the default lists and the overview, but counted.
+    shown = b.tasks_list(writer_ai, "open", hide_waiting=True)
+    assert [x["path"] for x in shown["tasks"]] == [t] and shown["counts"]["waiting"] == 1
+    assert w in [x["path"] for x in b.tasks_list(writer_ai, "open")["tasks"]]
+    ov = b.overview(writer_ai)
+    assert "1 open tasks" in ov and "1 more wait for their start date" in ov and "1 tasks can be verified" in ov
+
+    # Rewriting a task without check/start keeps them; '' removes them.
+    b.save_task(writer_ai, "Run bulk OTA", "Update every switch, carefully.", project="projects/tphome", path=t,
+                version=N.version_of(b.vault.read(t)))
+    assert "check: every light reports" in b.vault.read(t)
+
+    # A check that isn't done yet appends to the log; a done one closes the task and stamps `closed`.
+    b.check_task(writer_ai, t, "11 of 13 switches on 02.01.02.", done=False)
+    b.check_task(writer_ai, t, "All 13 switches report 02.01.02.", done=True)
+    text = b.vault.read(t)
+    assert "state: done" in text and N.today() in text.split("---")[1].split("closed")[1]
+    log = text.split("## Checks")[1]
+    assert "· not yet · 11 of 13" in log and "· done · All 13" in log
+    # The log survives a rewrite.
+    b.save_task(writer_ai, "Run bulk OTA", "Done.", project="projects/tphome", state="done", path=t,
+                version=N.version_of(b.vault.read(t)))
+    assert "· done · All 13" in b.vault.read(t)
+
+    # Tidy: nothing before 3 days, archive at 3, delete at 30; a reopened archived task comes back.
+    assert not any(b.tidy_tasks().values())
+    res = b.tidy_tasks(date.today() + timedelta(days=3))
+    archived = res["archived"][0]
+    assert archived.startswith("tasks/archive/") and b.vault.read(t) is None
+    assert b.vault.read("tasks/archive/archive.md") is not None
+    assert any(x["archived"] for x in b.tasks_list(writer_ai, "done")["tasks"])
+    res = b.tidy_tasks(date.today() + timedelta(days=30))
+    assert res["deleted"] == [archived] and b.vault.read(archived) is None
+
+    r = b.save_task(writer_ai, "Old thing", "x", state="done")["task"]["path"]
+    moved = b.tidy_tasks(date.today() + timedelta(days=4))["archived"][0]
+    b.update_task(writer_ai, moved, state="todo")
+    assert "closed" not in b.vault.read(moved)
+    back = b.tidy_tasks()["restored"][0]
+    assert back == r and b.vault.read(back) is not None
+
+
+def test_tasks_to_check_over_mcp(client):
+    owner = {"cookie": "session=ok"}
+    tok = client.post("/api/grants", headers=owner, json={"name": "x", "allow": ["**"], "write": "write"}).json()["token"]
+
+    def call(name, args):
+        return rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]["content"][0]["text"]
+
+    out = call("save_task", {"title": "Deliver P3", "check": "the submission shows as sent on UDCOnline"})
+    path = out.split("`")[1]
+    call("save_task", {"title": "Later thing", "start": "2999-01-01"})
+    listed = call("tasks", {})
+    assert "Deliver P3" in listed and "auto-check" in listed and "Later thing" not in listed and "1 waiting" in listed
+    assert "Later thing" in call("tasks", {"state": "waiting"})
+    tc = call("tasks", {"state": "to_check"})
+    assert "Deliver P3" in tc and "never checked" in tc and "UDCOnline" in tc
+    assert "closed it" in call("check_task", {"path": path, "seen": "Sent on 2026-12-11.", "done": True})
+    assert "Deliver P3" not in call("tasks", {})

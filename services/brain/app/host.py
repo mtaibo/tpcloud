@@ -135,7 +135,9 @@ async def _home_summary(client: httpx.AsyncClient) -> dict[str, Any]:
         if r.status_code == 200:
             devs = r.json() if isinstance(r.json(), list) else r.json().get("devices", [])
             online = sum(1 for d in devs if (d.get("connection") or {}).get("online") is True)
-            out["blinds"] = {"total": len(devs), "online": online}
+            out["devices"] = {"total": len(devs), "online": online}
+            out["firmware"] = _firmware_by_kind(devs)
+            out["offline"] = sorted(str(d.get("id")) for d in devs if (d.get("connection") or {}).get("online") is not True)
     except (httpx.HTTPError, ValueError):
         pass
     try:
@@ -154,6 +156,23 @@ async def _home_summary(client: httpx.AsyncClient) -> dict[str, Any]:
             out["scenes"] = [{"id": s.get("id"), "name": s.get("name")} for s in scenes[:12]]
     except (httpx.HTTPError, ValueError):
         pass
+    return out
+
+
+_KINDS = {"B": "blinds", "L": "lights", "S": "lights"}
+
+
+def _firmware_by_kind(devs: list[dict]) -> dict[str, dict[str, list[str]]]:
+    """{kind: {firmware version: [device ids]}} from TPHome's device list (ids start with B = blind, L/S = light)."""
+    out: dict[str, dict[str, list[str]]] = {}
+    for d in devs:
+        did = str(d.get("id") or "")
+        ver = str((d.get("hardware") or {}).get("firmware_version") or "unknown")
+        kind = _KINDS.get(did[:1], "other")
+        out.setdefault(kind, {}).setdefault(ver, []).append(did)
+    for versions in out.values():
+        for ids in versions.values():
+            ids.sort()
     return out
 
 
@@ -183,15 +202,23 @@ def format_status_md(status: dict[str, Any]) -> str:
     home = status.get("home")
     if home:
         bits = []
-        if "blinds" in home:
-            bl = home["blinds"]
-            bits.append(f"blinds {bl['online']}/{bl['total']} online")
+        if "devices" in home:
+            dv = home["devices"]
+            bits.append(f"switches {dv['online']}/{dv['total']} online")
+            if home.get("offline"):
+                bits.append("offline: " + ", ".join(home["offline"][:10]))
         if "lights" in home:
             li = home["lights"]
             on_txt = (", ".join(li["on"][:6]) + ("…" if len(li["on"]) > 6 else "")) if li["on"] else "all off"
             bits.append(f"lights {li['online']}/{li['total']} online ({on_txt})")
         if bits:
             out.append("- **TPHome:** " + " · ".join(bits))
+        for kind, versions in sorted((home.get("firmware") or {}).items()):
+            parts = []
+            for ver, ids in sorted(versions.items()):
+                shown = ", ".join(ids) if len(ids) <= 4 else f"{len(ids)} devices"
+                parts.append(f"{ver} ({shown})")
+            out.append(f"- **Firmware {kind}:** " + " · ".join(parts))
         if home.get("scenes"):
             sc = ", ".join(f"{s['name']} (`{s['id']}`)" for s in home["scenes"])
             out.append(f"- **Scenes:** {sc}")

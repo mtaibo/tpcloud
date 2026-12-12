@@ -42,12 +42,25 @@ mcp = mcp_server.build(brains)
 mcp_app = mcp_server.http_app(mcp)
 
 
+async def tidy_tasks_forever():
+    """Archive closed tasks after a few days and delete them after a month, checked every hour."""
+    await asyncio.sleep(30)
+    while True:
+        try:
+            await asyncio.to_thread(brains.tidy_all)
+        except Exception:  # noqa: BLE001 - housekeeping must never take the service down
+            pass
+        await asyncio.sleep(3600)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     fresh = asyncio.create_task(brains.repos.keep_fresh())
+    tidy = asyncio.create_task(tidy_tasks_forever())
     async with mcp.session_manager.run():
         yield
     fresh.cancel()
+    tidy.cancel()
 
 
 app = FastAPI(title="Brain API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -203,6 +216,8 @@ class TaskIn(BaseModel):
     version: str | None = None
     inbox_note: str | None = None
     message: str | None = None
+    check: str | None = None
+    start: str | None = None
 
 
 class TaskPatch(BaseModel):
@@ -217,6 +232,8 @@ class TaskPatch(BaseModel):
     tags: list[str] | None = None
     version: str | None = None
     message: str | None = None
+    check: str | None = None
+    start: str | None = None
 
 
 class TaskCaptureIn(BaseModel):
@@ -235,6 +252,7 @@ def create_task(body: TaskIn, access: Access = Depends(owner)):
     return brain_of(access).save_task(
         access, body.title, body.body, body.project, body.state, body.priority,
         body.due, body.tags, body.summary, body.path, body.version, body.inbox_note, body.message,
+        check=body.check, start=body.start if "start" in body.model_fields_set else _UNSET,
     )
 
 
@@ -254,6 +272,8 @@ def patch_task(body: TaskPatch, access: Access = Depends(owner)):
         tags=data["tags"] if "tags" in data else _UNSET,
         version=data.get("version"),
         message=data.get("message"),
+        check=data["check"] if "check" in data else _UNSET,
+        start=data["start"] if "start" in data else _UNSET,
     ).__dict__
 
 
@@ -859,7 +879,7 @@ def dashboard(access: Access = Depends(owner)):
                 "sources": sources, "activity": _repo_activity(access.owner, repo) if repo in mirrored else None,
             })
     groups.sort(key=lambda g: ((g["activity"] or {}).get("last") or {}).get("date") or g["updated"] or "", reverse=True)
-    t_data = brain.tasks_list(access, state="open", include_inbox=True)
+    t_data = brain.tasks_list(access, state="open", include_inbox=True, hide_waiting=True)
     return {
         "status": status(access),
         "upcoming": brain.upcoming(access, 30),

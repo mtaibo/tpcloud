@@ -93,7 +93,7 @@ and their thinking. Treat it as theirs, not yours.
 - `projects/<name>/` a project: its note `<name>.md` (what it is, state, what's next), `architecture.md`,
   decisions, history.
 - `tasks/` one note per task (`save_task`), linked to its project; `tasks/inbox/` raw captures to turn
-  into tasks.
+  into tasks; `tasks/archive/` closed tasks, filled and emptied by the server.
 - `monitors/` one note per thing to keep an eye on (`save_monitor`): sources and a condition the AI
   checks itself in the morning review, telling the owner only when it matters.
 - `topics/<name>/` an interest or a subject they think about; `sessions/` inside it keeps each saved
@@ -146,7 +146,16 @@ note's sensitivity, never lower it.
 
 Tasks (`tasks/<slug>.md`, `type: task`) also carry `state` (todo, doing, done, cancelled),
 `priority` (urgent, high, normal, low), `project` (the branch, e.g. `projects/tpcloud`) and,
-when there's a real date, `due` (YYYY-MM-DD).
+when there's a real date, `due` (YYYY-MM-DD). Optional:
+
+- `check`: how an AI can tell by itself that it's done and where to look. The morning review lists
+  them with `tasks(state='to_check')`, verifies each and records it with `check_task` (closing the
+  task when the evidence is clear). Give one whenever a task can be verified without asking the owner.
+- `start` (YYYY-MM-DD): from when the owner can act on it. Until then the task is hidden from lists,
+  events and the daily summary (`tasks(state='waiting')` shows them).
+
+Closed tasks move to `tasks/archive/` 3 days after closing and are deleted 30 days after closing
+(they stay in the history): what matters from a task belongs in its project's notes.
 """
 
 INBOX = """---

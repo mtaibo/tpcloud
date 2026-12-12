@@ -50,6 +50,29 @@ MONITORS = "monitors"
 MONITOR_STATES = ("active", "paused", "done")
 MONITOR_NOTIFY = ("condition", "change")
 
+TASK_ARCHIVE = "tasks/archive"
+ARCHIVE_AFTER_DAYS = 3     # closed tasks move to `tasks/archive/` this long after closing
+DELETE_AFTER_DAYS = 30     # and are deleted this long after closing (they stay in the history)
+_TASK_KEEP = ("check", "start", "last_checked", "last_seen", "closed")  # kept when a task is rewritten
+_SYSTEM_AUTHOR = "TPCloud Brain <brain@tpcloud.local>"
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _clean_date(value, field: str) -> str | None:
+    v = str(value or "").strip() or None
+    if v and not _DATE.fullmatch(v):
+        raise BrainError(f"{field} must be a date in YYYY-MM-DD format.")
+    return v
+
+
+def _set_closed(meta: dict, old_meta: dict) -> None:
+    """Stamp `closed` when a task becomes done/cancelled (keeping the first date), drop it when reopened."""
+    if meta.get("state") in ("done", "cancelled"):
+        was_closed = old_meta.get("state") in ("done", "cancelled") and old_meta.get("closed")
+        meta["closed"] = str(old_meta["closed"]) if was_closed else N.today()
+    else:
+        meta.pop("closed", None)
+
 
 def _section_bounds(body: str, name: str) -> tuple[int, int] | None:
     """Line range [start, end) of a `## name` section's content (heading excluded), or None."""
@@ -246,8 +269,16 @@ class Brain:
         task_inbox = sum(1 for r in rows if _is_task_inbox(r["path"]) and r["status"] != "superseded")
         inbox = sum(1 for r in rows if r["path"].startswith("inbox/") and not N.is_folder_note(r["path"]))
         if open_tasks:
+            metas = {r["path"]: N.parse(r["path"], self.vault.read(r["path"]) or "").meta for r in open_tasks}
+            today = N.today()
+            waiting = [r for r in open_tasks if str(metas[r["path"]].get("start") or "") > today]
+            open_tasks = [r for r in open_tasks if r not in waiting]
             hi = sum(1 for r in open_tasks if (r["priority"] or "normal") in ("urgent", "high"))
-            now.append(f"- {len(open_tasks)} open tasks" + (f" ({hi} urgent or high)" if hi else "") + ": `tasks`.")
+            checks = sum(1 for r in open_tasks if metas[r["path"]].get("check"))
+            now.append(f"- {len(open_tasks)} open tasks" + (f" ({hi} urgent or high)" if hi else "") + ": `tasks`."
+                       + (f" {len(waiting)} more wait for their start date." if waiting else ""))
+            if checks:
+                now.append(f"- {checks} tasks can be verified automatically: `tasks(state='to_check')` in the morning review.")
         if task_inbox:
             now.append(f"- {task_inbox} raw captures in `tasks/inbox/` to turn into tasks (`tasks`).")
         if inbox:
@@ -953,12 +984,14 @@ class Brain:
         return choices
 
     def tasks_list(self, access: Access, state: str | None = None, project: str | None = None,
-                   include_inbox: bool = True) -> dict:
-        """All visible tasks (and optionally raw `tasks/inbox/` captures), sorted by urgency and due date."""
+                   include_inbox: bool = True, hide_waiting: bool = False) -> dict:
+        """All visible tasks (and optionally raw `tasks/inbox/` captures), sorted by urgency and due date.
+        A task whose `start` date is in the future is `waiting`; `hide_waiting` leaves those out (counted)."""
         rows = [r for r in self.index.all() if self._visible(access, r) and r["status"] != "superseded"]
         want_state = (state or "").strip().lower() or None
         want_project = N.normalize_project(project)
-        counts = {"todo": 0, "doing": 0, "done": 0, "cancelled": 0, "open": 0, "inbox": 0}
+        counts = {"todo": 0, "doing": 0, "done": 0, "cancelled": 0, "open": 0, "inbox": 0, "waiting": 0}
+        today = N.today()
         tasks: list[dict] = []
         inbox: list[dict] = []
 
@@ -996,6 +1029,12 @@ class Brain:
                     continue
             text = self.vault.read(r["path"]) or ""
             note = N.parse(r["path"], text)
+            start = str(note.meta.get("start") or "").strip() or None
+            waiting = bool(start and start > today and st in ("todo", "doing"))
+            if waiting:
+                counts["waiting"] += 1
+                if hide_waiting:
+                    continue
             proj_title, proj_note = self._project_info(access, proj)
             tasks.append({
                 "path": r["path"], "id": r["id"], "title": r["title"], "summary": r["summary"],
@@ -1004,6 +1043,12 @@ class Brain:
                 "due": r["due"], "tags": json.loads(r["tags"] or "[]"),
                 "created": r["created"], "updated": r["updated"], "by": r["by"],
                 "version": N.version_of(text), "body": note.body.strip(),
+                "check": str(note.meta.get("check") or "").strip() or None,
+                "start": start, "waiting": waiting,
+                "last_checked": str(note.meta.get("last_checked") or "") or None,
+                "last_seen": str(note.meta.get("last_seen") or "").strip() or None,
+                "closed": str(note.meta.get("closed") or "") or None,
+                "archived": r["path"].startswith(TASK_ARCHIVE + "/"),
             })
 
         def task_sort(t: dict):
@@ -1176,8 +1221,11 @@ class Brain:
                   state: str = "todo", priority: str = "normal", due: str | None = None,
                   tags: list[str] | None = None, summary: str | None = None,
                   path: str | None = None, version: str | None = None,
-                  inbox_note: str | None = None, message: str | None = None) -> dict:
-        """Create or update a structured task in `tasks/`, linked to its project, optionally removing a processed inbox capture."""
+                  inbox_note: str | None = None, message: str | None = None,
+                  check: str | None = None, start=_UNSET) -> dict:
+        """Create or update a structured task in `tasks/`, linked to its project, optionally removing a processed inbox capture.
+        `check`: how to tell it's done (an AI verifies it in the morning review); `start`: the date from which it can be
+        acted on (hidden from lists until then). On an update, both and the check log are kept unless given."""
         title = (title or "").strip()
         if not title:
             raise BrainError("A task needs a title.")
@@ -1187,9 +1235,8 @@ class Brain:
         priority = (priority or "normal").strip().lower()
         if priority not in N.PRIORITIES:
             raise BrainError(f"priority must be one of {', '.join(N.PRIORITIES)}.")
-        due_clean = (due or "").strip() or None
-        if due_clean and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due_clean):
-            raise BrainError("due must be a date in YYYY-MM-DD format.")
+        due_clean = _clean_date(due, "due")
+        start_clean = _clean_date(start, "start") if start is not _UNSET else None
         proj = N.normalize_project(project)
 
         if path:
@@ -1200,6 +1247,9 @@ class Brain:
                 target_path += ".md"
         else:
             target_path = self._free_path(f"tasks/{N.slug(title, 56)}.md")
+        old_text = self.vault.read(target_path) if path else None
+        old_note = N.parse(target_path, old_text) if old_text is not None else None
+        old_meta = dict(old_note.meta) if old_note else {}
 
         clean_body = (body or "").strip()
         if not clean_body:
@@ -1229,6 +1279,24 @@ class Brain:
             meta["tags"] = clean_tags
         if clean_summary:
             meta["summary"] = clean_summary[:200]
+        for key in _TASK_KEEP:
+            if old_meta.get(key) not in (None, ""):
+                meta[key] = old_meta[key]
+        if check is not None:
+            if check.strip():
+                meta["check"] = " ".join(check.split())
+            else:
+                meta.pop("check", None)
+        if start is not _UNSET:
+            if start_clean:
+                meta["start"] = start_clean
+            else:
+                meta.pop("start", None)
+        _set_closed(meta, old_meta)
+        if old_note is not None:
+            old_log = _section(old_note.body, "Checks")
+            if old_log and not _section_exists(clean_body, "Checks"):
+                clean_body = clean_body.rstrip("\n") + f"\n\n## Checks\n\n{old_log}\n"
 
         content = N.Note(target_path, meta, clean_body).render()
         res = self.write(access, target_path, content, version, message or f"docs: save task «{title}»")
@@ -1243,7 +1311,7 @@ class Brain:
     def update_task(self, access: Access, path: str, state: str | None = None, priority: str | None = None,
                     due=_UNSET, project=_UNSET, title: str | None = None, summary: str | None = None,
                     body: str | None = None, tags=_UNSET, version: str | None = None,
-                    message: str | None = None) -> WriteResult:
+                    message: str | None = None, check=_UNSET, start=_UNSET) -> WriteResult:
         """Update specific fields of an existing task note cleanly."""
         target = self._resolve(access, path)
         old = self.vault.read(target)
@@ -1251,6 +1319,17 @@ class Brain:
             raise NotFound(f"No task at `{target}`.")
         note = N.parse(target, old)
         meta = dict(note.meta)
+        if check is not _UNSET:
+            if (check or "").strip():
+                meta["check"] = " ".join(check.split())
+            else:
+                meta.pop("check", None)
+        if start is not _UNSET:
+            sc = _clean_date(start, "start")
+            if sc:
+                meta["start"] = sc
+            else:
+                meta.pop("start", None)
         meta.setdefault("type", "task")
         new_body = note.body
 
@@ -1296,12 +1375,108 @@ class Brain:
                 meta.pop("tags", None)
         if body is not None:
             new_body = body.strip() + "\n" if body.strip() else ""
+            old_log = _section(note.body, "Checks")
+            if old_log and not _section_exists(new_body, "Checks"):
+                new_body = new_body.rstrip("\n") + f"\n\n## Checks\n\n{old_log}\n"
         if meta.get("project") and (project is not _UNSET or body is not None):
             new_body = self._ensure_project_link(access, new_body, meta["project"])
+        _set_closed(meta, note.meta)
 
         content = N.Note(target, meta, new_body).render()
         default_msg = f"docs: mark «{meta.get('title') or note.title}» {meta.get('state')}" if state and body is None and title is None else f"docs: update task «{meta.get('title') or note.title}»"
         return self.write(access, target, content, version or N.version_of(old), message or default_msg)
+
+    def check_task(self, access: Access, path: str, seen: str, done: bool = False,
+                   message: str | None = None) -> WriteResult:
+        """Record a verification of a task's `check`: what the AI saw now and whether it shows the task is done.
+        `done=True` closes it (state done). Appends a line to `## Checks` and sets `last_checked`/`last_seen`."""
+        target = self._resolve(access, path)
+        if not target.startswith("tasks/") or _is_task_inbox(target) or N.is_folder_note(target):
+            raise BrainError("Only tasks under `tasks/` can be checked.")
+        old = self.vault.read(target)
+        if old is None:
+            raise NotFound(f"No task at `{target}`.")
+        seen_clean = " ".join((seen or "").split())[:400]
+        if not seen_clean:
+            raise BrainError("Say what you saw in `seen` (one or two sentences, with the evidence).")
+        note = N.parse(target, old)
+        meta = dict(note.meta)
+        meta.setdefault("type", "task")
+        stamp = N.today()
+        meta["last_checked"] = stamp
+        meta["last_seen"] = seen_clean
+        if done:
+            meta["state"] = "done"
+        _set_closed(meta, note.meta)
+        line = f"- {stamp} · {'done' if done else 'not yet'} · {seen_clean}"
+        new_body = _append_to_section(note.body, "Checks", line)
+        title = meta.get("title") or note.title
+        default_msg = f"docs: check task «{title}»" + (" (done)" if done else "")
+        return self.write(access, target, N.Note(target, meta, new_body).render(), N.version_of(old),
+                          message or default_msg)
+
+    def tidy_tasks(self, today: date | None = None) -> dict:
+        """Housekeeping, run by the server itself: closed tasks move to `tasks/archive/` ARCHIVE_AFTER_DAYS
+        after closing and are deleted DELETE_AFTER_DAYS after closing (they stay in the history); a task
+        reopened inside the archive moves back to `tasks/`. One commit; returns what it did."""
+        day = today or date.today()
+        moved: dict[str, str | None] = {}
+        out = {"archived": [], "deleted": [], "restored": []}
+        taken: set[str] = set()
+
+        def free(p: str) -> str:
+            stem, n, cand = p.removesuffix(".md"), 2, p
+            while self.vault.exists(cand) or cand in taken:
+                cand = f"{stem}-{n}.md"
+                n += 1
+            taken.add(cand)
+            return cand
+
+        for r in self.index.all():
+            p = r["path"]
+            if not p.startswith("tasks/") or _is_task_inbox(p) or N.is_folder_note(p) or not _is_task_row(r):
+                continue
+            text = self.vault.read(p)
+            if text is None:
+                continue
+            meta = N.parse(p, text).meta
+            st = str(meta.get("state") or "todo")
+            in_archive = p.startswith(TASK_ARCHIVE + "/")
+            name = p.rsplit("/", 1)[-1]
+            if st not in ("done", "cancelled"):
+                if in_archive:
+                    dst = free(f"tasks/{name}")
+                    moved[p], moved[dst] = None, text
+                    out["restored"].append(dst)
+                continue
+            closed = str(meta.get("closed") or meta.get("updated") or meta.get("created") or "")[:10]
+            try:
+                age = (day - date.fromisoformat(closed)).days
+            except ValueError:
+                continue
+            if age >= DELETE_AFTER_DAYS:
+                moved[p] = None
+                out["deleted"].append(p)
+            elif age >= ARCHIVE_AFTER_DAYS and not in_archive:
+                dst = free(f"{TASK_ARCHIVE}/{name}")
+                moved[p], moved[dst] = None, text
+                out["archived"].append(dst)
+
+        if not moved:
+            return out
+        folder_note = N.folder_note(TASK_ARCHIVE)
+        if out["archived"] and not self.vault.exists(folder_note):
+            moved[folder_note] = N.Note(folder_note, {
+                "title": "Archived tasks", "type": "topic",
+                "summary": f"Closed tasks, moved here {ARCHIVE_AFTER_DAYS} days after closing and deleted "
+                           f"{DELETE_AFTER_DAYS} days after closing (they stay in the history).",
+            }, "# Archived tasks\n\nFilled and emptied by the server; don't write here. What matters from a task "
+               "belongs in its project's notes.\n").render()
+        bits = [f"{len(out[k])} {k}" for k in ("archived", "deleted", "restored") if out[k]]
+        with self.vault.lock:
+            self.vault.apply(moved, f"chore: tidy tasks ({', '.join(bits)})", _SYSTEM_AUTHOR)
+        self.index.sync(list(moved))
+        return out
 
     def save_session(self, access: Access, topic: str, title: str, summary: str,
                      decisions: list[str] | None = None, positions: list[str] | None = None,
@@ -1587,6 +1762,21 @@ class Brains:
                 brain = Brain(self.data_dir / "users" / owner, owner, self.grants)
                 self._open[owner] = brain
             return brain
+
+    def tidy_all(self) -> dict[str, dict]:
+        """Run every account's task housekeeping (`Brain.tidy_tasks`)."""
+        users = self.data_dir / "users"
+        done: dict[str, dict] = {}
+        for d in sorted(users.iterdir()) if users.is_dir() else []:
+            if not d.is_dir():
+                continue
+            try:
+                res = self.get(d.name).tidy_tasks()
+            except (BrainError, VaultError, OSError):
+                continue
+            if any(res.values()):
+                done[d.name] = res
+        return done
 
 
 __all__ = ["Brain", "Brains", "BrainError", "NotFound", "Denied", "Conflict", "VaultError", "WriteResult", "date"]

@@ -28,7 +28,7 @@ from mcp.types import ToolAnnotations
 
 from .access import Access
 from . import host, orchestrator, owners
-from .brain import Brains, BrainError, Conflict, Denied
+from .brain import _UNSET as _UNSET_ARG, Brains, BrainError, Conflict, Denied
 from . import branchfiles as BF
 from .sources import IMAGE_EXT, VIDEO_EXT, SourceError
 from .vault import VaultError
@@ -119,6 +119,34 @@ def _measure_output(res: Any) -> tuple[int, int]:
         return chars, tokens
     s = str(res or "")
     return len(s), max(1, len(s) // 4) if s else 0
+
+
+def _tasks_to_check(brain, access: Access, project: str | None) -> str:
+    """Open tasks with a `check`, least recently checked first: the morning review's verification list."""
+    data = brain.tasks_list(access, "open", project, False, hide_waiting=True)
+    items = [t for t in data["tasks"] if t["check"]]
+    items.sort(key=lambda t: (t["last_checked"] or "", t["title"].lower()))
+    unchecked = [t for t in data["tasks"] if not t["check"]]
+    out = [f"# Tasks to check ({len(items)} with a check · {len(unchecked)} open without one)", ""]
+    if not items:
+        out.append("No open task has a `check` yet. Add one with `save_task(path=..., check=...)` when a task can be "
+                   "verified without asking the owner.")
+        return "\n".join(out)
+    out += ["For each: look at the source the check names (host_status, a repo, UDCOnline, Store, a web page…). "
+            "Then `check_task(path, seen=<evidence>, done=<true only if the evidence is clear>)`. In the 07:30 summary, "
+            "report what you closed (with the evidence) and ask about what looks done but isn't certain.", ""]
+    for t in items:
+        badges = [t["state"]]
+        if t["priority"] != "normal":
+            badges.append(t["priority"])
+        if t["due"]:
+            badges.append(f"due {t['due']}")
+        badges.append(f"checked {t['last_checked']}" if t["last_checked"] else "never checked")
+        out.append(f"- **{t['title']}** `{t['path']}` ({' · '.join(badges)})")
+        out.append(f"  Check: {t['check']}")
+        if t["last_seen"]:
+            out.append(f"  Last seen: {t['last_seen']}")
+    return "\n".join(out)
 
 
 def build(brains: Brains) -> MCPServer:
@@ -620,16 +648,27 @@ def build(brains: Brains) -> MCPServer:
     @tool(annotations=READ)
     def tasks(
         ctx: Context,
-        state: Annotated[str | None, Field(description="'open' (todo and doing, default), 'todo', 'doing', 'done', 'cancelled' or 'all'.")] = "open",
+        state: Annotated[str | None, Field(description="'open' (todo and doing, default), 'todo', 'doing', 'done', 'cancelled', 'all', 'waiting' (open tasks whose `start` date hasn't come) or 'to_check' (open tasks with a `check` to verify in the morning review).")] = "open",
         project: Annotated[str | None, Field(description="Only this project or branch, e.g. 'projects/tpcloud', 'udc/diseno-software'.")] = None,
     ) -> str:
         """What's pending: tasks (with their project, priority and due date), raw task captures to turn
-        into tasks, and deadlines coming up."""
+        into tasks, and deadlines coming up. Tasks that can't be acted on until their `start` date are
+        left out (counted); list them with state='waiting'."""
         access, brain = access_of(ctx)
-        want = None if (state or "").lower() == "all" else (state or "open")
-        data = brain.tasks_list(access, want, project, True)
+        mode = (state or "open").strip().lower()
+        if mode == "to_check":
+            return _tasks_to_check(brain, access, project)
+        if mode == "waiting":
+            data = brain.tasks_list(access, "open", project, False)
+            data["tasks"] = [t for t in data["tasks"] if t["waiting"]]
+        else:
+            want = None if mode == "all" else mode
+            data = brain.tasks_list(access, want, project, True, hide_waiting=mode in ("open", "todo", "doing"))
         c = data["counts"]
-        out = [f"# Tasks ({c['open']} open · {c['doing']} doing · {c['done']} done · {c['inbox']} raw captures)", ""]
+        head = f"# Tasks ({c['open'] - c['waiting']} open · {c['doing']} doing · {c['done']} done · {c['inbox']} raw captures"
+        if c["waiting"]:
+            head += f" · {c['waiting']} waiting for their start date"
+        out = [head + ")", ""]
         if data["tasks"]:
             for item in data["tasks"]:
                 badges = [item["state"]]
@@ -637,8 +676,14 @@ def build(brains: Brains) -> MCPServer:
                     badges.append(item["priority"])
                 if item["due"]:
                     badges.append(f"due {item['due']}")
+                if item["waiting"]:
+                    badges.append(f"from {item['start']}")
                 if item["project"]:
                     badges.append(item["project_title"] or item["project"])
+                if item["check"]:
+                    badges.append("auto-check")
+                if item["archived"]:
+                    badges.append("archived")
                 out.append(f"- **{item['title']}** `{item['path']}` ({' · '.join(badges)})")
                 if item["summary"]:
                     out.append(f"  {item['summary']}")
@@ -671,17 +716,34 @@ def build(brains: Brains) -> MCPServer:
         version: Annotated[str | None, Field(description="When updating: the version `open` gave you.")] = None,
         inbox_note: Annotated[str | None, Field(description="The raw capture this task comes from; it's deleted once the task is saved.")] = None,
         message: Annotated[str | None, Field(description="One line for the history.")] = None,
+        check: Annotated[str | None, Field(description="How an AI can tell by itself that it's done, and where to look (e.g. 'every light switch reports firmware 02.01.02 in host_status', 'the P3 submission shows as sent on UDCOnline'). Give one whenever it can be verified without asking the owner; the morning review checks it and closes the task. Kept on updates unless given; '' removes it.")] = None,
+        start: Annotated[str | None, Field(description="YYYY-MM-DD from which the owner can act on it (e.g. a list published that day). Until then it's hidden from task lists and the daily summary. Kept on updates unless given; '' removes it.")] = None,
     ) -> str:
         """Create or update a task in `tasks/`, linked to its project. Use it whenever the user wants
         something noted down as pending, or to turn a raw capture into a task. Write the title, summary
-        and body in English, whatever language the conversation is in."""
+        and body in English, whatever language the conversation is in. Closed tasks move to
+        `tasks/archive/` 3 days after closing and are deleted after 30: put what matters in the project's notes."""
         access, brain = access_of(ctx)
-        res = brain.save_task(access, title, body, project, state, priority, due, tags, summary, path, version, inbox_note, message)
+        res = brain.save_task(access, title, body, project, state, priority, due, tags, summary, path, version, inbox_note, message,
+                              check=check, start=start if start is not None else _UNSET_ARG)
         t_res = res["task"]
         msg = f"Saved task `{t_res['path']}` ({t_res['status']}" + (f", version {t_res['version']}" if t_res.get("version") else "") + ")."
         if res.get("deleted_inbox"):
             msg += f" Removed the capture `{res['deleted_inbox']}`."
         return msg
+
+    @tool(annotations=WRITE)
+    def check_task(
+        ctx: Context,
+        path: Annotated[str, Field(description="The task, e.g. 'tasks/tphome-ota.md'.")],
+        seen: Annotated[str, Field(description="What you saw now, with the evidence (versions, dates, the submission's state…), in one or two sentences.")],
+        done: Annotated[bool, Field(description="True only when the evidence clearly shows it's done: the task is then closed. If unsure, False, and ask the owner in the summary.")] = False,
+    ) -> str:
+        """Record that you verified a task's `check` (morning review): what you saw and whether it's
+        done. With done=True the task is closed. Write `seen` in English."""
+        access, brain = access_of(ctx)
+        res = brain.check_task(access, path, seen, done)
+        return f"Checked `{res.path}`" + (" and closed it" if done else "") + (f" (version {res.version})." if res.version else ".")
 
     @tool(annotations=READ)
     def monitors(

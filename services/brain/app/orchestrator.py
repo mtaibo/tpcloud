@@ -354,11 +354,11 @@ def task_context(
         out.append("")
 
     # Related open tasks.
-    task_data = brain.tasks_list(access, state="open", project=branch if branch else None, include_inbox=False)
+    task_data = brain.tasks_list(access, state="open", project=branch if branch else None, include_inbox=False, hide_waiting=True)
     rel_tasks = list(task_data["tasks"])
     if not rel_tasks and task:
         # Fallback: match open tasks by task keywords.
-        all_open = brain.tasks_list(access, state="open", project=None, include_inbox=False)["tasks"]
+        all_open = brain.tasks_list(access, state="open", project=None, include_inbox=False, hide_waiting=True)["tasks"]
         qwords = _tokens(task)
         scored_t = []
         for t in all_open:
@@ -727,7 +727,7 @@ def build_events(
     """Structured actionable events for scheduled AIs and the panel."""
     today = date.today().isoformat()
     soon = (date.today() + timedelta(days=2)).isoformat()
-    tdata = brain.tasks_list(access, state="open", project=None, include_inbox=True)
+    tdata = brain.tasks_list(access, state="open", project=None, include_inbox=True, hide_waiting=True)
 
     overdue = []
     due_soon = []
