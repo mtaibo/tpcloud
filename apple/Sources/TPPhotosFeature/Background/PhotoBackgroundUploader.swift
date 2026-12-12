@@ -39,7 +39,10 @@ public final class PhotoBackgroundUploader: NSObject, @unchecked Sendable {
     static let refillBatchSize = 12
 
     static var storeBaseURL: URL { TPServer.current.storeURL }
-    private static let backgroundSessionIdentifier = "com.migueltaibo.tpcloud.photos.upload"
+    public static let backgroundSessionIdentifier = "com.migueltaibo.tpcloud.photos.upload"
+    /// Hard budget for `refill()` inside a background URLSession events wake before UIKit's
+    /// completion handler must be called on the main actor (prevents background watchdog kills).
+    private static let backgroundEventsRefillTimeout: Duration = .seconds(12)
     private static let ownerEmailDefaultsKey = "PhotoBackgroundUploader.ownerEmail"
 
     private let ledger = PhotoUploadLedger()
@@ -404,8 +407,18 @@ extension PhotoBackgroundUploader: URLSessionDataDelegate {
     public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         Task { [weak self] in
             guard let self else { return }
-            _ = await self.refill() // try to keep the chain going before telling the system we're done
-            self.takeBackgroundEventsCompletion()?()
+            // Give `refill()` a short bounded window to enqueue the next batch, then always
+            // invoke UIKit's completion handler on the main actor so iOS never kills us on
+            // background wake timeout or off-main completion.
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { _ = await self.refill() }
+                group.addTask { try? await Task.sleep(for: Self.backgroundEventsRefillTimeout) }
+                await group.next()
+                group.cancelAll()
+            }
+            if let completion = self.takeBackgroundEventsCompletion() {
+                await MainActor.run { completion() }
+            }
         }
     }
 }

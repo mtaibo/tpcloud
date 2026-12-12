@@ -6,7 +6,7 @@ set -euo pipefail
 export PATH="/nix/var/nix/profiles/default/bin:$HOME/.nix-profile/bin:$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 helpers="$SRCROOT/Helpers"
 cli="$SRCROOT/../../cli"
-if command -v cargo >/dev/null; then cargo=(cargo); else cargo=(nix shell nixpkgs#cargo nixpkgs#rustc -c cargo); fi
+if cargo --version >/dev/null 2>&1; then cargo=(cargo); else cargo=(nix shell nixpkgs#cargo nixpkgs#rustc -c cargo); fi
 (cd "$cli" && RUSTFLAGS="-C link-arg=-Wl,-sectcreate,__TEXT,__info_plist,$helpers/tpcloud-Info.plist" \
   "${cargo[@]}" build --release --no-default-features --target-dir target/mac-app)
 dest="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"

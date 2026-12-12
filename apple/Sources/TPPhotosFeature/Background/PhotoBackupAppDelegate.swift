@@ -23,6 +23,10 @@ public final class PhotoBackupAppDelegate: NSObject, UIApplicationDelegate {
         handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {
+        guard identifier == PhotoBackgroundUploader.backgroundSessionIdentifier else {
+            completionHandler()
+            return
+        }
         PhotoBackgroundUploader.shared.handleEventsForBackgroundURLSession(completion: completionHandler)
     }
 }

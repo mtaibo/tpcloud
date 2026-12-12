@@ -73,6 +73,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
     func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
         Task { [remote, catalog] in
             _ = try? await Self.look(remote: remote, catalog: catalog)
+            catalog.flush()
             observer.finishEnumerating(upTo: nil)
         }
     }
@@ -92,6 +93,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
                 for start in stride(from: 0, to: items.count, by: 500) {
                     observer.didUpdate(Array(items[start..<min(start + 500, items.count)]))
                 }
+                catalog.flush()
                 observer.finishEnumeratingChanges(upTo: Self.anchor(catalog.generation), moreComing: false)
             } catch {
                 observer.finishEnumeratingWithError(error)

@@ -82,6 +82,7 @@ enum FinderLocations {
 
 /// Banner over Store while TPCloud's File Provider location isn't enabled in Finder / Files.
 struct FinderLocationBanner: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var enabled = true
     @State private var dismissed = false
 
@@ -120,7 +121,8 @@ struct FinderLocationBanner: View {
                 .padding([.horizontal, .top], 16)
             }
         }
-        .task {
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 enabled = await FinderLocations.isEnabled()
                 try? await Task.sleep(for: .seconds(enabled ? 30 : 3))

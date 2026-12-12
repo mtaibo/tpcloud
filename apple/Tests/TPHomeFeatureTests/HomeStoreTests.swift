@@ -122,4 +122,13 @@ import TPCore
         #expect(store.turnableLitLights(isAdmin: false).map(\.id) == ["L0102"])
         #expect(Set(store.turnableLitLights(isAdmin: true).map(\.id)) == Set(["L0101", "L0102"]))
     }
+
+    @Test func backgroundScenePhaseDisconnectsSocketCleanly() {
+        let store = makeStore()
+        store.apply(.connected)
+        #expect(store.isSocketConnected == true)
+
+        store.handleScenePhaseChange(isActive: false)
+        #expect(store.isSocketConnected == false)
+    }
 }

@@ -175,20 +175,23 @@ final class Catalog: @unchecked Sendable {
         return String(path[path.index(after: slash)...])
     }
 
+    /// Writes any pending catalog changes to disk right away (before finishing a File Provider
+    /// callback so the extension never writes to the App Group container after suspension).
+    func flush() {
+        let data = lock.withLock { () -> Data? in
+            guard saveScheduled else { return nil }
+            saveScheduled = false
+            return try? JSONEncoder().encode(saved)
+        }
+        try? data?.write(to: file, options: .atomic)
+    }
+
     // Must be called with the lock held.
     private func scheduleSave() {
         guard !saveScheduled else { return }
         saveScheduled = true
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) { [weak self] in
-            self?.save()
+            self?.flush()
         }
-    }
-
-    private func save() {
-        let data = lock.withLock {
-            saveScheduled = false
-            return try? JSONEncoder().encode(saved)
-        }
-        try? data?.write(to: file, options: .atomic)
     }
 }

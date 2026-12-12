@@ -74,10 +74,14 @@ struct RootView: View {
             }
         }
         #endif
-        // While the app is open, Finder / Files locations check for host changes every 30 s.
-        .task {
+        // While the app is active in the foreground, Finder / Files locations check for host
+        // changes every 30 s. Tied to `scenePhase` so locking/backgrounding cancels the loop
+        // immediately instead of waking the File Provider extension during background wakes.
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { break }
                 FinderLocations.refresh()
             }
         }

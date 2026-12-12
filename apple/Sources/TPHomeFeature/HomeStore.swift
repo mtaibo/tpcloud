@@ -92,13 +92,17 @@ public final class HomeStore: ObservableObject {
         pollingTask = nil
     }
 
-    /// Called from `RootView` on `scenePhase` changes: reconnects and resyncs after returning
-    /// from background so iOS never stays stuck on a suspended WebSocket.
+    /// Called from `RootView` on `scenePhase` changes: tears down background socket/polling
+    /// cleanly on lock/background so iOS never suspends with live keepalive sockets, then
+    /// reconnects and resyncs when returning to the foreground.
     public func handleScenePhaseChange(isActive: Bool) {
         if !isActive {
             lastBackgroundedAt = Date()
             pollingTask?.cancel()
             pollingTask = nil
+            eventTask?.cancel()
+            eventTask = nil
+            isSocketConnected = false
             return
         }
 
@@ -114,6 +118,8 @@ public final class HomeStore: ObservableObject {
                 guard let self else { return }
                 await self.restart()
             }
+        } else {
+            startSocketIfNeeded()
         }
     }
 
