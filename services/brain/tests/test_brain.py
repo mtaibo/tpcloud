@@ -296,8 +296,9 @@ def test_mcp_over_http(client):
     assert init.status_code == 200, init.text
     tools = rpc(client, token, "tools/list").json()["result"]["tools"]
     names = {t["name"] for t in tools}
-    assert names == {"overview", "open", "video_frames", "search", "write", "edit", "move", "delete", "capture", "describe_file",
-                     "tasks", "save_task", "save_session", "request_access"}
+    assert names == {"task_context", "changes_since", "events", "host_status", "request_action",
+                     "overview", "open", "video_frames", "search", "write", "edit", "move", "delete",
+                     "capture", "describe_file", "tasks", "save_task", "save_session", "request_access"}
 
     def call(name, args):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()
@@ -1126,3 +1127,171 @@ def test_delete_permission_is_asked_for_and_given(client):
     # Only what was given: the project's own note stays out of reach.
     res, text = call("delete", {"note": "projects/dotfiles/dotfiles.md"})
     assert res.get("isError")
+
+
+def test_task_context_classifies_and_returns_compact_pack(client):
+    owner = {"cookie": "session=ok"}
+    client.put("/api/note", headers=owner, json={
+        "path": "projects/tpcloud/tpcloud.md",
+        "content": "---\ntitle: TPCloud\ntype: project\nsummary: Personal cloud.\nsources: [repo:mtaibo/tpcloud]\n---\n\n# TPCloud\n\n## What it is\n\nPersonal cloud.\n\n## State\n\nv0.8.4 running on Pi.\n\n## Next\n\nSee [[projects/tpcloud/architecture|Architecture]].\n",
+    })
+    client.put("/api/note", headers=owner, json={
+        "path": "projects/tpcloud/architecture.md",
+        "content": "---\ntitle: TPCloud Architecture\ntype: architecture\nsummary: Gateway, auth, store, brain.\n---\n\n# Architecture\n\n## Overview\n\nSingle binary.\n\n## Parts\n\nAuth, store, brain.\n",
+    })
+    client.put("/api/note", headers=owner, json={
+        "path": "projects/tpcloud/old-plan.md",
+        "content": "---\ntitle: Old Plan\ntype: note\nstatus: superseded\nsuperseded_by: projects/tpcloud/tpcloud.md\nsummary: Superseded.\n---\n\nOld stuff.\n",
+    })
+    client.put("/api/note", headers=owner, json={
+        "path": "projects/tpcloud/secret.md",
+        "content": "---\ntitle: Secret\ntype: note\nsensitivity: secret\nsummary: Secrets.\n---\n\nTop secret token.\n",
+    })
+    client.put("/api/note", headers=owner, json={
+        "path": "manual/conventions.md",
+        "content": "---\ntitle: Code and repos\ntype: guide\nsummary: Repo conventions.\nuse_when: Any coding job.\n---\n\n# Code\n",
+    })
+    client.post("/api/tasks", headers=owner, json={
+        "title": "Fix iOS background crash",
+        "project": "projects/tpcloud",
+        "priority": "high",
+        "state": "todo",
+        "summary": "Fix crash on lock/unlock.",
+    })
+
+    g = client.post("/api/grants", headers=owner, json={"name": "Claude", "allow": ["**"], "write": "write"}).json()
+    res = rpc(client, g["token"], "tools/call", {
+        "name": "task_context",
+        "arguments": {"task": "Arreglar el crash en iOS de tpcloud y subir build"},
+    }).json()["result"]
+    assert not res.get("isError"), res
+    text = res["content"][0]["text"]
+    assert "# Task Context · coding" in text
+    assert "`projects/tpcloud`" in text
+    assert "v0.8.4 running on Pi." in text
+    assert "projects/tpcloud/architecture.md" in text
+    assert "Fix iOS background crash" in text
+    assert "manual/conventions.md" in text
+    assert "`repo:tpcloud`" in text
+    assert "old-plan.md" in text and "Superseded notes (1)" in text
+    assert "Top secret token" not in text and "secret.md" not in text
+
+    # REST endpoint also works for owner.
+    r = client.get("/api/task-context", headers=owner, params={"task": "fix bug in tpcloud"})
+    assert r.status_code == 200 and "`projects/tpcloud`" in r.text
+
+
+def test_changes_since_by_head_and_versions_manifest(client):
+    owner = {"cookie": "session=ok"}
+    client.put("/api/note", headers=owner, json={
+        "path": "projects/tpcloud/tpcloud.md",
+        "content": "---\ntitle: TPCloud\ntype: project\nsummary: Initial.\n---\n\n# TPCloud\n\n## What it is\n\nCloud.\n\n## State\n\nv1.\n\n## Next\n\nNone.\n",
+    })
+    g = client.post("/api/grants", headers=owner, json={"name": "Muse", "allow": ["**"], "write": "write"}).json()
+
+    def call(name, args):
+        return rpc(client, g["token"], "tools/call", {"name": name, "arguments": args}).json()["result"]
+
+    first = client.get("/api/note", headers=owner, params={"path": "projects/tpcloud/tpcloud.md"}).json()
+    import app.main as main
+    head_before = main.brains.get(OWNER).vault.head()
+
+    # Now modify one note, add another, add a secret note (must stay hidden from Muse).
+    client.put("/api/note", headers=owner, json={
+        "path": "projects/tpcloud/tpcloud.md",
+        "content": "---\ntitle: TPCloud\ntype: project\nsummary: Updated.\n---\n\n# TPCloud\n\n## What it is\n\nCloud.\n\n## State\n\nv2.\n\n## Next\n\nShip.\n",
+        "version": first["version"],
+        "message": "bump to v2",
+    })
+    client.put("/api/note", headers=owner, json={
+        "path": "projects/tpcloud/new-note.md",
+        "content": "---\ntitle: New Note\ntype: note\nsummary: Brand new.\n---\n\nHello.\n",
+    })
+    client.put("/api/note", headers=owner, json={
+        "path": "projects/tpcloud/secret.md",
+        "content": "---\ntitle: Secret\ntype: note\nsensitivity: secret\nsummary: Hidden.\n---\n\nNope.\n",
+    })
+
+    # By vault head SHA
+    res = call("changes_since", {"since": head_before, "branch": "projects/tpcloud"})
+    assert not res.get("isError"), res
+    text = res["content"][0]["text"]
+    assert "projects/tpcloud/tpcloud.md" in text and "bump to v2" in text
+    assert "projects/tpcloud/new-note.md" in text
+    assert "secret.md" not in text
+
+    # By versions manifest
+    res2 = call("changes_since", {
+        "versions": {
+            "projects/tpcloud/tpcloud.md": first["version"],
+            "projects/tpcloud/gone.md": "deadbeef1234",
+        },
+        "branch": "projects/tpcloud",
+    })
+    text2 = res2["content"][0]["text"]
+    assert "projects/tpcloud/tpcloud.md" in text2
+    assert "projects/tpcloud/new-note.md" in text2
+    assert "projects/tpcloud/gone.md" in text2 and "Deleted" in text2
+
+
+def test_mcp_metrics_recorded_and_summarised(client):
+    owner = {"cookie": "session=ok"}
+    client.put("/api/note", headers=owner, json={
+        "path": "projects/tpcloud/tpcloud.md",
+        "content": "---\ntitle: TPCloud\ntype: project\nsummary: Cloud.\n---\n\n# TPCloud\n\n## What it is\n\nCloud.\n\n## State\n\nOK.\n\n## Next\n\nGo.\n",
+    })
+    g = client.post("/api/grants", headers=owner, json={"name": "Claude", "allow": ["**"], "write": "write"}).json()
+    rpc(client, g["token"], "tools/call", {"name": "task_context", "arguments": {"task": "work on tpcloud"}})
+    rpc(client, g["token"], "tools/call", {"name": "overview", "arguments": {}})
+    rpc(client, g["token"], "tools/call", {"name": "open", "arguments": {"path": "projects/tpcloud/tpcloud.md"}})
+
+    m = client.get("/api/metrics", headers=owner).json()
+    assert m["calls"] == 3
+    assert m["tokens_out"] > 0
+    assert m["task_context_share"] == 0.5
+    tools = {row["tool"]: row for row in m["by_tool"]}
+    assert set(tools) == {"task_context", "overview", "open"}
+    assert tools["task_context"]["tokens_out"] < tools["overview"]["tokens_out"]
+
+
+def test_events_host_status_and_approved_action(client, monkeypatch):
+    import app.host as host
+    owner = {"cookie": "session=ok"}
+    client.post("/api/tasks", headers=owner, json={
+        "title": "Overdue task",
+        "project": "projects/tpcloud",
+        "priority": "urgent",
+        "due": "2020-01-01",
+    })
+    monkeypatch.setattr(host, "read_backup_status", lambda: {"ok": False, "detail": "disk full", "dirs": ["/mnt/a"]})
+    monkeypatch.setattr(host, "control_call", lambda op, payload=None, timeout=5.0: (
+        {"hostname": "tphome", "version": "0.8.4", "latest": "0.9.0", "modules": ["store", "brain", "home"]}
+        if op == "overview" else {"started": True}
+    ))
+
+    async def fake_execute(action, target=None):
+        return {"action": action, "target": target, "ok": True}
+
+    monkeypatch.setattr(host, "execute_action", fake_execute)
+
+    g = client.post("/api/grants", headers=owner, json={"name": "Muse", "allow": ["**"], "write": "write"}).json()
+    ev_res = rpc(client, g["token"], "tools/call", {"name": "events", "arguments": {}}).json()["result"]
+    ev_text = ev_res["content"][0]["text"]
+    assert "Overdue task" in ev_text and "disk full" in ev_text
+
+    st_res = rpc(client, g["token"], "tools/call", {"name": "host_status", "arguments": {}}).json()["result"]
+    st_text = st_res["content"][0]["text"]
+    assert "tphome" in st_text and "0.9.0" in st_text
+
+    # Propose an action: never executes until owner approves.
+    act_res = rpc(client, g["token"], "tools/call", {
+        "name": "request_action",
+        "arguments": {"action": "scene", "target": "3", "reason": "Turn off house lights for night"},
+    }).json()["result"]
+    assert "Action proposed" in act_res["content"][0]["text"]
+    req = next(p for p in client.get("/api/proposals", headers=owner).json() if p["kind"] == "action")
+    assert req["path"] == "action:scene:3"
+    approved = client.post(f"/api/requests/{req['id']}/approve", headers=owner, json={"duration": "hour"})
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["executed"] == {"action": "scene", "target": "3", "ok": True}
+

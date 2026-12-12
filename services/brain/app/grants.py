@@ -81,6 +81,19 @@ create table if not exists proposals (
     decided real
 );
 create index if not exists proposals_owner on proposals(owner, status);
+create table if not exists mcp_metrics (
+    id integer primary key autoincrement,
+    ts real not null,
+    owner text not null,
+    grant_id text,
+    tool text not null,
+    chars_in integer not null default 0,
+    chars_out integer not null default 0,
+    est_tokens_out integer not null default 0,
+    latency_ms integer not null default 0,
+    ok integer not null default 1
+);
+create index if not exists mcp_metrics_owner_ts on mcp_metrics(owner, ts);
 """
 
 AUDIT_DAYS = 180
@@ -176,6 +189,7 @@ class Grants:
                 self.db.execute(f"alter table grants add column {col} {decl}")
         now = time.time()
         self.db.execute("delete from audit where ts < ?", (now - AUDIT_DAYS * 86400,))
+        self.db.execute("delete from mcp_metrics where ts < ?", (now - AUDIT_DAYS * 86400,))
         self.db.execute("delete from tokens where expires is not null and expires < ?", (now - 86400,))
         self.db.execute("delete from elevations where expires is not null and expires < ?", (now,))
         self.db.commit()
@@ -459,3 +473,85 @@ class Grants:
             self.db.execute("update proposals set status = ?, decided = ? where id = ? and owner = ?",
                             (status, time.time(), pid, owner))
             self.db.commit()
+
+    # ── MCP efficiency telemetry ──
+
+    def record_metric(self, owner: str, grant_id: str | None, tool: str, chars_in: int,
+                      chars_out: int, est_tokens_out: int, latency_ms: int, ok: bool = True) -> None:
+        with self.lock:
+            self.db.execute(
+                "insert into mcp_metrics (ts, owner, grant_id, tool, chars_in, chars_out, est_tokens_out, latency_ms, ok)"
+                " values (?,?,?,?,?,?,?,?,?)",
+                (time.time(), owner, grant_id, tool[:60], max(0, int(chars_in)), max(0, int(chars_out)),
+                 max(0, int(est_tokens_out)), max(0, int(latency_ms)), 1 if ok else 0),
+            )
+            self.db.commit()
+
+    def metrics_summary(self, owner: str, days: int = 30, grant_id: str | None = None) -> dict:
+        days = max(1, min(int(days or 30), AUDIT_DAYS))
+        since = time.time() - days * 86400
+        where = "where owner = ? and ts >= ?"
+        args: list = [owner, since]
+        if grant_id:
+            where += " and grant_id = ?"
+            args.append(grant_id)
+
+        with self.lock:
+            tot = self.db.execute(
+                f"select count(*) as calls, coalesce(sum(est_tokens_out), 0) as tokens_out,"
+                f" coalesce(avg(est_tokens_out), 0) as avg_tokens_out,"
+                f" coalesce(avg(latency_ms), 0) as avg_latency_ms,"
+                f" coalesce(sum(case when ok = 0 then 1 else 0 end), 0) as errors"
+                f" from mcp_metrics {where}",
+                args,
+            ).fetchone()
+            by_tool = self.db.execute(
+                f"select tool, count(*) as calls, coalesce(sum(est_tokens_out), 0) as tokens_out,"
+                f" coalesce(avg(est_tokens_out), 0) as avg_tokens_out,"
+                f" coalesce(avg(latency_ms), 0) as avg_latency_ms"
+                f" from mcp_metrics {where} group by tool order by tokens_out desc",
+                args,
+            ).fetchall()
+            by_grant = self.db.execute(
+                f"select grant_id, count(*) as calls, coalesce(sum(est_tokens_out), 0) as tokens_out,"
+                f" coalesce(avg(est_tokens_out), 0) as avg_tokens_out"
+                f" from mcp_metrics {where} group by grant_id order by tokens_out desc",
+                args,
+            ).fetchall()
+            by_day = self.db.execute(
+                f"select strftime('%Y-%m-%d', ts, 'unixepoch') as day, count(*) as calls,"
+                f" coalesce(sum(est_tokens_out), 0) as tokens_out,"
+                f" coalesce(avg(est_tokens_out), 0) as avg_tokens_out"
+                f" from mcp_metrics {where} group by day order by day asc",
+                args,
+            ).fetchall()
+            grant_names = {g.id: g.name for g in self.list(owner)}
+
+        tool_counts = {r["tool"]: r["calls"] for r in by_tool}
+        entry_calls = tool_counts.get("task_context", 0) + tool_counts.get("overview", 0)
+        return {
+            "days": days,
+            "calls": tot["calls"],
+            "tokens_out": int(tot["tokens_out"]),
+            "avg_tokens_out": round(float(tot["avg_tokens_out"]), 1),
+            "avg_latency_ms": round(float(tot["avg_latency_ms"]), 1),
+            "errors": int(tot["errors"]),
+            "task_context_share": round(tool_counts.get("task_context", 0) / entry_calls, 3) if entry_calls else None,
+            "by_tool": [
+                {"tool": r["tool"], "calls": r["calls"], "tokens_out": int(r["tokens_out"]),
+                 "avg_tokens_out": round(float(r["avg_tokens_out"]), 1),
+                 "avg_latency_ms": round(float(r["avg_latency_ms"]), 1)}
+                for r in by_tool
+            ],
+            "by_grant": [
+                {"grant_id": r["grant_id"], "name": grant_names.get(r["grant_id"], r["grant_id"] or "owner"),
+                 "calls": r["calls"], "tokens_out": int(r["tokens_out"]),
+                 "avg_tokens_out": round(float(r["avg_tokens_out"]), 1)}
+                for r in by_grant
+            ],
+            "by_day": [
+                {"day": r["day"], "calls": r["calls"], "tokens_out": int(r["tokens_out"]),
+                 "avg_tokens_out": round(float(r["avg_tokens_out"]), 1)}
+                for r in by_day
+            ],
+        }

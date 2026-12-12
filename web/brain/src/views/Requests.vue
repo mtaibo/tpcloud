@@ -15,8 +15,19 @@ const loading = ref(true)
 const busy = ref('')
 
 const access = computed(() => items.value.filter(p => p.kind === 'access'))
+const actions = computed(() => items.value.filter(p => p.kind === 'action'))
 const profile = computed(() => items.value.filter(p => p.kind === 'profile'))
 const edits = computed(() => items.value.filter(p => p.kind === 'edit'))
+
+function actionText(p) {
+  try {
+    const spec = JSON.parse(p.content || '{}')
+    if (spec.action === 'backup') return t('Run a host backup now', 'Ejecutar backup del servidor ahora')
+    if (spec.action === 'renew_ca') return t('Renew local certificate authority', 'Renovar la autoridad de certificados local')
+    if (spec.action === 'scene') return t(`Trigger TPHome scene #${spec.target}`, `Ejecutar escena de TPHome #${spec.target}`)
+  } catch { /* fallback */ }
+  return p.path
+}
 
 function what(p) {
   const [kind, value] = p.path.split(/:(.*)/s)
@@ -115,6 +126,20 @@ onMounted(load)
           <button type="button" class="btn btn-bordered small" :disabled="busy === p.id" @click="approve(p, 'hour')">{{ t('For an hour', 'Por una hora') }}</button>
           <button type="button" class="btn btn-bordered small" :disabled="busy === p.id" @click="approve(p, 'day')">{{ t('For a day', 'Por un día') }}</button>
           <button type="button" class="btn btn-bordered small" :disabled="busy === p.id" @click="approve(p, 'forever')">{{ t('For good', 'Para siempre') }}</button>
+          <button type="button" class="btn btn-plain small danger" :disabled="busy === p.id" @click="reject(p)">{{ t('No', 'No') }}</button>
+        </div>
+      </article>
+    </section>
+
+    <section v-if="actions.length">
+      <h2 class="section-header">{{ t('Actions', 'Acciones') }}</h2>
+      <article v-for="p in actions" :key="p.id" class="card req">
+        <p class="who"><b>{{ p.grant_name || p.author.split(' <')[0] }}</b> {{ t('wants to run', 'quiere ejecutar') }}</p>
+        <p class="title-3">{{ actionText(p) }}</p>
+        <p v-if="p.reason" class="reason">«{{ p.reason }}»</p>
+        <p class="footnote tertiary">{{ ago(p.created * 1000) }}</p>
+        <div class="buttons">
+          <button type="button" class="btn btn-bordered small" :disabled="busy === p.id" @click="approve(p, 'hour')">{{ t('Run', 'Ejecutar') }}</button>
           <button type="button" class="btn btn-plain small danger" :disabled="busy === p.id" @click="reject(p)">{{ t('No', 'No') }}</button>
         </div>
       </article>

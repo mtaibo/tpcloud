@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import branchfiles as BF, mcp_server, owners
+from . import branchfiles as BF, host, mcp_server, orchestrator, owners
 from . import notes as N
 from .access import Access
 from .auth import get_current_user
@@ -147,6 +147,45 @@ def search(q: str, branch: str | None = None, type: str | None = None, limit: in
 @app.get("/api/context", response_class=PlainTextResponse)
 def context(branch: str = "", budget: int = 30000, access: Access = Depends(owner)):
     return brain_of(access).context(access, branch, budget)
+
+
+@app.get("/api/task-context", response_class=PlainTextResponse)
+def task_context_api(task: str, project: str | None = None, mode: str | None = None, budget: int = 6000,
+                     access: Access = Depends(owner)):
+    try:
+        return orchestrator.task_context(brain_of(access), access, task, project, mode, budget, brains.repos)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/changes")
+def changes_api(since: str | None = None, branch: str | None = None, limit: int = 50,
+                access: Access = Depends(owner)):
+    if not since:
+        raise HTTPException(400, "Pass `since` as an ISO date, ISO datetime or vault commit hash.")
+    try:
+        return orchestrator.changes_since(brain_of(access), access, since=since, branch=branch,
+                                          limit=limit, repos_service=brains.repos)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/events")
+async def events_api(since: str | None = None, access: Access = Depends(owner)):
+    st = await host.compact_status()
+    return orchestrator.build_events(brain_of(access), access, since=since,
+                                     backup_info=host.read_backup_status(), host_info=st,
+                                     repos_service=brains.repos)
+
+
+@app.get("/api/metrics")
+def metrics_api(days: int = 30, grant: str | None = None, access: Access = Depends(owner)):
+    return brains.grants.metrics_summary(access.owner, days=days, grant_id=grant)
+
+
+@app.get("/api/host-status")
+async def host_status_api(access: Access = Depends(owner)):
+    return await host.compact_status()
 
 
 # ── tasks and task inbox ──
@@ -477,10 +516,19 @@ DURATIONS = {"hour": 3600, "day": 86400, "week": 7 * 86400, "forever": None}
 
 
 @app.post("/api/requests/{pid}/approve")
-def approve_request(pid: str, body: DecideIn, access: Access = Depends(owner)):
+async def approve_request(pid: str, body: DecideIn, access: Access = Depends(owner)):
     p = brains.grants.proposal(access.owner, pid)
     if not p or p["status"] != "pending":
         raise HTTPException(404, "No pending request with that id.")
+    if p["kind"] == "action":
+        spec = json.loads(p["content"])
+        try:
+            result = await host.execute_action(spec.get("action", ""), spec.get("target"))
+        except (ValueError, RuntimeError) as e:
+            raise HTTPException(400, str(e))
+        brains.grants.decide(access.owner, pid, "accepted")
+        brains.grants.log(access.owner, p["grant_id"], "action_executed", [], p["path"])
+        return {"accepted": pid, "executed": result}
     if p["kind"] != "access":
         return brain_of(access).accept(access, pid, body.content).__dict__
     if body.duration not in DURATIONS:

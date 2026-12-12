@@ -216,13 +216,16 @@ class Brain:
             out += ["## Now", "", *now, ""]
 
         out += ["## Moving around", "",
-                "`open` walks the tree: `''` is the root, a folder gives its note, sub-folders, notes and files, a note "
-                "gives its text, `store:<path>` reads a file (photos come back as images, videos as frames, PDFs as text; "
-                "`video_frames` looks closer at a stretch of a video, frame by frame), "
-                "`repo:<name>/<path>` a repo's file. `search` looks in notes, files and repos at once. Change notes "
-                "with `write` and `edit` (checked against the structure above), `capture` when unsure where something "
-                "goes, `tasks` and `save_task` for pending work, `save_session` when the owner says «guarda el "
-                "progreso», `request_access` for what your access doesn't allow."]
+                "For a specific task, call `task_context(task)` first to get only the matching branch, guides, "
+                "open tasks and notes without loading everything; use `changes_since` to catch up on what changed "
+                "since your last session. `open` walks the tree: `''` is the root, a folder gives its note, "
+                "sub-folders, notes and files, a note gives its text, `store:<path>` reads a file (photos come back "
+                "as images, videos as frames, PDFs as text; `video_frames` looks closer at a stretch of a video, "
+                "frame by frame), `repo:<name>/<path>` a repo's file. `search` looks in notes, files and repos at "
+                "once. Change notes with `write` and `edit` (checked against the structure above), `capture` when "
+                "unsure where something goes, `tasks` and `save_task` for pending work, `save_session` when the "
+                "owner says «guarda el progreso», `events` / `host_status` / `request_action` for live status and "
+                "owner-approved actions, `request_access` for what your access doesn't allow."]
         self._log(access, "overview")
         return "\n".join(out)
 
@@ -457,20 +460,47 @@ class Brain:
     def agent_instructions(self) -> str:
         """What every AI tool on a computer gets in its instruction file (`tpcloud brain install` keeps it
         between markers in ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/GEMINI.md). Short on purpose:
-        the rules themselves live in the brain's manual and reach the AI through the overview."""
+        the rules themselves live in the brain's manual and reach the AI through task_context / overview."""
         return ("# Brain\n\n"
                 "This user's context lives in their brain, the `brain` MCP server: who they are, how they like "
                 "things done (code, design, how to talk to them) and every project to the detail.\n\n"
-                "- The brain comes first. Its overview is put in your context when the session starts; if it "
-                "isn't there, call `overview` before anything else, even for a simple question. Follow its manual "
-                "and `open` the guides it lists for the kind of work at hand.\n"
+                "- The brain comes first. For a concrete task, call `task_context(task)` first to get only the "
+                "critical rules, matching guides, current project state, open tasks and ranked notes to open on "
+                "demand. Use `overview` when exploring broadly (or if it wasn't injected at session start), and "
+                "`changes_since` to catch up on what changed since your last session.\n"
                 "- Before answering anything about the user, their projects or their preferences, look in the "
-                "brain (`search`, `open`) instead of assuming.\n"
+                "brain (`task_context`, `search`, `open`) instead of assuming.\n"
                 "- When something changes that a later session will need (a decision, a project's state, pending "
                 "work), update the right note in the same session, without being asked.\n"
                 "- When the user says «guarda el progreso», call `save_session`.\n"
                 "- The brain is the single source of truth: don't copy it into memory files or per-repo "
                 "instruction files.\n")
+
+    def request_action(self, access: Access, action: str, target: str | None, reason: str) -> str:
+        """An AI proposes a whitelisted host/home action; it executes only after owner approval in Requests."""
+        from .host import ALLOWED_ACTIONS
+
+        if access.grant is None:
+            raise BrainError("The owner executes host actions directly.")
+        action = (action or "").strip().lower()
+        reason = (reason or "").strip()
+        if action not in ALLOWED_ACTIONS:
+            raise BrainError(f"action must be one of {', '.join(ALLOWED_ACTIONS)}.")
+        if not reason:
+            raise BrainError("Say why you want to run this action: the owner reads it before deciding.")
+        target_clean = (target or "").strip() or None
+        if action == "scene" and (not target_clean or not target_clean.isdigit()):
+            raise BrainError("`scene` requires a numeric scene id as `target`.")
+        path = f"action:{action}" + (f":{target_clean}" if target_clean else "")
+        pending = [p for p in self.grants.proposals(self.owner) if p["kind"] == "action"
+                   and p["grant_id"] == access.grant.id and p["path"] == path]
+        if pending:
+            return "That action request is already waiting for the owner in Brain → Requests."
+        self.grants.propose(self.owner, access.grant, access.author, "action", path,
+                            json.dumps({"action": action, "target": target_clean}), reason=reason)
+        self._log(access, "request_action", [], path)
+        return ("Action proposed. It will only run once the owner approves it in Brain → Requests. "
+                "Tell them you asked.")
 
     def history(self, access: Access, path: str | None = None, limit: int = 50) -> list[dict]:
         if path:

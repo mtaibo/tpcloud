@@ -249,11 +249,15 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
     if settings.has_module("brain") {
         let mut env = base(rt.join("py/brain"));
         env.insert("TPCLOUD_URL".into(), url.clone());
+        env.insert("TPCLOUD_STATE_DIR".into(), state.display().to_string());
         env.insert("AUTH_SERVICE_URL".into(), format!("http://127.0.0.1:{AUTH_PORT}"));
         env.insert("DATA_DIR".into(), state.join("data/brain").display().to_string());
         if settings.has_module("store") {
             env.insert("STORE_SERVICE_URL".into(), format!("http://127.0.0.1:{STORE_PORT}"));
             env.insert("TPCLOUD_INTERNAL_KEY".into(), internal_key().to_string());
+        }
+        if settings.has_module("home") {
+            env.insert("HOME_SERVICE_URL".into(), format!("http://127.0.0.1:{HOME_PORT}"));
         }
         // The panel shows whether the brain is backed up, and where.
         env.insert("BRAIN_BACKUP_STATUS".into(), state.join("run/backup.json").display().to_string());
