@@ -32,7 +32,7 @@ const showGenerated = ref(false)
 const showLinks = ref(true)
 const stats = reactive({ nodes: 0, links: 0 })
 
-let Sigma, Graph, CurveProgram, BorderProgram
+let Sigma, Graph, CurveProgram, BorderProgram, StraightProgram
 let renderer = null
 let graph = null
 let hovered = null
@@ -59,11 +59,35 @@ const phase = new Map()  // each node's own breathing
 const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 const palette = {}
 
+// Two looks for the same 3D map (Miguel, 2026-12-12): Neurons looks best, Crystal reads easiest.
+// Chosen in the ⋯ menu and remembered on this device.
+const STYLES = {
+  crystal: {
+    name: ['Crystal', 'Cristal'], fog: 0.6, labelSize: 12.5, labelWeight: '600', label: 'pill',
+    note: { size: n => 4 + Math.min(6, Math.sqrt(n.words || 0) / 8), halo: 0, haloA: 0, border: 0.22, borderA: 1, white: true },
+    folder: { size: n => 9 + Math.sqrt(n) * 2.6, halo: 0, haloA: 0, border: 0.16, white: true },
+    root: { size: 22, halo: 0.25, haloA: 0.18 },
+    tree: { type: 'straight', a: 0.22, rootA: 0.3, size: 0.8, rootSize: 1.2, gray: true },
+    link: { a: 0.08 },
+  },
+  neurons: {
+    name: ['Neurons', 'Neuronas'], fog: 0.75, labelSize: 12.5, labelWeight: '600', label: 'plain', folderLabels: true,
+    note: { size: n => 2.6 + Math.min(4, Math.sqrt(n.words || 0) / 11), halo: 0.6, haloA: 0.14, border: 0, borderA: 0 },
+    folder: { size: n => 8 + Math.sqrt(n) * 3, halo: 0.55, haloA: 0.28, border: 0.14, ring: null },
+    root: { size: 24, halo: 0.6, haloA: 0.3 },
+    tree: { type: 'curved', a: 0.6, rootA: 0.75, size: 1.1, rootSize: 2.6, curve: 0.9, taper: true },
+    link: { a: 0.09 },
+  },
+}
+const STYLE_KEY = 'brain-graph-style'
+const styleId = ref((() => { try { return STYLES[localStorage.getItem(STYLE_KEY)] ? localStorage.getItem(STYLE_KEY) : 'neurons' } catch { return 'neurons' } })())
+const S = () => STYLES[styleId.value]
+
 // Names people read: the note's `label`, else its title tidied up; folders by their own note's label
 // or title; the top branches by what they are.
 const BRANCH_NAMES = {
   manual: ['Manual', 'Manual'], inbox: ['Inbox', 'Bandeja'], tasks: ['Tasks', 'Tareas'], me: ['Me', 'Yo'], projects: ['Projects', 'Proyectos'],
-  udc: ['University', 'Universidad'], topics: ['Topics', 'Temas'], journal: ['Journal', 'Diario'], sources: ['Sources', 'Fuentes'],
+  udc: ['University', 'Universidad'], topics: ['Topics', 'Temas'], monitors: ['Watching', 'Vigilando'], journal: ['Journal', 'Diario'], sources: ['Sources', 'Fuentes'],
 }
 const cap = s => s ? s[0].toLocaleUpperCase() + s.slice(1) : s
 const human = seg => cap(seg.replace(/^_+/, '').replace(/[-_]+/g, ' ').trim())
@@ -126,7 +150,8 @@ function ancestors(path) {
 // Sigma blends premultiplied colours (ONE, ONE_MINUS_SRC_ALPHA), so the channels are scaled by
 // alpha here; a plain rgba() would come out opaque on a dark background.
 function rgba(hex, alpha) {
-  const m = /^#?([0-9a-f]{6})$/i.exec((hex || '').trim())
+  hex = (hex || '').trim().replace(/^#?([0-9a-f])([0-9a-f])([0-9a-f])$/i, '#$1$1$2$2$3$3')
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex)
   if (!m) return hex
   const n = parseInt(m[1], 16)
   const k = v => Math.round(v * alpha)
@@ -135,6 +160,9 @@ function rgba(hex, alpha) {
 // Colours read from CSS once (reading them per node and frame is what made it slow).
 function loadPalette() {
   for (const c of ['label', 'purple', 'blue', 'pink', 'orange', 'green', 'teal', 'yellow', 'gray', 'indigo', 'mint', 'cyan', 'red', 'separator']) palette[c] = cssColor(c)
+  palette.dim = rgba(palette.label, 0.07)
+  palette.pill = cssColor('bg-elevated')
+  palette.surface = cssColor('bg-elevated')
 }
 const col = id => palette[tintOf(id.endsWith('/') ? `${id}x` : id)] || palette.gray
 
@@ -285,7 +313,8 @@ function sync(animate = true) {
   const rc = focus.value ? col(root) : palette.purple
   const rootLabel = !focus.value ? t('Brain', 'Cerebro')
     : focus.value.kind === 'folder' ? folderName(root.slice(0, -1)) : noteName(byId.value.get(root) || { title: root })
-  want.set(root, { kind: 'root', label: rootLabel, size: 26, color: rc, borderColor: 'rgba(255,255,255,0.9)', borderSize: 0.08, haloColor: rgba(rc, 0.25), haloSize: 0.4, forceLabel: true, ...pos.get('') })
+  const st = S()
+  want.set(root, { kind: 'root', label: rootLabel, size: st.root.size, color: rc, borderColor: 'rgba(255,255,255,0.9)', borderSize: 0.08, haloColor: rgba(rc, st.root.haloA), haloSize: st.root.halo, forceLabel: true, ...pos.get('') })
   for (const [id, node] of tree) {
     if (!id) continue
     const p = pos.get(id)
@@ -295,19 +324,22 @@ function sync(animate = true) {
       const n = counts.value.get(f) || 0
       const c = col(id)
       const name = folderName(f)
+      const F = st.folder
       want.set(id, {
         kind: 'folder', open, label: open ? name : `${name} · ${n}`,
-        size: open ? 11 : 10 + Math.sqrt(n) * 3, color: open ? rgba(c, 0.25) : c, borderColor: open ? c : rgba(palette.label, 0.8),
-        borderSize: open ? 0.2 : 0.07, haloColor: rgba(c, open ? 0.12 : 0.2), haloSize: 0.35,
-        forceLabel: node.depth <= 2 || !open, ...p,
+        size: open ? F.size(1) : F.size(n), color: open ? rgba(c, 0.25) : c,
+        borderColor: open ? c : F.white ? palette.surface : (F.ring || rgba(c, 0.9)),
+        borderSize: open ? 0.2 : F.border, haloColor: rgba(c, open ? F.haloA / 2 : F.haloA), haloSize: F.halo,
+        forceLabel: st.folderLabels || node.depth <= 2 || !open, ...p,
       })
     } else {
       const n = byId.value.get(id)
       const c = col(id)
+      const Nn = st.note
       want.set(id, {
-        kind: 'note', label: noteName(n), size: 4.5 + Math.min(8, Math.sqrt(n.words || 0) / 7),
-        color: n.status === 'superseded' ? rgba(c, 0.35) : c, borderColor: rgba(c, 0.5), borderSize: 0.1,
-        haloColor: rgba(c, 0.18), haloSize: 0.4, forceLabel: few, ...p,
+        kind: 'note', label: noteName(n), size: Nn.size(n),
+        color: n.status === 'superseded' ? rgba(c, 0.35) : c, borderColor: Nn.white ? palette.surface : rgba(c, Nn.borderA), borderSize: Nn.border,
+        haloColor: rgba(c, Nn.haloA), haloSize: Nn.halo, forceLabel: few, ...p,
       })
     }
   }
@@ -339,7 +371,10 @@ function sync(animate = true) {
   for (const [id, node] of tree) {
     for (const c of node.children) {
       const src = id || root
-      if (!graph.hasEdge(src, c)) graph.addEdge(src, c, { kind: 'tree', type: 'curved', curvature: (hash(c, 3) - 0.5) * 0.5, size: id ? 0.7 : 1.3, color: rgba(col(c), id ? 0.45 : 0.6) })
+      const T = st.tree
+      const depthOf = tree.get(c).depth
+      const size = T.taper ? Math.max(0.5, T.rootSize / depthOf) : id ? T.size : T.rootSize
+      if (!graph.hasEdge(src, c)) graph.addEdge(src, c, { kind: 'tree', type: T.type, curvature: (hash(c, 3) - 0.5) * (T.curve || 0), size, color: rgba(T.gray ? palette.label : col(c), id ? T.a : T.rootA) })
     }
   }
   const links = new Map()
@@ -354,7 +389,7 @@ function sync(animate = true) {
     const [a, b] = key.split('|')
     if (graph.hasEdge(a, b)) continue
     // Links between notes stay out of the way until you point at a node (or turn them all on).
-    graph.addEdge(a, b, { kind: 'link', type: 'curved', curvature: 0.3 + hash(key, 4) * 0.25, size: Math.min(2.4, 0.4 + Math.log2(w + 1) * 0.5), color: rgba(col(a), 0.16) })
+    graph.addEdge(a, b, { kind: 'link', type: 'curved', curvature: 0.3 + hash(key, 4) * 0.25, size: Math.min(2.4, 0.4 + Math.log2(w + 1) * 0.5), color: rgba(col(a), st.link.a) })
   }
   stats.nodes = graph.order
   stats.links = links.size
@@ -421,6 +456,7 @@ function step(now) {
   const s = now / 1000
   const amp = calm ? 0 : 3
   const R = rot
+  const fogK = S().fog
   graph.updateEachNodeAttributes((id, a) => {
     const b = base.get(id)
     if (!b) return a
@@ -436,7 +472,7 @@ function step(now) {
     const persp = FOCAL / (FOCAL - z)
     const d = Math.min(1, Math.max(0, (extent - z) / (2 * extent)))  // 0 front … 1 back
     depth.set(id, d)
-    const f = 1 - d * 0.72
+    const f = 1 - d * fogK
     a.x = x * persp
     a.y = y * persp
     a.size = a.size0 * persp
@@ -466,6 +502,7 @@ function loop(now) {
 // centre it turns around (on empty space, the brain again). Sigma never sees the button presses
 // (it would pan on a left drag), so clicks are told apart from drags here; hovering is still sigma's.
 let turning = null
+let lastClick = { node: null, at: 0 }
 function turnStart(e) {
   if (e.button !== 0 && e.button !== 2) return
   const pan = e.button === 2 || e.shiftKey
@@ -521,7 +558,10 @@ function turnEnd(e) {
   if (!t0 || !e || Math.hypot(e.clientX - t0.x0, e.clientY - t0.y0) >= 5) return
   spin.vyaw = spin.vpitch = 0
   const node = t0.node && graph?.hasNode(t0.node) ? t0.node : null
-  if (t0.button === 2) enter(node)
+  const now = performance.now()
+  const double = node && lastClick.node === node && now - lastClick.at < 320
+  lastClick = { node, at: now }
+  if (t0.button === 2 || double) enter(node)
   else if (node) click(node)
   else clearSelection()
 }
@@ -541,6 +581,42 @@ function drawHover(ctx, data, settings) {
     ctx.fillText(label, x + 6, data.y + size / 3)
   }
 }
+// Labels: a pill for folders (Crystal) or plain text (Neurons).
+function drawLabel(ctx, data, settings) {
+  if (!data.label) return
+  const st = S()
+  const size = settings.labelSize
+  const folder = graph?.getNodeAttribute(data.key, 'kind') === 'folder' || graph?.getNodeAttribute(data.key, 'kind') === 'root'
+  ctx.font = `${folder ? '700' : settings.labelWeight} ${folder ? size + 0.5 : size}px ${settings.labelFont}`
+  const x = data.x + data.size + 5
+  const y = data.y + size / 3
+  if (st.label === 'pill' && folder) {
+    const w = ctx.measureText(data.label).width
+    const h = size + 9
+    ctx.fillStyle = palette.pill
+    ctx.shadowColor = 'rgba(0,0,0,0.12)'
+    ctx.shadowBlur = 6
+    ctx.beginPath()
+    ctx.roundRect(x - 4, data.y - h / 2, w + 14, h, h / 2)
+    ctx.fill()
+    ctx.shadowBlur = 0
+    ctx.fillStyle = palette.label
+    ctx.fillText(data.label, x + 3, y)
+    return
+  }
+  ctx.fillStyle = palette.label
+  ctx.fillText(data.label, x, y)
+}
+function setStyle(id) {
+  styleId.value = id
+  try { localStorage.setItem(STYLE_KEY, id) } catch { /* only for this visit */ }
+  loadPalette()
+  renderer?.setSetting('labelColor', { color: palette.label })
+  renderer?.setSetting('labelSize', S().labelSize)
+  renderer?.setSetting('labelWeight', S().labelWeight)
+  sync(false)
+}
+
 function clearSelection() {
   selected.value = null
   preview.value = null
@@ -578,6 +654,31 @@ const focusName = computed(() => {
   if (!f) return ''
   return f.kind === 'folder' ? folderName(f.id.slice(0, -1)) : noteName(byId.value.get(f.id) || { title: f.id })
 })
+// The trail to where the map starts: Brain › Projects › TPCloud, each step clickable.
+const crumbs = computed(() => {
+  const f = focus.value
+  if (!f) return []
+  const folder = f.kind === 'folder' ? f.id.slice(0, -1) : null
+  const out = ancestors(f.kind === 'folder' ? `${folder}/x` : f.id).map(a => ({ id: `${a}/`, name: folderName(a), kind: 'folder' }))
+  if (f.kind === 'note') out.push({ id: f.id, name: noteName(byId.value.get(f.id) || { title: f.id }), kind: 'note' })
+  return out
+})
+function goCrumb(c) {
+  if (c.id === focus.value?.id) return
+  enter(c.id)
+}
+// The brain's branches, as coloured chips: the way in without knowing the right click.
+const branches = computed(() => {
+  const list = [...folderSet.value].filter(f => !f.includes('/')).map(f => ({ id: `${f}/`, name: folderName(f), n: counts.value.get(f) || 0, tint: tintOf(`${f}/x`) }))
+  const order = ['projects', 'udc', 'me', 'tasks', 'topics', 'journal', 'monitors', 'inbox', 'manual']
+  return list.sort((a, b) => (order.indexOf(a.id.slice(0, -1)) + 1 || 99) - (order.indexOf(b.id.slice(0, -1)) + 1 || 99))
+})
+const menu = ref(false)
+const hint = ref((() => { try { return !localStorage.getItem('brain-graph-hint') } catch { return true } })())
+function dismissHint() {
+  hint.value = false
+  try { localStorage.setItem('brain-graph-hint', '1') } catch { /* fine */ }
+}
 function toggleFullscreen() {
   const el = box.value?.parentElement
   if (!el) return
@@ -730,9 +831,10 @@ function recentre() {
 let scheme = null
 onMounted(async () => {
   try {
-    const [sigma, graphology, curve, border, d] = await Promise.all([
-      import('sigma'), import('graphology'), import('@sigma/edge-curve'), import('@sigma/node-border'), get('/graph'),
+    const [sigma, graphology, curve, border, rendering, d] = await Promise.all([
+      import('sigma'), import('graphology'), import('@sigma/edge-curve'), import('@sigma/node-border'), import('sigma/rendering'), get('/graph'),
     ])
+    StraightProgram = rendering.EdgeRectangleProgram
     Sigma = sigma.default
     Graph = graphology.default
     CurveProgram = curve.default
@@ -744,8 +846,6 @@ onMounted(async () => {
       ],
     })
     loadPalette()
-    palette.dim = rgba(palette.label, 0.07)
-    palette.pill = cssColor('bg-elevated')
     data.value = d
     const asked = (route.query.open || '').split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean)
     if (asked.includes('all')) { showGenerated.value = true }
@@ -761,10 +861,11 @@ onMounted(async () => {
       allowInvalidContainer: true,
       defaultNodeType: 'border',
       nodeProgramClasses: { border: BorderProgram },
-      edgeProgramClasses: { curved: CurveProgram },
+      edgeProgramClasses: { curved: CurveProgram, straight: StraightProgram },
       labelColor: { color: palette.label },
-      labelSize: 12.5,
-      labelWeight: '600',
+      labelSize: S().labelSize,
+      labelWeight: S().labelWeight,
+      defaultDrawNodeLabel: drawLabel,
       labelFont: '-apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif',
       labelDensity: 0.9,
       labelGridCellSize: 70,
@@ -811,7 +912,7 @@ onMounted(async () => {
     anim = requestAnimationFrame(loop)
     // Light or dark changed: recolour.
     scheme = window.matchMedia('(prefers-color-scheme: dark)')
-    scheme.onchange = () => { loadPalette(); palette.dim = rgba(palette.label, 0.07); palette.pill = cssColor('bg-elevated'); renderer.setSetting('labelColor', { color: palette.label }); sync(false) }
+    scheme.onchange = () => { loadPalette(); renderer.setSetting('labelColor', { color: palette.label }); sync(false) }
   } catch (e) {
     error.value = e.message
     loading.value = false
@@ -830,36 +931,67 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="graph-view">
+  <div class="graph-view" :class="`style-${styleId}`">
     <div ref="box" class="canvas" />
-    <div class="toolbar">
-      <button v-if="focus" type="button" class="back glass" :title="t('Back to the brain', 'Volver al cerebro')" @click="enter(null)">
-        <Icon name="chevron-left" :size="16" :weight="2.4" /><span class="back-brain">{{ t('Brain', 'Cerebro') }}</span><span class="back-here">{{ focusName }}</span>
-      </button>
+
+    <div class="top">
+      <nav class="crumbs glass">
+        <button type="button" class="crumb root" :class="{ here: !focus }" @click="enter(null)">
+          <Icon name="brain" :size="16" :weight="2" />{{ t('Brain', 'Cerebro') }}
+        </button>
+        <template v-for="c in crumbs" :key="c.id">
+          <Icon name="chevron-right" :size="11" :weight="2.6" class="sep" />
+          <button type="button" class="crumb" :class="{ here: c.id === focus?.id }" @click="goCrumb(c)">{{ c.name }}</button>
+        </template>
+      </nav>
+
       <div class="search glass">
-        <Icon name="magnifyingglass" :size="16" :weight="2.2" class="tertiary" />
+        <Icon name="magnifyingglass" :size="16" :weight="2.2" class="muted" />
         <input v-model="query" type="search" :placeholder="t('Find a note', 'Buscar una nota')" @keydown.enter="suggestions[0] && focusNote(suggestions[0].id)" />
         <div v-if="suggestions.length" class="suggestions glass">
-          <button v-for="s in suggestions" :key="s.id" type="button" @click="focusNote(s.id)">
-            <i :style="{ background: `var(--${tintOf(s.id)})` }" />
-            <span class="s-title">{{ s.label || s.title }}</span>
-            <span class="s-path">{{ s.id }}</span>
+          <button v-for="x in suggestions" :key="x.id" type="button" @click="focusNote(x.id)">
+            <i :style="{ background: `var(--${tintOf(x.id)})` }" />
+            <span class="s-title">{{ x.label || x.title }}</span>
+            <span class="s-path">{{ x.id }}</span>
           </button>
         </div>
       </div>
-      <div class="actions glass">
-        <label class="gen"><span>{{ t('Links', 'Enlaces') }}</span><Toggle :model-value="showLinks" @update:model-value="v => { showLinks = v; renderer?.refresh() }" /></label>
-        <label class="gen"><span>{{ t('Generated', 'Generadas') }}</span><Toggle :model-value="showGenerated" @update:model-value="toggleGenerated" /></label>
-        <button type="button" class="btn btn-plain small" @click="openLevel">{{ t('Open', 'Abrir') }}</button>
-        <button type="button" class="btn btn-plain small" @click="collapseAll">{{ t('Close', 'Cerrar') }}</button>
-        <button type="button" class="icon-btn" :title="t('Centre', 'Centrar')" @click="recentre"><Icon name="location" :size="17" /></button>
-        <button v-if="canFullscreen" type="button" class="icon-btn" :title="fullscreen ? t('Exit full screen', 'Salir de pantalla completa') : t('Full screen', 'Pantalla completa')" @click="toggleFullscreen"><Icon :name="fullscreen ? 'fullscreen-exit' : 'fullscreen'" :size="17" /></button>
+
+      <div class="right">
+        <div class="menu-wrap">
+          <button type="button" class="round glass" :title="t('More', 'Más')" @click="menu = !menu"><Icon name="ellipsis" :size="18" :weight="2.4" /></button>
+          <div v-if="menu" class="menu glass" @click.self="menu = false">
+            <div class="m-row m-style"><span>{{ t('Look', 'Estilo') }}</span>
+              <div class="styles"><button v-for="(v, id) in STYLES" :key="id" type="button" :class="{ on: styleId === id }" @click="setStyle(id)">{{ t(...v.name) }}</button></div>
+            </div>
+            <hr />
+            <label class="m-row"><span>{{ t('Links between notes', 'Enlaces entre notas') }}</span><Toggle :model-value="showLinks" @update:model-value="v => { showLinks = v; renderer?.refresh() }" /></label>
+            <label class="m-row"><span>{{ t('Generated notes', 'Notas generadas') }}</span><Toggle :model-value="showGenerated" @update:model-value="toggleGenerated" /></label>
+            <hr />
+            <button type="button" class="m-row" @click="openLevel(); menu = false"><Icon name="plus" :size="15" />{{ t('Open every branch', 'Abrir todas las ramas') }}</button>
+            <button type="button" class="m-row" @click="collapseAll(); menu = false"><Icon name="minus" :size="15" />{{ t('Close everything', 'Cerrar todo') }}</button>
+            <button type="button" class="m-row" @click="recentre(); menu = false"><Icon name="location" :size="15" />{{ t('Centre the view', 'Centrar la vista') }}</button>
+            <button v-if="canFullscreen" type="button" class="m-row" @click="toggleFullscreen(); menu = false"><Icon :name="fullscreen ? 'fullscreen-exit' : 'fullscreen'" :size="15" />{{ fullscreen ? t('Exit full screen', 'Salir de pantalla completa') : t('Full screen', 'Pantalla completa') }}</button>
+          </div>
+        </div>
       </div>
     </div>
+
+    <nav v-if="!focus" class="legend">
+      <button v-for="b in branches" :key="b.id" type="button" class="chip glass" :title="t('Enter', 'Entrar')" @click="enter(b.id)">
+        <i :style="{ background: `var(--${b.tint})` }" />{{ b.name }}<b>{{ b.n }}</b>
+      </button>
+    </nav>
+
     <div class="zoom glass">
       <button type="button" :title="t('Zoom in', 'Acercar')" @click="zoom(1)">+</button>
       <button type="button" :title="t('Zoom out', 'Alejar')" @click="zoom(-1)">−</button>
     </div>
+
+    <button v-if="hint && !loading" type="button" class="hint glass" @click="dismissHint">
+      {{ t('Drag to turn · click a folder to open it · double-click to enter', 'Arrastra para girar · clic en una carpeta para abrirla · doble clic para entrar') }}
+      <Icon name="xmark" :size="12" :weight="2.6" />
+    </button>
 
     <div v-if="loading" class="centre"><Spinner :size="26" /></div>
     <p v-if="error" class="centre callout danger">{{ error }}</p>
@@ -869,25 +1001,28 @@ onBeforeUnmount(() => {
       <p class="tip-text">{{ tip.text }}</p>
     </div>
 
-    <aside v-if="preview" class="preview glass">
-      <button type="button" class="icon-btn close" @click="preview = null; selected = null; setFocus(null)"><Icon name="xmark" :size="16" :weight="2.4" /></button>
+    <aside v-if="preview" class="preview glass" :style="{ '--tint': `var(--${tintOf(preview.path || 'x')})` }">
+      <button type="button" class="round close" @click="preview = null; selected = null; setFocus(null)"><Icon name="xmark" :size="14" :weight="2.6" /></button>
       <template v-if="preview.loading"><Spinner /></template>
       <p v-else-if="preview.error" class="danger">{{ preview.error }}</p>
       <template v-else>
-        <p class="footnote tertiary mono">{{ preview.path }}</p>
-        <h2 class="title-3">{{ preview.title }}</h2>
+        <p class="p-kicker"><i />{{ (preview.path || '').split('/').slice(0, -1).join(' › ') || t('Brain', 'Cerebro') }}</p>
+        <h2 class="p-title">{{ preview.title }}</h2>
         <p class="p-meta">
-          <span class="badge" :class="SENSITIVITY[preview.meta?.sensitivity || 'normal']?.tint">{{ t(...(SENSITIVITY[preview.meta?.sensitivity || 'normal']?.label || ['Normal', 'Normal'])) }}</span>
+          <span v-if="preview.meta?.type" class="badge gray">{{ preview.meta.type }}</span>
+          <span v-if="(preview.meta?.sensitivity || 'normal') !== 'normal'" class="badge" :class="SENSITIVITY[preview.meta.sensitivity]?.tint">{{ t(...SENSITIVITY[preview.meta.sensitivity].label) }}</span>
           <span v-if="preview.status === 'superseded'" class="badge orange">{{ t('Superseded', 'Superada') }}</span>
-          <span v-if="preview.due" class="badge red">{{ preview.due }}</span>
-          <span v-if="preview.meta?.updated" class="footnote secondary">{{ preview.meta.updated }}</span>
+          <span v-if="preview.meta?.updated" class="p-date">{{ preview.meta.updated }}</span>
         </p>
-        <p class="subheadline secondary p-body">{{ (preview.meta?.summary || preview.body || '').replace(/[#*`>|]/g, '').slice(0, 320) }}</p>
-        <div v-if="preview.links?.length" class="chips"><span class="footnote tertiary">{{ t('Links to', 'Enlaza con') }}</span>
-          <button v-for="l in preview.links.slice(0, 8)" :key="l.path" type="button" class="chip" @click="focusNote(l.path)">{{ l.title }}</button></div>
-        <div v-if="preview.backlinks?.length" class="chips"><span class="footnote tertiary">{{ t('Linked from', 'Enlazada desde') }}</span>
-          <button v-for="l in preview.backlinks.slice(0, 8)" :key="l.path" type="button" class="chip" @click="focusNote(l.path)">{{ l.title }}</button></div>
-        <button type="button" class="btn btn-prominent small" @click="openNote(preview.path)">{{ t('Open note', 'Abrir nota') }}</button>
+        <p class="p-body">{{ (preview.meta?.summary || preview.body || '').replace(/[#*`>|]/g, '').slice(0, 320) }}</p>
+        <div class="p-actions">
+          <button type="button" class="btn btn-prominent small" @click="openNote(preview.path)">{{ t('Read', 'Leer') }}</button>
+          <button v-if="preview.links?.length || preview.backlinks?.length" type="button" class="btn btn-glass small" @click="enter(preview.path)">{{ t('See its links', 'Ver sus enlaces') }}</button>
+        </div>
+        <div v-if="preview.links?.length" class="chips"><span class="c-label">{{ t('Links to', 'Enlaza con') }}</span>
+          <button v-for="l in preview.links.slice(0, 8)" :key="l.path" type="button" class="chip-s" @click="focusNote(l.path)">{{ l.title }}</button></div>
+        <div v-if="preview.backlinks?.length" class="chips"><span class="c-label">{{ t('Linked from', 'Enlazada desde') }}</span>
+          <button v-for="l in preview.backlinks.slice(0, 8)" :key="l.path" type="button" class="chip-s" @click="focusNote(l.path)">{{ l.title }}</button></div>
       </template>
     </aside>
   </div>
@@ -895,57 +1030,91 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .graph-view { position: relative; height: 100%; min-height: 100dvh; overflow: hidden; background: var(--bg); }
-.canvas {
-  position: absolute; inset: 0;
+.canvas { position: absolute; inset: 0; }
+.style-crystal .canvas {
+  background-color: var(--bg);
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--label) 9%, transparent) 1px, transparent 1.2px);
+  background-size: 26px 26px;
+}
+.style-neurons .canvas {
   background:
-    radial-gradient(ellipse at 50% 48%, color-mix(in srgb, var(--purple) 16%, transparent) 0, transparent 42%),
-    radial-gradient(ellipse at 22% 78%, color-mix(in srgb, var(--blue) 7%, transparent) 0, transparent 40%),
-    radial-gradient(ellipse at 80% 20%, color-mix(in srgb, var(--indigo) 7%, transparent) 0, transparent 38%);
+    radial-gradient(ellipse 60% 55% at 50% 50%, color-mix(in srgb, var(--purple) 9%, transparent), transparent 75%),
+    radial-gradient(ellipse 120% 100% at 50% 50%, transparent 55%, color-mix(in srgb, var(--label) 7%, transparent)),
+    var(--bg);
 }
 .canvas.turning { cursor: grabbing !important; }
-/* No backdrop blur over the map: it redraws every frame, so the browser would have to blur what's
-   behind each panel every frame too (measured: the main cost of moving it, worse in full screen).
-   Nearly opaque panels instead. */
-.graph-view .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: color-mix(in srgb, var(--bg-elevated) 90%, transparent); }
-.graph-view .icon-btn { -webkit-backdrop-filter: none; backdrop-filter: none; }
-.zoom { position: absolute; right: 16px; bottom: 16px; z-index: 5; display: flex; flex-direction: column; border-radius: 16px; overflow: hidden; box-shadow: 0 0 0 0.5px var(--separator); }
-.zoom button { width: 40px; height: 38px; font-size: 20px; font-weight: 500; color: var(--label); }
-.zoom button + button { border-top: 0.5px solid var(--separator); }
-.zoom button:hover { background: var(--fill-3); }
-.toolbar { position: absolute; top: 14px; left: 16px; right: 16px; z-index: 5; display: flex; gap: 10px; align-items: flex-start; pointer-events: none; }
-.toolbar > * { pointer-events: auto; }
-.back { display: flex; align-items: center; gap: 7px; height: 40px; padding: 0 16px 0 12px; border-radius: 20px; box-shadow: 0 0 0 0.5px var(--separator); color: var(--accent); font-size: 15px; font-weight: 500; white-space: nowrap; max-width: 46vw; }
-.back-here { color: var(--label-2); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
-.back-here::before { content: '·'; margin-right: 7px; color: var(--label-3); }
-.search { position: relative; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 20px; width: min(360px, 100%); box-shadow: 0 0 0 0.5px var(--separator); }
+/* No backdrop blur over the map: it redraws every frame (measured: the main cost of moving it). */
+.graph-view .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: color-mix(in srgb, var(--bg-elevated) 92%, transparent); box-shadow: 0 0 0 0.5px var(--separator), 0 4px 16px rgba(0, 0, 0, 0.08); }
+.muted { color: var(--label-3); }
+
+.top { position: absolute; top: 14px; left: 16px; right: 16px; z-index: 5; display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: start; pointer-events: none; }
+.top > * { pointer-events: auto; }
+.crumbs { justify-self: start; display: flex; align-items: center; gap: 2px; height: 40px; padding: 0 6px; border-radius: 20px; max-width: 100%; overflow: hidden; white-space: nowrap; }
+.crumb { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 15px; font-size: 14px; font-weight: 500; color: var(--label-2); }
+.crumb:hover { background: var(--fill-3); color: var(--label); }
+.crumb.here { color: var(--label); font-weight: 600; }
+.crumb.root { color: var(--accent); }
+.sep { color: var(--label-3); flex-shrink: 0; }
+.search { position: relative; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 20px; width: min(340px, 34vw); }
 .search input { flex: 1; min-width: 0; border: 0; background: none; font: inherit; font-size: 15px; color: var(--label); outline: none; }
-.suggestions { position: absolute; top: 46px; left: 0; right: 0; border-radius: 16px; padding: 6px; display: flex; flex-direction: column; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18); }
+.suggestions { position: absolute; top: 46px; left: 0; right: 0; border-radius: 16px; padding: 6px; display: flex; flex-direction: column; }
 .suggestions button { display: grid; grid-template-columns: 10px 1fr; column-gap: 9px; align-items: center; padding: 7px 9px; border-radius: 10px; text-align: left; color: var(--label); }
 .suggestions button:hover { background: var(--fill-3); }
 .suggestions i { width: 9px; height: 9px; border-radius: 50%; grid-row: span 2; }
 .s-title { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .s-path { font-size: 11.5px; color: var(--label-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.actions { margin-left: auto; display: flex; gap: 4px; align-items: center; height: 40px; padding: 0 6px 0 14px; border-radius: 20px; box-shadow: 0 0 0 0.5px var(--separator); }
-.gen { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--label-2); margin-right: 6px; }
-.btn.small { height: 30px; padding: 0 10px; font-size: 14px; }
-.actions .icon-btn { width: 32px; height: 32px; }
+.right { justify-self: end; display: flex; gap: 8px; align-items: center; }
+.styles { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--fill-3); }
+.styles button { height: 26px; padding: 0 10px; border-radius: 7px; font-size: 12.5px; font-weight: 500; color: var(--label); }
+.styles button.on { background: var(--bg-elevated); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); font-weight: 600; }
+.round { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; color: var(--label); }
+.menu-wrap { position: relative; }
+.menu { position: absolute; top: 48px; right: 0; width: 260px; padding: 6px; border-radius: 16px; display: flex; flex-direction: column; }
+.menu hr { border: 0; border-top: 0.5px solid var(--separator); margin: 4px 8px; }
+.m-row { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 10px; border-radius: 10px; font-size: 14px; color: var(--label); text-align: left; }
+.m-row span { flex: 1; }
+button.m-row:hover { background: var(--fill-3); }
+
+.legend { position: absolute; left: 16px; bottom: 16px; right: 80px; z-index: 5; display: flex; flex-wrap: wrap; gap: 6px; pointer-events: none; }
+.legend .chip { pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border-radius: 16px; font-size: 13px; font-weight: 500; color: var(--label); transition: transform 0.2s cubic-bezier(0.34, 1.36, 0.64, 1); }
+.legend .chip:hover { transform: translateY(-2px); }
+.legend i { width: 9px; height: 9px; border-radius: 50%; }
+.legend b { font-weight: 500; color: var(--label-3); font-variant-numeric: tabular-nums; }
+.zoom { position: absolute; right: 16px; bottom: 16px; z-index: 5; display: flex; flex-direction: column; border-radius: 16px; overflow: hidden; }
+.zoom button { width: 40px; height: 38px; font-size: 20px; font-weight: 500; color: var(--label); }
+.zoom button + button { border-top: 0.5px solid var(--separator); }
+.zoom button:hover { background: var(--fill-3); }
+.hint { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 16px; font-size: 13px; color: var(--label-2); white-space: nowrap; }
 .centre { position: absolute; inset: 0; display: grid; place-items: center; }
-.tip { position: absolute; z-index: 8; max-width: 280px; padding: 9px 12px; border-radius: 12px; pointer-events: none; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2), 0 0 0 0.5px var(--separator); }
+.tip { position: absolute; z-index: 8; max-width: 280px; padding: 9px 12px; border-radius: 12px; pointer-events: none; }
 .tip-title { font-size: 13.5px; font-weight: 600; color: var(--label); }
 .tip-text { margin-top: 2px; font-size: 12.5px; color: var(--label-2); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-.preview { position: absolute; top: 66px; right: 16px; z-index: 6; width: min(340px, calc(100% - 32px)); max-height: calc(100% - 100px); overflow: auto; padding: 16px 18px; border-radius: 20px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--separator); }
-.preview .close { position: absolute; top: 10px; right: 10px; width: 28px; height: 28px; }
-.preview h2 { padding-right: 26px; }
+
+.preview { position: absolute; top: 66px; right: 16px; z-index: 6; width: min(360px, calc(100% - 32px)); max-height: calc(100% - 130px); overflow: auto; padding: 18px 20px; border-radius: 22px; display: flex; flex-direction: column; gap: 10px; }
+.preview::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 4px; background: var(--tint); }
+.preview .close { position: absolute; top: 12px; right: 12px; width: 28px; height: 28px; background: var(--fill-3); }
+.p-kicker { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--label-2); padding-right: 30px; }
+.p-kicker i { width: 8px; height: 8px; border-radius: 50%; background: var(--tint); flex-shrink: 0; }
+.p-title { font-size: 21px; line-height: 26px; font-weight: 700; color: var(--label); }
 .p-meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.p-body { overflow-wrap: anywhere; }
+.p-date { font-size: 12px; color: var(--label-3); }
+.p-body { font-size: 14.5px; line-height: 1.45; color: var(--label-2); overflow-wrap: anywhere; }
+.p-actions { display: flex; gap: 8px; }
+.btn.small { height: 34px; padding: 0 16px; font-size: 14px; }
 .chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-.chip { padding: 3px 10px; border-radius: 999px; background: var(--fill-3); font-size: 12.5px; color: var(--label); }
-.chip:hover { background: var(--fill-2); }
-.preview .btn { align-self: flex-start; margin-top: 4px; }
-@media (max-width: 820px) {
+.c-label { width: 100%; font-size: 12px; color: var(--label-3); }
+.chip-s { padding: 4px 10px; border-radius: 999px; background: var(--fill-3); font-size: 12.5px; color: var(--label); }
+.chip-s:hover { background: var(--fill-2); }
+@media (max-width: 900px) {
+  .top { grid-template-columns: 1fr auto; }
+  .search { grid-column: 1 / -1; grid-row: 2; width: 100%; }
+}
+@media (max-width: 767px) {
   .graph-view { min-height: calc(100dvh - 84px); }
-  .actions .btn, .gen span { display: none; }
-      .zoom { bottom: 92px; }
-  .preview { top: auto; bottom: 92px; }
+  .legend { bottom: 96px; flex-wrap: nowrap; overflow-x: auto; right: 16px; }
+  .zoom { display: none; }
+  .hint { display: none; }
+  .crumbs { max-width: calc(100vw - 200px); }
+  .preview { top: auto; bottom: 96px; }
 }
 </style>

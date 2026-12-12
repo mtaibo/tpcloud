@@ -1,168 +1,88 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import Icon from '@ui/Icon.vue'
 import Segmented from '@ui/Segmented.vue'
 import Sheet from '@ui/Sheet.vue'
 import Spinner from '@ui/Spinner.vue'
 import { ask, toast } from '@ui/dialog.js'
+import { ago } from '@ui/format.js'
 import { locale, t } from '@ui/i18n.js'
 
 import { get, send } from '../api.js'
 import { tintOf } from '../colors.js'
 import { render } from '../markdown.js'
-import { openNote, route } from '../router.js'
+import { openNote } from '../router.js'
 import { refreshStatus } from '../state.js'
+
+// Tasks, simply (2026-12-12): what's pending grouped by when it's due, one tap to finish it, a line
+// to add one, and at the end what the AI is watching for you (the monitors).
 
 const loading = ref(true)
 const error = ref('')
-const data = ref({ tasks: [], inbox: [], counts: { todo: 0, doing: 0, done: 0, cancelled: 0, open: 0, inbox: 0 }, projects: [] })
+const data = ref({ tasks: [], inbox: [], counts: {}, projects: [] })
+const monitors = ref([])
+const project = ref('all')
+const showDone = ref(false)
+const quick = ref('')
+const adding = ref(false)
+const leaving = reactive(new Set())   // ticked, fading out
 
-const tab = ref(route.query?.tab === 'inbox' ? 'inbox' : route.query?.tab === 'done' ? 'done' : 'open')
-const selectedProject = ref(route.query?.project || 'all')
-const query = ref('')
-const grouped = ref(true)
-const expanded = reactive(new Set(route.query?.open ? [route.query.open] : []))
-const busyPath = ref('')
+const open = computed(() => data.value.tasks.filter(x => x.state === 'todo' || x.state === 'doing'))
+const done = computed(() => data.value.tasks.filter(x => x.state === 'done').sort((a, b) => (b.closed || '').localeCompare(a.closed || '')).slice(0, 15))
 
-// Quick capture into tasks/inbox/
-const captureText = ref('')
-const capturing = ref(false)
-
-// Task editor / creation sheet
-const sheetOpen = ref(false)
-const saving = ref(false)
-const form = reactive({
-  path: '',
-  version: '',
-  inbox_note: '',
-  title: '',
-  project: '',
-  priority: 'normal',
-  state: 'todo',
-  due: '',
-  summary: '',
-  body: '',
-})
-
-const tabOptions = computed(() => {
-  const c = data.value.counts || {}
-  return [
-    { value: 'open', label: `${t('Pending', 'Pendientes')} (${c.open || 0})` },
-    { value: 'inbox', label: `${t('AI Inbox', 'Inbox IA')} (${c.inbox || 0})` },
-    { value: 'done', label: `${t('Done', 'Hechas')} (${(c.done || 0) + (c.cancelled || 0)})` },
-  ]
-})
-
-const priorityOptions = computed(() => [
-  { value: 'urgent', label: t('Urgent', 'Urgente') },
-  { value: 'high', label: t('High', 'Alta') },
-  { value: 'normal', label: t('Normal', 'Normal') },
-  { value: 'low', label: t('Low', 'Baja') },
-])
-
-const stateOptions = computed(() => [
-  { value: 'todo', label: t('To do', 'Pendiente') },
-  { value: 'doing', label: t('In progress', 'En curso') },
-  { value: 'done', label: t('Done', 'Hecha') },
-])
-
-const PRIORITY_META = {
-  urgent: { label: ['Urgent', 'Urgente'], tint: 'red' },
-  high: { label: ['High', 'Alta'], tint: 'orange' },
-  normal: { label: ['Normal', 'Normal'], tint: 'purple' },
-  low: { label: ['Low', 'Baja'], tint: 'gray' },
-}
-
-const projectGroups = computed(() => {
-  const list = data.value.projects || []
-  const byKind = {
-    projects: { label: t('Projects', 'Proyectos'), items: [] },
-    udc: { label: t('University', 'Universidad'), items: [] },
-    me: { label: t('Personal', 'Personal'), items: [] },
-    topics: { label: t('Topics', 'Temas'), items: [] },
+const projects = computed(() => {
+  const m = new Map()
+  for (const x of open.value) {
+    const id = x.project || '_none'
+    const p = m.get(id) || { id, title: x.project ? (x.project_title || x.project.split('/').pop()) : t('General', 'General'), n: 0, tint: x.project ? tintOf(`${x.project}/x`) : 'gray' }
+    p.n++
+    m.set(id, p)
   }
-  for (const p of list) {
-    if (byKind[p.kind]) byKind[p.kind].items.push(p)
-  }
-  return Object.values(byKind).filter(g => g.items.length)
+  return [...m.values()].sort((a, b) => b.n - a.n)
 })
 
-const tasksInTab = computed(() => {
-  const all = data.value.tasks || []
-  if (tab.value === 'done') return all.filter(x => x.state === 'done' || x.state === 'cancelled')
-  return all.filter(x => x.state === 'todo' || x.state === 'doing')
-})
+const visible = computed(() => open.value.filter(x => project.value === 'all' || (x.project || '_none') === project.value))
 
-const projectFilters = computed(() => {
-  const map = new Map()
-  let unlinked = 0
-  for (const item of tasksInTab.value) {
-    if (!item.project) {
-      unlinked += 1
-      continue
-    }
-    const existing = map.get(item.project)
-    if (existing) existing.count += 1
-    else map.set(item.project, { id: item.project, title: item.project_title || item.project.split('/').pop(), count: 1, tint: tintOf(`${item.project}/x`) })
-  }
-  const list = [...map.values()].sort((a, b) => b.count - a.count || a.title.localeCompare(b.title))
-  if (unlinked) list.push({ id: '_none', title: t('General', 'General'), count: unlinked, tint: 'gray' })
-  return list
-})
-
-const filteredTasks = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  return tasksInTab.value.filter(item => {
-    if (selectedProject.value === '_none' && item.project) return false
-    if (selectedProject.value !== 'all' && selectedProject.value !== '_none' && item.project !== selectedProject.value) return false
-    if (!q) return true
-    return (
-      item.title.toLowerCase().includes(q)
-      || (item.summary || '').toLowerCase().includes(q)
-      || (item.project_title || '').toLowerCase().includes(q)
-      || (item.body || '').toLowerCase().includes(q)
-    )
-  })
-})
-
-const groupedTasks = computed(() => {
-  const map = new Map()
-  for (const item of filteredTasks.value) {
-    const key = item.project || '_none'
-    if (!map.has(key)) {
-      map.set(key, {
-        id: key,
-        title: item.project ? (item.project_title || item.project.split('/').pop()) : t('General', 'General'),
-        note: item.project_note || null,
-        tint: item.project ? tintOf(`${item.project}/x`) : 'gray',
-        items: [],
-      })
-    }
-    map.get(key).items.push(item)
-  }
-  return [...map.values()]
-})
-
+// Whole days from today to `day` (both as local dates): 0 today, 1 tomorrow, -1 yesterday.
 function daysTo(day) {
-  const ms = new Date(`${day}T23:59:59`).getTime() - Date.now()
-  return Math.ceil(ms / 86400000)
+  const now = new Date()
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+  const [y, m, d] = day.split('-').map(Number)
+  return Math.round((Date.UTC(y, m - 1, d) - today) / 86400000)
 }
-function dueLabel(day) {
+const groups = computed(() => {
+  const g = [
+    { id: 'overdue', name: t('Overdue', 'Vencidas'), tint: 'red', items: [] },
+    { id: 'today', name: t('Today', 'Hoy'), tint: 'orange', items: [] },
+    { id: 'week', name: t('Next 7 days', 'Próximos 7 días'), tint: 'blue', items: [] },
+    { id: 'later', name: t('Later', 'Más adelante'), tint: 'indigo', items: [] },
+    { id: 'none', name: t('No date', 'Sin fecha'), tint: 'gray', items: [] },
+  ]
+  const rank = { urgent: 0, high: 1, normal: 2, low: 3 }
+  for (const x of visible.value) {
+    const n = x.due ? daysTo(x.due) : null
+    const i = n === null ? 4 : n < 0 ? 0 : n === 0 ? 1 : n <= 7 ? 2 : 3
+    g[i].items.push(x)
+  }
+  for (const s of g) s.items.sort((a, b) => (a.state === 'doing' ? -1 : 0) - (b.state === 'doing' ? -1 : 0) || (a.due || '9').localeCompare(b.due || '9') || rank[a.priority] - rank[b.priority])
+  return g.filter(s => s.items.length)
+})
+
+function dueText(day) {
   const n = daysTo(day)
-  if (n < 0) return t('overdue', 'vencida')
+  if (n < -1) return t(`${-n} days late`, `hace ${-n} días`)
+  if (n === -1) return t('yesterday', 'ayer')
   if (n === 0) return t('today', 'hoy')
   if (n === 1) return t('tomorrow', 'mañana')
-  const fmt = new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short' }).format(new Date(`${day}T12:00`))
-  return n <= 7 ? `${fmt} · ${t(`in ${n}d`, `en ${n}d`)}` : fmt
-}
-function dueTint(day) {
-  const n = daysTo(day)
-  return n <= 1 ? 'red' : n <= 5 ? 'orange' : 'green'
+  if (n <= 6) return new Intl.DateTimeFormat(locale(), { weekday: 'long' }).format(new Date(`${day}T12:00`))
+  return new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short' }).format(new Date(`${day}T12:00`))
 }
 
 async function load() {
   try {
-    data.value = await get('/tasks')
+    const [tasks, mons] = await Promise.all([get('/tasks'), get('/monitors').catch(() => [])])
+    data.value = tasks
+    monitors.value = mons
     error.value = ''
   } catch (e) {
     error.value = e.message
@@ -171,676 +91,262 @@ async function load() {
   }
 }
 
-async function submitCapture() {
-  const text = captureText.value.trim()
-  if (!text || capturing.value) return
-  capturing.value = true
+async function tick(x) {
+  if (leaving.has(x.path)) return
+  leaving.add(x.path)
   try {
-    await send('POST', '/tasks/inbox', { text })
-    captureText.value = ''
-    toast(t('Saved to the AI task inbox', 'Guardado en el Inbox IA de tareas'))
-    await Promise.all([load(), refreshStatus()])
+    await send('PATCH', '/tasks', { path: x.path, state: 'done', version: x.version })
+    setTimeout(async () => { await load(); leaving.delete(x.path); refreshStatus() }, 450)
   } catch (e) {
+    leaving.delete(x.path)
     toast(e.message, 'warning')
-  } finally {
-    capturing.value = false
   }
 }
-
-function onCaptureKey(e) {
-  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-    e.preventDefault()
-    submitCapture()
-  }
-}
-
-async function toggleDone(task) {
-  if (busyPath.value) return
-  busyPath.value = task.path
-  const next = task.state === 'done' ? 'todo' : 'done'
+async function reopen(x) {
   try {
-    await send('PATCH', '/tasks', { path: task.path, state: next, version: task.version })
-    toast(next === 'done' ? t('Task completed', 'Tarea completada') : t('Reopened', 'Reabierta'))
-    await Promise.all([load(), refreshStatus()])
-  } catch (e) {
-    toast(e.message, 'warning')
-  } finally {
-    busyPath.value = ''
-  }
+    await send('PATCH', '/tasks', { path: x.path, state: 'todo', version: x.version })
+    await load()
+    refreshStatus()
+  } catch (e) { toast(e.message, 'warning') }
 }
 
-async function toggleDoing(task) {
-  if (busyPath.value) return
-  busyPath.value = task.path
-  const next = task.state === 'doing' ? 'todo' : 'doing'
+async function addQuick() {
+  const title = quick.value.trim()
+  if (!title || adding.value) return
+  adding.value = true
   try {
-    await send('PATCH', '/tasks', { path: task.path, state: next, version: task.version })
-    await Promise.all([load(), refreshStatus()])
-  } catch (e) {
-    toast(e.message, 'warning')
-  } finally {
-    busyPath.value = ''
-  }
+    await send('POST', '/tasks', { title, project: project.value !== 'all' && project.value !== '_none' ? project.value : null })
+    quick.value = ''
+    await load()
+    refreshStatus()
+  } catch (e) { toast(e.message, 'warning') } finally { adding.value = false }
 }
 
-function toggleExpand(path) {
-  if (expanded.has(path)) expanded.delete(path)
-  else expanded.add(path)
+// One task, opened.
+const sheet = ref(false)
+const saving = ref(false)
+const form = reactive({ path: '', version: '', inbox_note: '', title: '', project: '', priority: 'normal', state: 'todo', due: '', body: '' })
+const priorityOptions = computed(() => [
+  { value: 'urgent', label: t('Urgent', 'Urgente') }, { value: 'high', label: t('High', 'Alta') },
+  { value: 'normal', label: t('Normal', 'Normal') }, { value: 'low', label: t('Low', 'Baja') },
+])
+const stateOptions = computed(() => [
+  { value: 'todo', label: t('To do', 'Pendiente') }, { value: 'doing', label: t('Doing', 'En curso') }, { value: 'done', label: t('Done', 'Hecha') },
+])
+const allProjects = computed(() => data.value.projects || [])
+function edit(x, capture = false) {
+  Object.assign(form, capture
+    ? { path: '', version: '', inbox_note: x.path, title: x.title, project: '', priority: 'normal', state: 'todo', due: '', body: x.body || '' }
+    : { path: x.path, version: x.version, inbox_note: '', title: x.title, project: x.project || '', priority: x.priority || 'normal', state: x.state === 'cancelled' ? 'done' : x.state, due: x.due || '', body: x.body || '' })
+  sheet.value = true
 }
-
-function openNew(fromCapture = null) {
-  form.path = ''
-  form.version = ''
-  form.inbox_note = fromCapture?.path || ''
-  form.title = fromCapture?.title || ''
-  form.project = selectedProject.value !== 'all' && selectedProject.value !== '_none' ? selectedProject.value : ''
-  form.priority = 'normal'
-  form.state = 'todo'
-  form.due = ''
-  form.summary = fromCapture?.summary || ''
-  form.body = fromCapture?.body || ''
-  sheetOpen.value = true
-}
-
-function openEdit(task) {
-  form.path = task.path
-  form.version = task.version
-  form.inbox_note = ''
-  form.title = task.title
-  form.project = task.project || ''
-  form.priority = task.priority || 'normal'
-  form.state = task.state === 'cancelled' ? 'done' : (task.state || 'todo')
-  form.due = task.due || ''
-  form.summary = task.summary || ''
-  form.body = task.body || ''
-  sheetOpen.value = true
-}
-
-async function saveForm() {
-  if (!form.title.trim() || saving.value) return
+async function save() {
+  if (!form.title.trim()) return
   saving.value = true
+  const body = { title: form.title.trim(), project: form.project || null, priority: form.priority, state: form.state, due: form.due || null, body: form.body }
   try {
-    if (form.path) {
-      await send('PATCH', '/tasks', {
-        path: form.path,
-        version: form.version,
-        title: form.title.trim(),
-        project: form.project || null,
-        priority: form.priority,
-        state: form.state,
-        due: form.due || null,
-        summary: form.summary.trim(),
-        body: form.body,
-      })
-      toast(t('Task updated', 'Tarea actualizada'))
-    } else {
-      await send('POST', '/tasks', {
-        title: form.title.trim(),
-        project: form.project || null,
-        priority: form.priority,
-        state: form.state,
-        due: form.due || null,
-        summary: form.summary.trim() || null,
-        body: form.body,
-        inbox_note: form.inbox_note || null,
-      })
-      toast(form.inbox_note ? t('Converted into a task', 'Convertida en tarea') : t('Task created', 'Tarea creada'))
-    }
-    sheetOpen.value = false
-    await Promise.all([load(), refreshStatus()])
-  } catch (e) {
-    toast(e.message, 'warning')
-  } finally {
-    saving.value = false
-  }
+    if (form.path) await send('PATCH', '/tasks', { path: form.path, version: form.version, ...body })
+    else await send('POST', '/tasks', { ...body, inbox_note: form.inbox_note || null })
+    sheet.value = false
+    await load()
+    refreshStatus()
+  } catch (e) { toast(e.message, 'warning') } finally { saving.value = false }
 }
-
-async function removeNote(item, isInbox = false) {
-  const ok = await ask({
-    title: isInbox ? t('Delete capture?', '¿Borrar captura?') : t('Delete task?', '¿Borrar tarea?'),
-    message: t('It stays in git history and can be restored from Notes.', 'Se conserva en el historial git y se puede restaurar.'),
-    confirm: t('Delete', 'Borrar'),
-    destructive: true,
-  })
-  if (!ok) return
+async function remove(x) {
+  if (!(await ask({ title: t('Delete?', '¿Borrar?'), message: t('It stays in the history.', 'Se queda en el historial.'), confirm: t('Delete', 'Borrar'), destructive: true }))) return
   try {
-    await send('DELETE', `/note?path=${encodeURIComponent(item.path)}&version=${encodeURIComponent(item.version)}`)
-    expanded.delete(item.path)
-    toast(t('Deleted', 'Borrada'))
-    await Promise.all([load(), refreshStatus()])
-  } catch (e) {
-    toast(e.message, 'warning')
-  }
+    await send('DELETE', `/note?path=${encodeURIComponent(x.path)}&version=${encodeURIComponent(x.version)}`)
+    sheet.value = false
+    await load()
+    refreshStatus()
+  } catch (e) { toast(e.message, 'warning') }
 }
-
-async function copyAiPrompt() {
-  const prompt = t(
-    'Review the raw captures in `tasks/inbox/` of my Brain (call `tasks`), turn each one into a well-explained task in `tasks/` with `save_task` linked to the right project/branch (and set priority/due only if clear), and remove the processed capture with `inbox_note`.',
-    'Revisa las capturas pendientes en `tasks/inbox/` de mi Brain (usa `tasks`), convierte cada una en una tarea bien explicada en `tasks/` con `save_task` enlazada a su proyecto/rama correspondiente (pon prioridad y fecha solo si procede) y elimina la captura procesada con `inbox_note`.'
-  )
-  try {
-    await navigator.clipboard.writeText(prompt)
-    toast(t('Prompt copied for any AI', 'Prompt copiado para cualquier IA'))
-  } catch {
-    toast(prompt)
-  }
-}
-
 function onBodyClick(e) {
   const a = e.target.closest('a[data-note]')
   if (!a) return
   e.preventDefault()
-  const refNote = decodeURIComponent(a.getAttribute('data-note') || '')
-  if (refNote) openNote(refNote)
+  openNote(decodeURIComponent(a.getAttribute('data-note')))
 }
 
-watch(tab, () => {
-  selectedProject.value = 'all'
-})
+const checked = m => m.last_checked ? ago(new Date(m.last_checked.replace(' ', 'T')).getTime()) : t('never', 'nunca')
 
 onMounted(load)
 </script>
 
 <template>
-  <div class="tasks-page">
+  <div class="page tasks">
     <header class="head">
-      <div>
-        <h1 class="large-title">{{ t('Tasks', 'Tareas') }}</h1>
-        <p class="subheadline secondary">
-          {{ t('Actionable reminders linked to your projects, plus a raw inbox for AIs to sort.', 'Recordatorios y tareas enlazadas a tus proyectos, más un inbox libre para que una IA las organice.') }}
-        </p>
-      </div>
-      <button type="button" class="btn btn-prominent add-btn" @click="openNew()">
-        <Icon name="plus" :size="18" :weight="2.4" />
-        <span>{{ t('New task', 'Nueva tarea') }}</span>
-      </button>
+      <h1 class="large-title">{{ t('Tasks', 'Tareas') }}</h1>
+      <p class="subheadline secondary">{{ open.length ? t(`${open.length} pending`, `${open.length} pendientes`) : t('All clear', 'Todo al día') }}</p>
     </header>
 
-    <!-- Quick capture bar -> tasks/inbox/ -->
-    <section class="capture card">
-      <div class="cap-top">
-        <span class="cap-badge"><Icon name="tray" :size="15" :weight="2.1" />{{ t('Quick capture → AI Inbox', 'Captura rápida → Inbox IA') }}</span>
-        <button
-          v-if="data.counts.inbox"
-          type="button"
-          class="cap-waiting"
-          @click="tab = 'inbox'"
-        >
-          {{ t(`${data.counts.inbox} waiting for AI`, `${data.counts.inbox} sin procesar por IA`) }}
-          <Icon name="chevron-right" :size="13" :weight="2.2" />
-        </button>
-      </div>
-      <div class="cap-row">
-        <textarea
-          v-model="captureText"
-          rows="2"
-          :placeholder="t('Write anything quickly in plain text… an AI will later turn it into a proper task linked to the right project.', 'Escribe algo rápido en texto libre… luego una IA lo procesará y lo meterá bien como tarea en su proyecto.')"
-          @keydown="onCaptureKey"
-        />
-        <button
-          type="button"
-          class="btn btn-prominent cap-send"
-          :disabled="!captureText.trim() || capturing"
-          @click="submitCapture"
-        >
-          <Spinner v-if="capturing" :size="16" style="color: #fff" />
-          <template v-else>{{ t('Add to inbox', 'Al inbox') }}</template>
-        </button>
-      </div>
-      <p class="cap-hint">{{ t('Saved in tasks/inbox/ · Press ⌘+Enter to save fast', 'Se guarda en tasks/inbox/ · Pulsa ⌘+Enter para guardar rápido') }}</p>
-    </section>
+    <form class="quick" @submit.prevent="addQuick">
+      <span class="quick-plus"><Icon name="plus" :size="16" :weight="2.6" /></span>
+      <input v-model="quick" :placeholder="t('Add a task…', 'Añadir una tarea…')" :disabled="adding" />
+      <button v-if="quick.trim()" type="submit" class="btn btn-prominent small">{{ t('Add', 'Añadir') }}</button>
+    </form>
 
-    <!-- Tabs -->
-    <div class="bar">
-      <Segmented v-model="tab" :options="tabOptions" class="seg" />
-    </div>
+    <nav v-if="projects.length > 1" class="chips">
+      <button type="button" class="chip" :class="{ on: project === 'all' }" @click="project = 'all'">{{ t('All', 'Todas') }} <b>{{ open.length }}</b></button>
+      <button v-for="p in projects" :key="p.id" type="button" class="chip" :class="{ on: project === p.id }" @click="project = project === p.id ? 'all' : p.id">
+        <i :style="{ background: `var(--${p.tint})` }" />{{ p.title }} <b>{{ p.n }}</b>
+      </button>
+    </nav>
 
     <p v-if="error" class="callout danger">{{ error }}</p>
     <div v-if="loading" class="loading"><Spinner :size="24" /></div>
 
-    <!-- INBOX TAB -->
-    <section v-else-if="tab === 'inbox'" class="inbox-view">
-      <div class="inbox-banner">
-        <div class="ib-text">
-          <h2>{{ t('Waiting for an AI to process', 'Pendiente de procesar por una IA') }}</h2>
-          <p>
-            {{ t(
-              'Anything you write here lives in tasks/inbox/ as plain Markdown. Any AI connected to Brain sees it automatically in overview/tasks and turns it into a well-explained task linked to its project.',
-              'Todo lo que escribes aquí vive en tasks/inbox/ como texto plano. Cualquier IA conectada a Brain lo ve al instante en overview/tasks y lo convierte en una tarea bien explicada enlazada a su proyecto.'
-            ) }}
-          </p>
+    <template v-else>
+      <section v-if="data.inbox.length" class="group">
+        <h2 class="g-head"><span class="g-dot" style="background: var(--yellow)" />{{ t('Captured, to sort', 'Capturas por ordenar') }}<span class="g-n">{{ data.inbox.length }}</span></h2>
+        <div class="card">
+          <div v-for="c in data.inbox" :key="c.path" class="row capture">
+            <Icon name="tray" :size="18" class="tertiary" />
+            <div class="r-main"><p class="r-title">{{ c.title }}</p><p class="r-sub">{{ ago(new Date(c.created).getTime()) }}</p></div>
+            <button type="button" class="btn btn-bordered small" @click="edit(c, true)">{{ t('Make a task', 'Hacer tarea') }}</button>
+          </div>
         </div>
-        <button type="button" class="btn btn-bordered small copy-btn" @click="copyAiPrompt">
-          <Icon name="copy" :size="15" :weight="2" />
-          <span>{{ t('Copy AI prompt', 'Copiar prompt para IA') }}</span>
+      </section>
+
+      <section v-for="g in groups" :key="g.id" class="group">
+        <h2 class="g-head"><span class="g-dot" :style="{ background: `var(--${g.tint})` }" />{{ g.name }}<span class="g-n">{{ g.items.length }}</span></h2>
+        <div class="card">
+          <div v-for="x in g.items" :key="x.path" class="row" :class="{ leaving: leaving.has(x.path) }" @click="edit(x)">
+            <button type="button" class="check" :class="[x.priority, { on: leaving.has(x.path) }]" :title="t('Done', 'Hecha')" @click.stop="tick(x)">
+              <Icon v-if="leaving.has(x.path)" name="checkmark" :size="13" :weight="3" />
+            </button>
+            <div class="r-main">
+              <p class="r-title">
+                <span v-if="x.state === 'doing'" class="doing">{{ t('Doing', 'En curso') }}</span>
+                <Icon v-if="x.priority === 'urgent' || x.priority === 'high'" name="flag" :size="13" :weight="2.4" :class="x.priority" />
+                {{ x.title }}
+              </p>
+              <p class="r-sub">
+                <span v-if="x.project" class="r-proj"><i :style="{ background: `var(--${tintOf(`${x.project}/x`)})` }" />{{ x.project_title || x.project.split('/').pop() }}</span>
+                <span v-if="x.due" class="r-due" :class="g.id">{{ dueText(x.due) }}</span>
+              </p>
+            </div>
+            <Icon name="chevron-right" :size="14" :weight="2.4" class="chev" />
+          </div>
+        </div>
+      </section>
+
+      <div v-if="!groups.length && !data.inbox.length" class="empty">
+        <Icon name="check-circle" :size="44" />
+        <p>{{ t('Nothing pending. Enjoy it.', 'Nada pendiente. Disfrútalo.') }}</p>
+      </div>
+
+      <section v-if="done.length" class="group">
+        <button type="button" class="g-head toggle" @click="showDone = !showDone">
+          <Icon :name="showDone ? 'chevron-down' : 'chevron-right'" :size="13" :weight="2.6" />{{ t('Done lately', 'Hechas hace poco') }}<span class="g-n">{{ done.length }}</span>
         </button>
-      </div>
-
-      <div v-if="!data.inbox.length" class="empty">
-        <Icon name="tray" :size="40" />
-        <p>{{ t('Task inbox is empty. Everything has been processed.', 'El inbox de tareas está vacío. Todo está procesado.') }}</p>
-      </div>
-
-      <article v-for="cap in data.inbox" :key="cap.path" class="card inbox-card">
-        <div class="ic-head">
-          <span class="ic-dot" />
-          <h3>{{ cap.title }}</h3>
-          <span class="ic-date">{{ cap.created || cap.updated }}</span>
-        </div>
-        <p class="ic-body">{{ cap.body || cap.summary }}</p>
-        <div class="ic-actions">
-          <button type="button" class="btn btn-bordered small" @click="openNew(cap)">
-            <Icon name="check-circle" :size="14" :weight="2.1" />
-            <span>{{ t('Convert to task', 'Convertir a tarea') }}</span>
-          </button>
-          <button type="button" class="btn btn-plain small" @click="openNote(cap.path)">
-            {{ t('Open note', 'Abrir nota') }}
-          </button>
-          <button type="button" class="btn btn-plain small danger" @click="removeNote(cap, true)">
-            {{ t('Delete', 'Borrar') }}
-          </button>
-        </div>
-      </article>
-    </section>
-
-    <!-- TASKS TAB (open / done) -->
-    <section v-else class="tasks-view">
-      <!-- Project filter pills + search/group controls -->
-      <div class="controls">
-        <div class="chips">
-          <button
-            type="button"
-            class="chip"
-            :class="{ active: selectedProject === 'all' }"
-            @click="selectedProject = 'all'"
-          >
-            {{ t('All', 'Todas') }}
-            <small>{{ tasksInTab.length }}</small>
-          </button>
-          <button
-            v-for="p in projectFilters"
-            :key="p.id"
-            type="button"
-            class="chip"
-            :class="{ active: selectedProject === p.id }"
-            @click="selectedProject = p.id"
-          >
-            <i :style="{ background: `var(--${p.tint})` }" />
-            <span>{{ p.title }}</span>
-            <small>{{ p.count }}</small>
-          </button>
-        </div>
-
-        <div class="sub-controls">
-          <label class="filter-search">
-            <Icon name="magnifyingglass" :size="15" :weight="2.1" class="tertiary" />
-            <input v-model="query" type="search" :placeholder="t('Filter tasks…', 'Filtrar tareas…')" />
-          </label>
-          <button
-            type="button"
-            class="group-toggle"
-            :class="{ active: grouped }"
-            @click="grouped = !grouped"
-          >
-            <Icon :name="grouped ? 'folder' : 'list'" :size="15" :weight="2" />
-            <span>{{ grouped ? t('By project', 'Por proyecto') : t('Flat list', 'Lista única') }}</span>
-          </button>
-        </div>
-      </div>
-
-      <div v-if="!filteredTasks.length" class="empty">
-        <Icon name="check-circle" :size="40" />
-        <p v-if="tab === 'open'">{{ t('Nothing pending here. Enjoy the calm.', 'No hay nada pendiente aquí.') }}</p>
-        <p v-else>{{ t('No completed tasks yet.', 'Aún no hay tareas completadas.') }}</p>
-      </div>
-
-      <!-- Grouped by project -->
-      <template v-else-if="grouped && selectedProject === 'all'">
-        <div v-for="grp in groupedTasks" :key="grp.id" class="group-block">
-          <div class="group-head">
-            <i :style="{ background: `var(--${grp.tint})` }" />
-            <h2>{{ grp.title }}</h2>
-            <span class="group-count">{{ grp.items.length }}</span>
-            <button v-if="grp.note" type="button" class="group-link" @click="openNote(grp.note)">
-              {{ t('Open project', 'Abrir proyecto') }}
-              <Icon name="chevron-right" :size="13" :weight="2.2" />
-            </button>
-          </div>
-
-          <div class="task-list card">
-            <div v-for="task in grp.items" :key="task.path" class="task-row" :class="{ isDone: task.state === 'done', isOpen: expanded.has(task.path) }">
-              <div class="task-main">
-                <button
-                  type="button"
-                  class="check"
-                  :class="[task.priority, { checked: task.state === 'done' }]"
-                  :disabled="busyPath === task.path"
-                  :aria-label="task.state === 'done' ? t('Reopen task', 'Reabrir tarea') : t('Complete task', 'Completar tarea')"
-                  @click.stop="toggleDone(task)"
-                >
-                  <Icon v-if="task.state === 'done'" name="checkmark" :size="13" :weight="3" />
-                </button>
-
-                <button type="button" class="task-content" @click="toggleExpand(task.path)">
-                  <div class="task-title-line">
-                    <span class="task-title">{{ task.title }}</span>
-                    <span v-if="task.state === 'doing'" class="tag-pill doing">{{ t('In progress', 'En curso') }}</span>
-                    <span v-if="task.priority === 'urgent' || task.priority === 'high'" class="tag-pill" :class="PRIORITY_META[task.priority].tint">
-                      {{ t(...PRIORITY_META[task.priority].label) }}
-                    </span>
-                    <span v-if="task.due" class="tag-pill" :class="task.state === 'done' ? 'gray' : dueTint(task.due)">
-                      <Icon name="calendar" :size="11" :weight="2.2" />
-                      {{ dueLabel(task.due) }}
-                    </span>
-                  </div>
-                  <p v-if="task.summary" class="task-summary">{{ task.summary }}</p>
-                </button>
-
-                <button type="button" class="expand-btn" @click="toggleExpand(task.path)">
-                  <Icon :name="expanded.has(task.path) ? 'chevron-up' : 'chevron-down'" :size="15" :weight="2.2" />
-                </button>
-              </div>
-
-              <div v-if="expanded.has(task.path)" class="task-detail">
-                <div class="md" v-html="render(task.body || task.summary || '')" @click="onBodyClick" />
-                <div class="detail-actions">
-                  <button v-if="task.state !== 'done'" type="button" class="btn btn-bordered small" @click="toggleDoing(task)">
-                    {{ task.state === 'doing' ? t('Move to pending', 'Pasar a pendiente') : t('Mark in progress', 'Marcar en curso') }}
-                  </button>
-                  <button type="button" class="btn btn-bordered small" @click="openEdit(task)">
-                    <Icon name="pencil" :size="13" :weight="2" />
-                    <span>{{ t('Edit', 'Editar') }}</span>
-                  </button>
-                  <button type="button" class="btn btn-plain small" @click="openNote(task.path)">
-                    {{ t('Open note', 'Abrir nota') }}
-                  </button>
-                  <button v-if="task.project_note" type="button" class="btn btn-plain small" @click="openNote(task.project_note)">
-                    {{ task.project_title }}
-                  </button>
-                  <button type="button" class="btn btn-plain small danger" @click="removeNote(task)">
-                    {{ t('Delete', 'Borrar') }}
-                  </button>
-                </div>
-              </div>
-            </div>
+        <div v-if="showDone" class="card">
+          <div v-for="x in done" :key="x.path" class="row done-row">
+            <button type="button" class="check on" :title="t('Reopen', 'Reabrir')" @click="reopen(x)"><Icon name="checkmark" :size="13" :weight="3" /></button>
+            <div class="r-main"><p class="r-title">{{ x.title }}</p><p class="r-sub">{{ x.closed }}</p></div>
           </div>
         </div>
-      </template>
+      </section>
 
-      <!-- Flat list (when ungrouped or filtered to a single project) -->
-      <div v-else class="task-list card">
-        <div v-for="task in filteredTasks" :key="task.path" class="task-row" :class="{ isDone: task.state === 'done', isOpen: expanded.has(task.path) }">
-          <div class="task-main">
-            <button
-              type="button"
-              class="check"
-              :class="[task.priority, { checked: task.state === 'done' }]"
-              :disabled="busyPath === task.path"
-              :aria-label="task.state === 'done' ? t('Reopen task', 'Reabrir tarea') : t('Complete task', 'Completar tarea')"
-              @click.stop="toggleDone(task)"
-            >
-              <Icon v-if="task.state === 'done'" name="checkmark" :size="13" :weight="3" />
-            </button>
-
-            <button type="button" class="task-content" @click="toggleExpand(task.path)">
-              <div class="task-title-line">
-                <span class="task-title">{{ task.title }}</span>
-                <span v-if="task.state === 'doing'" class="tag-pill doing">{{ t('In progress', 'En curso') }}</span>
-                <span v-if="task.priority === 'urgent' || task.priority === 'high'" class="tag-pill" :class="PRIORITY_META[task.priority].tint">
-                  {{ t(...PRIORITY_META[task.priority].label) }}
-                </span>
-                <span v-if="task.due" class="tag-pill" :class="task.state === 'done' ? 'gray' : dueTint(task.due)">
-                  <Icon name="calendar" :size="11" :weight="2.2" />
-                  {{ dueLabel(task.due) }}
-                </span>
-                <span
-                  v-if="task.project"
-                  class="proj-pill"
-                  @click.stop="task.project_note && openNote(task.project_note)"
-                >
-                  <i :style="{ background: `var(--${tintOf(task.project + '/x')})` }" />
-                  {{ task.project_title || task.project }}
-                </span>
-              </div>
-              <p v-if="task.summary" class="task-summary">{{ task.summary }}</p>
-            </button>
-
-            <button type="button" class="expand-btn" @click="toggleExpand(task.path)">
-              <Icon :name="expanded.has(task.path) ? 'chevron-up' : 'chevron-down'" :size="15" :weight="2.2" />
-            </button>
-          </div>
-
-          <div v-if="expanded.has(task.path)" class="task-detail">
-            <div class="md" v-html="render(task.body || task.summary || '')" @click="onBodyClick" />
-            <div class="detail-actions">
-              <button v-if="task.state !== 'done'" type="button" class="btn btn-bordered small" @click="toggleDoing(task)">
-                {{ task.state === 'doing' ? t('Move to pending', 'Pasar a pendiente') : t('Mark in progress', 'Marcar en curso') }}
-              </button>
-              <button type="button" class="btn btn-bordered small" @click="openEdit(task)">
-                <Icon name="pencil" :size="13" :weight="2" />
-                <span>{{ t('Edit', 'Editar') }}</span>
-              </button>
-              <button type="button" class="btn btn-plain small" @click="openNote(task.path)">
-                {{ t('Open note', 'Abrir nota') }}
-              </button>
-              <button v-if="task.project_note" type="button" class="btn btn-plain small" @click="openNote(task.project_note)">
-                {{ task.project_title }}
-              </button>
-              <button type="button" class="btn btn-plain small danger" @click="removeNote(task)">
-                {{ t('Delete', 'Borrar') }}
-              </button>
-            </div>
-          </div>
+      <section v-if="monitors.length" class="group watching">
+        <h2 class="g-head"><Icon name="eye" :size="15" :weight="2.2" />{{ t('Watching', 'Vigilando') }}<span class="g-n">{{ monitors.length }}</span></h2>
+        <p class="footnote secondary g-help">{{ t('The AI checks these every morning and tells you only when something happens.', 'La IA los revisa cada mañana y solo te avisa cuando pasa algo.') }}</p>
+        <div class="monitors">
+          <article v-for="m in monitors" :key="m.path" class="monitor" :class="m.state" @click="openNote(m.path)">
+            <header><span class="m-state" />{{ m.title }}</header>
+            <p class="m-cond">{{ m.condition || m.summary }}</p>
+            <p v-if="m.last_seen" class="m-seen">«{{ m.last_seen }}»</p>
+            <footer>{{ t('Checked', 'Revisado') }} {{ checked(m) }}<template v-if="m.state !== 'active'"> · {{ m.state }}</template></footer>
+          </article>
         </div>
+      </section>
+    </template>
+
+    <Sheet :open="sheet" :title="form.path ? t('Task', 'Tarea') : t('New task', 'Nueva tarea')" confirmable :can-confirm="!!form.title.trim()" :busy="saving"
+      @update:open="v => sheet = v" @confirm="save">
+      <label class="field"><span>{{ t('Title', 'Título') }}</span><input v-model="form.title" /></label>
+      <label class="field"><span>{{ t('Project', 'Proyecto') }}</span>
+        <select v-model="form.project"><option value="">{{ t('None', 'Ninguno') }}</option><option v-for="p in allProjects" :key="p.id" :value="p.id">{{ p.title }}</option></select></label>
+      <div class="field-row">
+        <label class="field"><span>{{ t('Due', 'Fecha') }}</span><input v-model="form.due" type="date" /></label>
+        <div class="field"><span>{{ t('State', 'Estado') }}</span><Segmented v-model="form.state" :options="stateOptions" /></div>
       </div>
-    </section>
-
-    <!-- Create / Edit Task Sheet -->
-    <Sheet
-      v-model:open="sheetOpen"
-      :title="form.path ? t('Edit task', 'Editar tarea') : (form.inbox_note ? t('Convert to task', 'Convertir a tarea') : t('New task', 'Nueva tarea'))"
-      :confirmable="true"
-      :can-confirm="!!form.title.trim()"
-      :busy="saving"
-      @confirm="saveForm"
-    >
-      <div class="form">
-        <label class="field">
-          <span>{{ t('Title', 'Título') }}</span>
-          <input v-model="form.title" type="text" :placeholder="t('What needs to be done?', '¿Qué hay que hacer?')" />
-        </label>
-
-        <div class="field-grid">
-          <label class="field">
-            <span>{{ t('Project / Area', 'Proyecto / Área') }}</span>
-            <select v-model="form.project">
-              <option value="">{{ t('None (general)', 'Ninguno (general)') }}</option>
-              <optgroup v-for="g in projectGroups" :key="g.label" :label="g.label">
-                <option v-for="p in g.items" :key="p.id" :value="p.id">{{ p.title }}</option>
-              </optgroup>
-            </select>
-          </label>
-
-          <label class="field">
-            <span>{{ t('Due date', 'Fecha límite') }}</span>
-            <div class="date-row">
-              <input v-model="form.due" type="date" />
-              <button v-if="form.due" type="button" class="clear-date" @click="form.due = ''"><Icon name="xmark" :size="14" :weight="2.4" /></button>
-            </div>
-          </label>
-        </div>
-
-        <div class="field">
-          <span>{{ t('Priority', 'Prioridad') }}</span>
-          <Segmented v-model="form.priority" :options="priorityOptions" />
-        </div>
-
-        <div class="field">
-          <span>{{ t('State', 'Estado') }}</span>
-          <Segmented v-model="form.state" :options="stateOptions" />
-        </div>
-
-        <label class="field">
-          <span>{{ t('One-line summary', 'Resumen en una línea') }}</span>
-          <input v-model="form.summary" type="text" :placeholder="t('Short summary shown in the list', 'Resumen breve para la lista')" />
-        </label>
-
-        <label class="field">
-          <span>{{ t('Details (Markdown)', 'Explicación detallada (Markdown)') }}</span>
-          <textarea v-model="form.body" rows="6" :placeholder="t('Context, files, criteria, links…', 'Contexto, archivos implicados, pasos, enlaces…')" />
-        </label>
+      <div class="field"><span>{{ t('Priority', 'Prioridad') }}</span><Segmented v-model="form.priority" :options="priorityOptions" /></div>
+      <label class="field"><span>{{ t('Notes', 'Notas') }}</span><textarea v-model="form.body" rows="6" /></label>
+      <div v-if="form.path && form.body" class="preview markdown-mini" @click="onBodyClick" v-html="render(form.body)" />
+      <div v-if="form.path" class="sheet-actions">
+        <button type="button" class="btn btn-plain small" @click="openNote(form.path)">{{ t('Open as a note', 'Abrir como nota') }}</button>
+        <button type="button" class="btn btn-plain small danger" @click="remove(form)">{{ t('Delete', 'Borrar') }}</button>
       </div>
     </Sheet>
   </div>
 </template>
 
 <style scoped>
-.tasks-page { max-width: 980px; margin: 0 auto; padding: 34px 24px 80px; }
-.head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
-.head .subheadline { margin-top: 4px; max-width: 620px; }
-.add-btn { height: 40px; padding: 0 16px; font-size: 14.5px; display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
-
-.card { background: var(--cell); border-radius: 22px; box-shadow: 0 0 0 0.5px var(--separator); }
-
-/* Quick capture */
-.capture { padding: 14px 16px 12px; margin-bottom: 18px; }
-.cap-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-.cap-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 700; color: var(--accent); }
-.cap-waiting { display: inline-flex; align-items: center; gap: 3px; font-size: 12.5px; font-weight: 600; color: var(--orange); background: color-mix(in srgb, var(--orange) 13%, transparent); padding: 4px 10px; border-radius: 999px; }
-.cap-row { display: flex; gap: 10px; align-items: flex-end; }
-.cap-row textarea { flex: 1; min-width: 0; resize: vertical; min-height: 46px; padding: 10px 13px; border-radius: 14px; border: 0; background: var(--fill-4); color: var(--label); font: inherit; font-size: 15px; line-height: 1.38; outline: none; }
-.cap-row textarea:focus { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
-.cap-send { height: 42px; padding: 0 16px; font-size: 14px; flex-shrink: 0; }
-.cap-hint { margin-top: 7px; font-size: 12px; color: var(--label-3); }
-
-/* Tabs */
-.bar { margin-bottom: 18px; }
-.seg { max-width: 480px; }
-.loading { display: grid; place-items: center; padding: 54px; }
-
-/* Filters */
-.controls { display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px; }
-.chips { display: flex; gap: 7px; flex-wrap: wrap; }
-.chip { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 999px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); font-size: 13px; font-weight: 500; color: var(--label); transition: background 0.15s; }
-.chip:hover { background: var(--fill-4); }
-.chip.active { background: var(--accent); color: #fff; box-shadow: none; }
-.chip.active small { color: rgba(255, 255, 255, 0.85); }
-.chip.active i { background: #fff !important; }
-.chip i { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.chip small { font-size: 11.5px; color: var(--label-3); font-weight: 600; }
-
-.sub-controls { display: flex; align-items: center; gap: 10px; }
-.filter-search { flex: 1; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 11px; background: var(--fill-4); }
-.filter-search input { flex: 1; min-width: 0; border: 0; background: none; font: inherit; font-size: 14px; color: var(--label); outline: none; }
-.group-toggle { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 11px; background: var(--fill-4); font-size: 13px; font-weight: 600; color: var(--label-2); flex-shrink: 0; }
-.group-toggle.active { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
-
-/* Groups */
-.group-block { margin-bottom: 20px; }
-.group-head { display: flex; align-items: center; gap: 8px; padding: 0 6px 8px; }
-.group-head i { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
-.group-head h2 { font-size: 15px; font-weight: 700; letter-spacing: -0.2px; }
-.group-count { font-size: 12.5px; font-weight: 600; color: var(--label-3); }
-.group-link { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; font-size: 12.5px; font-weight: 600; color: var(--accent); }
-
-/* Task rows */
-.task-list { overflow: hidden; }
-.task-row + .task-row { border-top: 0.5px solid var(--separator); }
-.task-main { display: flex; align-items: flex-start; gap: 12px; padding: 13px 16px; }
-.task-row.isDone .task-title { text-decoration: line-through; color: var(--label-3); }
-.task-row.isDone .task-summary { color: var(--label-3); }
-
-.check {
-  width: 22px; height: 22px; margin-top: 1px; border-radius: 50%; flex-shrink: 0;
-  border: 2px solid var(--accent); background: transparent; color: #fff;
-  display: grid; place-items: center; transition: transform 0.15s, background 0.15s, border-color 0.15s;
-}
-.check:active { transform: scale(0.9); }
-.check.urgent { border-color: var(--red); }
-.check.high { border-color: var(--orange); }
-.check.low { border-color: var(--label-3); }
-.check.checked { background: var(--green); border-color: var(--green); }
-
-.task-content { flex: 1; min-width: 0; text-align: left; color: var(--label); display: flex; flex-direction: column; gap: 4px; }
-.task-title-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.task-title { font-size: 15.5px; font-weight: 600; letter-spacing: -0.2px; }
-.task-summary { font-size: 13.5px; color: var(--label-2); line-height: 1.38; }
-
-.tag-pill {
-  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
-  font-size: 11.5px; font-weight: 600;
-}
-.tag-pill.red { background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red); }
-.tag-pill.orange { background: color-mix(in srgb, var(--orange) 15%, transparent); color: var(--orange); }
-.tag-pill.green { background: color-mix(in srgb, var(--green) 14%, transparent); color: var(--green); }
-.tag-pill.doing { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--blue); }
-.tag-pill.gray { background: var(--fill-3); color: var(--label-2); }
-
-.proj-pill {
-  display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px;
-  background: var(--fill-4); font-size: 11.5px; font-weight: 600; color: var(--label-2);
-}
-.proj-pill:hover { background: var(--fill-3); color: var(--label); }
-.proj-pill i { width: 7px; height: 7px; border-radius: 50%; }
-
-.expand-btn { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; color: var(--label-3); flex-shrink: 0; }
-.expand-btn:hover { background: var(--fill-4); color: var(--label); }
-
-.task-detail { padding: 4px 16px 15px 50px; }
-.md { font-size: 14px; line-height: 1.55; color: var(--label-2); }
-.md :deep(h1), .md :deep(h2), .md :deep(h3) { font-size: 14.5px; font-weight: 700; color: var(--label); margin: 10px 0 4px; }
-.md :deep(h1):first-child { display: none; }
-.md :deep(p) { margin: 6px 0; }
-.md :deep(ul), .md :deep(ol) { padding-left: 18px; margin: 6px 0; }
-.md :deep(li) { margin: 3px 0; }
-.md :deep(code) { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; background: var(--fill-4); padding: 1px 5px; border-radius: 5px; color: var(--label); }
-.md :deep(a) { color: var(--accent); text-decoration: none; font-weight: 500; }
-.md :deep(a:hover) { text-decoration: underline; }
-
-.detail-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
-.btn.small { height: 32px; padding: 0 12px; font-size: 13px; display: inline-flex; align-items: center; gap: 5px; }
-
-/* Inbox tab */
-.inbox-banner {
-  display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  padding: 16px 18px; margin-bottom: 16px; border-radius: 20px;
-  background: color-mix(in srgb, var(--accent) 9%, var(--cell));
-  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--accent) 26%, var(--separator));
-}
-.ib-text h2 { font-size: 15.5px; font-weight: 700; margin-bottom: 4px; }
-.ib-text p { font-size: 13.5px; color: var(--label-2); line-height: 1.42; }
-.copy-btn { flex-shrink: 0; }
-
-.inbox-card { padding: 15px 18px; margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px; }
-.ic-head { display: flex; align-items: center; gap: 9px; }
-.ic-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--orange); flex-shrink: 0; }
-.ic-head h3 { flex: 1; font-size: 15.5px; font-weight: 600; }
-.ic-date { font-size: 12px; color: var(--label-3); }
-.ic-body { font-size: 14.5px; color: var(--label-2); line-height: 1.48; white-space: pre-wrap; }
-.ic-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
-
-.empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 10vh 0; color: var(--label-3); text-align: center; }
-
-/* Sheet form */
-.form { display: flex; flex-direction: column; gap: 14px; }
-.field { display: flex; flex-direction: column; gap: 6px; }
-.field > span { font-size: 12.5px; font-weight: 600; color: var(--label-2); }
-.field input[type="text"], .field input[type="date"], .field select, .field textarea {
-  width: 100%; padding: 10px 12px; border-radius: 12px; border: 0; background: var(--fill-4);
-  color: var(--label); font: inherit; font-size: 15px; outline: none;
-}
-.field textarea { resize: vertical; line-height: 1.45; }
-.field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.date-row { display: flex; align-items: center; gap: 6px; }
-.clear-date { width: 32px; height: 32px; border-radius: 10px; background: var(--fill-3); color: var(--label-2); display: grid; place-items: center; flex-shrink: 0; }
-
-@media (max-width: 720px) {
-  .tasks-page { padding: 24px 14px 100px; }
-  .head { flex-direction: column; align-items: stretch; }
-  .add-btn { align-self: flex-start; }
-  .cap-row { flex-direction: column; align-items: stretch; }
-  .inbox-banner { flex-direction: column; align-items: flex-start; }
-  .field-grid { grid-template-columns: 1fr; }
-  .task-detail { padding-left: 16px; }
+.tasks { max-width: 760px; margin: 0 auto; padding: 34px 24px 80px; }
+.head { margin-bottom: 18px; }
+.quick { display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 8px 0 14px; border-radius: 16px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); margin-bottom: 14px; }
+.quick:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent); }
+.quick-plus { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; flex-shrink: 0; }
+.quick input { flex: 1; min-width: 0; border: 0; background: none; font: inherit; font-size: 17px; color: var(--label); outline: none; }
+.btn.small { height: 34px; padding: 0 14px; font-size: 14px; }
+.chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 8px; scrollbar-width: none; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; background: var(--fill-3); font-size: 13.5px; color: var(--label); white-space: nowrap; flex-shrink: 0; }
+.chip i { width: 8px; height: 8px; border-radius: 50%; }
+.chip b { font-weight: 600; color: var(--label-3); }
+.chip.on { background: var(--label); color: var(--bg-elevated); }
+.chip.on b { color: inherit; opacity: 0.6; }
+.loading { display: grid; place-items: center; padding: 60px; }
+.group { margin-top: 22px; }
+.g-head { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--label); margin: 0 4px 8px; }
+.g-head.toggle { background: none; color: var(--label-2); }
+.g-dot { width: 8px; height: 8px; border-radius: 50%; }
+.g-n { font-weight: 500; color: var(--label-3); }
+.g-help { margin: -4px 4px 10px; }
+.card { background: var(--cell); border-radius: 18px; box-shadow: 0 0 0 0.5px var(--separator); overflow: hidden; }
+.row { display: flex; align-items: center; gap: 12px; padding: 11px 14px; cursor: default; transition: opacity 0.35s, transform 0.35s var(--ease, ease); }
+.row + .row { border-top: 0.5px solid var(--separator); }
+.row:hover { background: var(--fill-4); }
+.row.leaving { opacity: 0; transform: translateX(16px); }
+.check { flex-shrink: 0; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; box-shadow: inset 0 0 0 1.6px var(--label-3); color: #fff; transition: background 0.2s, box-shadow 0.2s; }
+.check.urgent { box-shadow: inset 0 0 0 1.8px var(--red); }
+.check.high { box-shadow: inset 0 0 0 1.8px var(--orange); }
+.check:hover { background: var(--fill-3); }
+.check.on { background: var(--accent); box-shadow: none; }
+.r-main { flex: 1; min-width: 0; }
+.r-title { font-size: 16px; color: var(--label); display: flex; align-items: center; gap: 6px; }
+.r-title .urgent { color: var(--red); } .r-title .high { color: var(--orange); }
+.doing { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.3px; padding: 2px 6px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.r-sub { display: flex; gap: 10px; margin-top: 2px; font-size: 13px; color: var(--label-2); }
+.r-proj { display: inline-flex; align-items: center; gap: 5px; }
+.r-proj i { width: 7px; height: 7px; border-radius: 50%; }
+.r-due.overdue { color: var(--red); font-weight: 600; }
+.r-due.today { color: var(--orange); font-weight: 600; }
+.chev { color: var(--label-3); opacity: 0; }
+.row:hover .chev { opacity: 1; }
+.done-row .r-title { color: var(--label-2); text-decoration: line-through; text-decoration-color: var(--label-3); }
+.empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 50px 0; color: var(--label-3); }
+.monitors { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.monitor { padding: 14px 16px; border-radius: 18px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); display: flex; flex-direction: column; gap: 6px; cursor: default; }
+.monitor:hover { background: var(--fill-4); }
+.monitor header { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--label); }
+.m-state { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
+.monitor.paused .m-state { background: var(--gray); box-shadow: none; }
+.monitor.done .m-state { background: var(--blue); box-shadow: none; }
+.m-cond { font-size: 14px; color: var(--label); }
+.m-seen { font-size: 13px; color: var(--label-2); font-style: italic; }
+.monitor footer { font-size: 12px; color: var(--label-3); }
+.field { display: flex; flex-direction: column; gap: 6px; margin: 0 16px 14px; }
+.field > span { font-size: 13px; color: var(--label-2); }
+.field input, .field select, .field textarea { font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 12px; border: 0; background: var(--fill-3); color: var(--label); outline: none; }
+.field textarea { resize: vertical; font-size: 15px; }
+.field-row { display: grid; grid-template-columns: 1fr 1.4fr; }
+.preview { margin: -4px 16px 14px; font-size: 14px; color: var(--label-2); }
+.preview :deep(a) { color: var(--accent); }
+.sheet-actions { display: flex; justify-content: space-between; margin: 0 8px 8px; }
+.danger { color: var(--red); }
+@media (max-width: 767px) {
+  .tasks { padding: 20px 16px 40px; }
+  .field-row { grid-template-columns: 1fr; }
 }
 </style>

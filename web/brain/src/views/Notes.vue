@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { isFolderNote } from '../paths.js'
+import { folderNote, isFolderNote, ROOT_NOTE } from '../paths.js'
 import Icon from '@ui/Icon.vue'
 import Spinner from '@ui/Spinner.vue'
 import { confirmDestructive, prompt, toast } from '@ui/dialog.js'
@@ -83,37 +83,6 @@ async function editPurpose(f) {
 }
 const fileSize = n => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`)
 
-const KEY = 'brain-open-folders'
-const open = reactive(new Set(load()))
-function load() {
-  try { return JSON.parse(localStorage.getItem(KEY) || '[]') } catch { return [] }
-}
-function remember() {
-  try { localStorage.setItem(KEY, JSON.stringify([...open])) } catch { /* only for this visit */ }
-}
-
-// The flat list of notes as nested folders, filtered by what's typed.
-const rows = computed(() => {
-  const q = filter.value.trim().toLowerCase()
-  const list = q ? tree.value.filter(n => n.title.toLowerCase().includes(q) || n.path.toLowerCase().includes(q)) : tree.value
-  const out = []
-  const seen = new Set()
-  for (const n of list) {
-    const parts = n.path.split('/')
-    let hidden = false
-    for (let i = 1; i < parts.length; i++) {
-      const folder = parts.slice(0, i).join('/')
-      if (!seen.has(folder)) {
-        seen.add(folder)
-        if (!hidden) out.push({ folder, name: parts[i - 1], depth: i - 1 })
-      }
-      if (!q && !open.has(folder)) hidden = true
-    }
-    if (!hidden) out.push({ note: n, depth: parts.length - 1 })
-  }
-  return out
-})
-
 async function loadTree() {
   tree.value = (await get('/tree')).sort((a, b) => a.path.localeCompare(b.path))
 }
@@ -136,8 +105,6 @@ async function show(path) {
     const n = await get(`/note?path=${encodeURIComponent(path)}`)
     note.value = n
     if (n.path !== path) go('notes', { path: n.path }, true)
-    for (const f of folderChain(n.path)) open.add(f)
-    remember()
   } catch (e) {
     note.value = null
     error.value = e.message
@@ -149,12 +116,6 @@ async function show(path) {
 function folderChain(path) {
   const parts = path.split('/')
   return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'))
-}
-
-function toggle(folder) {
-  if (open.has(folder)) open.delete(folder)
-  else open.add(folder)
-  remember()
 }
 
 const html = computed(() => (note.value ? render(note.value.body) : ''))
@@ -257,7 +218,75 @@ async function restore() {
   }
 }
 
+// ── Columns, like the Finder (2026-12-12: a long tree of toggles gets you lost) ──
+// Opening a folder shows what it holds in a new column to its right; the note opens beside them.
+// The columns follow the open note's path, so a link or a search lands with its folders open.
+const colsEl = ref(null)
+const byPath = computed(() => new Map(tree.value.map(n => [n.path, n])))
+const BRANCH_ORDER = ['projects', 'udc', 'me', 'tasks', 'topics', 'journal', 'monitors', 'inbox', 'manual']
+const folderTitle = f => {
+  const n = byPath.value.get(folderNote(f))
+  const seg = f.split('/').pop()
+  return n && n.title && n.title.toLowerCase().replace(/[^a-z0-9]/g, '') !== 'tasks' ? n.title : seg.charAt(0).toUpperCase() + seg.slice(1).replace(/-/g, ' ')
+}
+// The folders open, from the root: the open note's folders (a folder's own note opens that folder).
+const trail = computed(() => {
+  const p = route.query.path || ''
+  if (route.query.folder) return ['', ...folderChain(`${route.query.folder}/x`)]
+  if (!p || p === ROOT_NOTE) return ['']
+  return ['', ...folderChain(p)]
+})
+function children(folder) {
+  const prefix = folder ? `${folder}/` : ''
+  const folders = new Map()
+  const notes = []
+  for (const n of tree.value) {
+    if (!n.path.startsWith(prefix) || n.path === folderNote(folder) || n.path === ROOT_NOTE) continue
+    const rest = n.path.slice(prefix.length)
+    const i = rest.indexOf('/')
+    if (i < 0) notes.push(n)
+    else {
+      const f = prefix + rest.slice(0, i)
+      folders.set(f, (folders.get(f) || 0) + 1)
+    }
+  }
+  const dated = list => list.filter(x => /^\d{4}/.test(x)).length > list.length / 2
+  const fl = [...folders].map(([path, count]) => ({ path, count, title: folderTitle(path), tint: tintOf(`${path}/x`) }))
+  if (!folder) fl.sort((a, b) => (BRANCH_ORDER.indexOf(a.path) + 1 || 99) - (BRANCH_ORDER.indexOf(b.path) + 1 || 99))
+  else if (dated(fl.map(f => f.path.split('/').pop()))) fl.sort((a, b) => b.path.localeCompare(a.path))
+  else fl.sort((a, b) => a.title.localeCompare(b.title))
+  if (dated(notes.map(n => n.path.split('/').pop()))) notes.sort((a, b) => b.path.localeCompare(a.path))
+  else notes.sort((a, b) => a.title.localeCompare(b.title))
+  return { folders: fl, notes }
+}
+const columns = computed(() => trail.value.map((folder, i) => ({ folder, ...children(folder), selected: trail.value[i + 1] || null })))
+// On a phone a folder pushes its column (its own note is a row in it); on a wide screen it also
+// shows its note beside the columns, like the Finder's preview.
+const narrow = () => window.matchMedia('(max-width: 820px)').matches
+function openFolder(f) {
+  if (byPath.value.has(folderNote(f)) && !narrow()) go('notes', { path: folderNote(f) })
+  else go('notes', { folder: f })
+}
+function upTo(i) {
+  const f = trail.value[i]
+  if (!f) go('notes')
+  else openFolder(f)
+}
+watch(columns, async () => {
+  await nextTick()
+  const el = colsEl.value
+  if (el) el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' })
+})
+const crumbs = computed(() => trail.value.slice(1).map(f => ({ path: f, title: folderTitle(f) })))
+const titleMatches = computed(() => {
+  const q = filter.value.trim().toLowerCase()
+  if (q.length < 2) return []
+  return tree.value.filter(n => n.title.toLowerCase().includes(q) || n.path.toLowerCase().includes(q)).slice(0, 30)
+})
+const ago2 = d => (d ? ago(new Date(d).getTime()) : '')
+
 watch(() => route.query.path, path => show(path))
+watch(() => route.query.folder, f => { if (f) note.value = null })
 onMounted(async () => {
   await loadTree().catch(e => { error.value = e.message })
   if (route.query.path) show(route.query.path)
@@ -266,47 +295,75 @@ onMounted(async () => {
 
 <template>
   <div class="notes">
-    <aside class="list" :class="{ hide: note || route.query.path }">
-      <div class="list-head">
+    <aside class="browser" :class="{ hide: note || route.query.path }" :style="{ width: `${Math.min(columns.length, 3) * 250 + 1}px` }">
+      <div class="b-head">
         <h1 class="title-2">{{ t('Notes', 'Notas') }}</h1>
+        <span class="footnote tertiary">{{ tree.length }}</span>
         <button type="button" class="icon-btn glass" :title="t('New note', 'Nueva nota')" @click="newNote"><Icon name="plus" :size="18" :weight="2.2" /></button>
       </div>
       <div class="filter">
         <Icon name="magnifyingglass" :size="15" :weight="2.2" class="tertiary" />
-        <input v-model="filter" type="search" :placeholder="t('Search', 'Buscar')" />
+        <input v-model="filter" type="search" :placeholder="t('Search every note', 'Buscar en todas las notas')" />
       </div>
-      <div v-if="hits?.length" class="hits">
-        <p class="footnote tertiary">{{ t('In the text', 'En el texto') }}</p>
-        <button v-for="h in hits" :key="h.path" type="button" class="hit" @click="go('notes', { path: h.path })">
-          <span class="hit-title">{{ h.title }}</span>
-          <span class="hit-snippet" v-html="(h.snippet || '').replace(/</g, '&lt;').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')" />
-        </button>
-      </div>
-      <nav class="tree">
-        <template v-for="r in rows" :key="r.folder || r.note.path">
-          <button v-if="r.folder" type="button" class="node folder" :style="{ paddingLeft: `${10 + r.depth * 14}px` }" @click="toggle(r.folder)">
-            <Icon :name="open.has(r.folder) || filter ? 'chevron-down' : 'chevron-right'" :size="12" :weight="2.6" class="tertiary" />
-            <Icon name="folder" :size="15" :weight="2" :style="{ color: `var(--${tintOf(r.folder + '/x')})` }" />
-            <span>{{ r.name }}</span>
-          </button>
-          <button v-else type="button" class="node" :class="{ active: note?.path === r.note.path }" :style="{ paddingLeft: `${30 + r.depth * 14}px` }" @click="go('notes', { path: r.note.path })">
-            <span class="node-title">{{ r.note.title }}</span>
-            <Icon v-if="r.note.sensitivity === 'private' || r.note.sensitivity === 'secret'" name="lock" :size="12" :weight="2.2" :style="{ color: `var(--${SENSITIVITY[r.note.sensitivity].tint})` }" />
+
+      <div v-if="filter.trim().length >= 2" class="results">
+        <template v-if="titleMatches.length">
+          <p class="r-label">{{ t('Titles', 'Títulos') }}</p>
+          <button v-for="n in titleMatches" :key="n.path" type="button" class="item" :class="{ active: note?.path === n.path }" @click="go('notes', { path: n.path })">
+            <i class="dot" :style="{ background: `var(--${tintOf(n.path)})` }" />
+            <span class="i-text"><span class="i-title">{{ n.title }}</span><span class="i-path">{{ n.path }}</span></span>
           </button>
         </template>
-      </nav>
+        <template v-if="hits?.length">
+          <p class="r-label">{{ t('In the text', 'En el texto') }}</p>
+          <button v-for="h in hits" :key="h.path" type="button" class="item" :class="{ active: note?.path === h.path }" @click="go('notes', { path: h.path })">
+            <i class="dot" :style="{ background: `var(--${tintOf(h.path)})` }" />
+            <span class="i-text"><span class="i-title">{{ h.title }}</span>
+              <span class="i-path" v-html="(h.snippet || '').replace(/</g, '&lt;').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')" /></span>
+          </button>
+        </template>
+        <p v-if="!titleMatches.length && !hits?.length" class="footnote tertiary r-label">{{ t('Nothing found', 'Nada encontrado') }}</p>
+      </div>
+
+      <div v-else ref="colsEl" class="cols">
+        <div v-for="(c, i) in columns" :key="c.folder || 'root'" class="col">
+          <button v-if="i > 0" type="button" class="col-back" @click="upTo(i - 1)">
+            <Icon name="chevron-left" :size="14" :weight="2.6" />{{ i > 1 ? folderTitle(columns[i - 1].folder) : t('Notes', 'Notas') }}
+          </button>
+          <p v-if="i > 0" class="col-title">{{ folderTitle(c.folder) }}</p>
+          <button v-if="i > 0 && byPath.has(folderNote(c.folder))" type="button" class="item about" @click="go('notes', { path: folderNote(c.folder) })">
+            <Icon name="info" :size="16" :weight="2" class="tertiary" /><span class="i-title">{{ t('About this folder', 'Sobre esta carpeta') }}</span>
+          </button>
+          <button v-for="f in c.folders" :key="f.path" type="button" class="item folder" :class="{ active: c.selected === f.path, here: c.selected === f.path && i === columns.length - 2 }" @click="openFolder(f.path)">
+            <span class="f-icon" :style="{ color: `var(--${f.tint})` }"><Icon name="folder" :size="17" :weight="2" /></span>
+            <span class="i-title">{{ f.title }}</span>
+            <span class="count">{{ f.count }}</span>
+            <Icon name="chevron-right" :size="12" :weight="2.6" class="chev" />
+          </button>
+          <button v-for="n in c.notes" :key="n.path" type="button" class="item" :class="{ active: note?.path === n.path }" @click="go('notes', { path: n.path })">
+            <span class="i-text">
+              <span class="i-title">{{ n.title }}<Icon v-if="n.sensitivity === 'private' || n.sensitivity === 'secret'" name="lock" :size="11" :weight="2.4" class="lock-i" /></span>
+              <span class="i-path">{{ n.task_state ? n.task_state : n.summary }}</span>
+            </span>
+          </button>
+          <p v-if="!c.folders.length && !c.notes.length" class="footnote tertiary empty-col">{{ t('Empty', 'Vacía') }}</p>
+        </div>
+      </div>
     </aside>
 
     <section class="doc">
       <div v-if="loading" class="centre"><Spinner /></div>
       <p v-else-if="error" class="callout danger pad">{{ error }}</p>
       <div v-else-if="!note" class="centre tertiary">
-        <div class="empty"><Icon name="pages" :size="38" /><p>{{ t('Pick a note', 'Elige una nota') }}</p></div>
+        <div class="empty"><Icon name="pages" :size="38" /><p>{{ t('Open a folder on the left, or search', 'Abre una carpeta a la izquierda, o busca') }}</p></div>
       </div>
       <template v-else>
         <header class="doc-bar">
           <button type="button" class="icon-btn glass back" @click="go('notes')"><Icon name="chevron-left" :size="18" :weight="2.4" /></button>
-          <div class="doc-path mono footnote tertiary">{{ note.path }}</div>
+          <nav class="crumbs">
+            <button type="button" @click="go('notes')">{{ t('Notes', 'Notas') }}</button>
+            <template v-for="c in crumbs" :key="c.path"><Icon name="chevron-right" :size="10" :weight="2.6" class="tertiary" /><button type="button" @click="openFolder(c.path)">{{ c.title }}</button></template>
+          </nav>
           <div class="doc-actions">
             <template v-if="mode === 'read'">
               <button type="button" class="btn btn-glass small" @click="showHistory"><Icon name="history" :size="15" />{{ t('History', 'Historial') }}</button>
@@ -323,11 +380,12 @@ onMounted(async () => {
 
         <article v-if="mode === 'read'" class="doc-body">
           <p class="meta">
-            <span class="badge" :class="sens.tint">{{ t(...sens.label) }}</span>
+            <span v-if="note.meta.updated" class="footnote secondary">{{ t('Updated', 'Actualizada') }} {{ ago2(note.meta.updated) }}<template v-if="note.meta.by"> · {{ note.meta.by }}</template></span>
+            <span class="spacer" />
             <span v-if="note.meta.type" class="badge gray">{{ note.meta.type }}</span>
-            <span v-if="note.meta.updated" class="footnote secondary">{{ t('Updated', 'Actualizada') }} {{ note.meta.updated }}</span>
-            <span v-if="note.meta.by" class="footnote secondary">· {{ note.meta.by }}</span>
+            <span v-if="sens.tint !== 'gray'" class="badge" :class="sens.tint">{{ t(...sens.label) }}</span>
           </p>
+          <h1 v-if="!/^\s*#\s/.test(note.body || '')" class="doc-title">{{ note.title }}</h1>
           <div ref="content" class="markdown" @click="onContentClick" v-html="html" />
           <section v-if="isIndex" class="files">
             <div class="files-head">
@@ -396,29 +454,49 @@ onMounted(async () => {
 
 <style scoped>
 .notes { display: flex; height: 100%; min-height: 100dvh; }
-.list { width: 300px; flex-shrink: 0; display: flex; flex-direction: column; padding: 18px 8px 12px 14px; border-right: 0.5px solid var(--separator); overflow: hidden; }
-.list-head { display: flex; align-items: center; justify-content: space-between; padding: 0 6px 10px; }
-.filter { display: flex; align-items: center; gap: 7px; height: 34px; margin: 0 4px 8px; padding: 0 11px; border-radius: 10px; background: var(--fill-3); }
+.browser { flex: 0 0 auto; min-width: 280px; max-width: 62%; display: flex; flex-direction: column; border-right: 0.5px solid var(--separator); overflow: hidden; background: color-mix(in srgb, var(--bg-elevated) 45%, var(--bg)); }
+.browser:not(.hide) ~ .doc { flex: 1; }
+.b-head { display: flex; align-items: center; gap: 8px; padding: 22px 16px 10px 20px; }
+.b-head h1 { flex: none; }
+.b-head .icon-btn { margin-left: auto; width: 34px; height: 34px; }
+.filter { display: flex; align-items: center; gap: 7px; height: 36px; margin: 0 14px 10px; padding: 0 11px; border-radius: 10px; background: var(--fill-3); }
 .filter input { flex: 1; min-width: 0; border: 0; background: none; font: inherit; font-size: 14px; color: var(--label); outline: none; }
-.hits { padding: 0 4px 8px; border-bottom: 0.5px solid var(--separator); margin-bottom: 6px; }
-.hits > p { padding: 4px 6px; }
-.hit { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 6px 8px; border-radius: 8px; text-align: left; color: var(--label); }
-.hit:hover { background: var(--fill-4); }
-.hit-title { font-size: 13.5px; font-weight: 600; }
-.hit-snippet { font-size: 12px; color: var(--label-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.tree { flex: 1; overflow-y: auto; padding-bottom: 20px; }
-.node { display: flex; align-items: center; gap: 6px; width: 100%; height: 28px; padding-right: 8px; border-radius: 7px; font-size: 13.5px; text-align: left; color: var(--label); cursor: default; }
-.node:hover { background: var(--fill-4); }
-.node.active { background: color-mix(in srgb, var(--accent) 18%, transparent); font-weight: 600; }
-.node.folder { font-weight: 600; color: var(--label); }
-.node span, .node-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.doc { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: auto; }
+.cols { flex: 1; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; border-top: 0.5px solid var(--separator); }
+.col { width: 250px; flex-shrink: 0; overflow-y: auto; padding: 8px 6px 30px; border-right: 0.5px solid var(--separator); scroll-snap-align: end; }
+.col:last-child { border-right: 0; }
+.col-back { display: none; align-items: center; gap: 4px; padding: 6px 8px; font-size: 15px; color: var(--accent); }
+.item.about { display: none; }
+.col-title { display: none; padding: 2px 10px 8px; font-size: 22px; font-weight: 700; }
+.results { flex: 1; overflow-y: auto; padding: 4px 8px 30px; border-top: 0.5px solid var(--separator); }
+.r-label { padding: 10px 10px 4px; font-size: 12px; font-weight: 600; color: var(--label-3); }
+.item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 6px 10px; border-radius: 9px; text-align: left; color: var(--label); cursor: default; }
+.item:hover { background: var(--fill-4); }
+.item.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.item.folder.active { background: var(--fill-3); }
+.item.folder.here, .item.active:not(.folder) { background: var(--accent); color: #fff; }
+.item.folder.here .count, .item.folder.here .chev, .item.folder.here .f-icon, .item.active:not(.folder) .i-path { color: rgba(255, 255, 255, 0.8) !important; }
+.f-icon { display: grid; flex-shrink: 0; }
+.i-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.i-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item.folder .i-title { font-weight: 600; }
+.i-path { font-size: 12px; color: var(--label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lock-i { margin-left: 5px; color: var(--orange); vertical-align: -1px; }
+.count { font-size: 12px; color: var(--label-3); font-variant-numeric: tabular-nums; }
+.chev { color: var(--label-3); flex-shrink: 0; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.empty-col { padding: 12px; }
+.crumbs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden; white-space: nowrap; }
+.crumbs button { font-size: 13.5px; color: var(--label-2); padding: 3px 6px; border-radius: 6px; }
+.crumbs button:hover { background: var(--fill-3); color: var(--label); }
+.crumbs button:last-child { color: var(--label); font-weight: 600; }
+.spacer { flex: 1; }
+.doc-title { font-size: 30px; line-height: 36px; font-weight: 700; margin: 0 0 14px; }
+.doc { flex: 1; min-width: 420px; display: flex; flex-direction: column; overflow: auto; }
 .centre { flex: 1; display: grid; place-items: center; }
 .empty { display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .pad { margin: 24px; }
 .doc-bar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 10px; padding: 12px 20px; background: color-mix(in srgb, var(--bg) 80%, transparent); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-bottom: 0.5px solid var(--separator); }
 .back { display: none; width: 34px; height: 34px; }
-.doc-path { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .doc-actions { display: flex; gap: 8px; align-items: center; }
 .btn.small { height: 32px; padding: 0 13px; font-size: 14px; gap: 6px; }
 .doc-body { max-width: 760px; width: 100%; margin: 0 auto; padding: 22px 28px 60px; }
@@ -476,12 +554,16 @@ onMounted(async () => {
 .markdown :deep(hr) { border: 0; border-top: 0.5px solid var(--separator); margin: 22px 0; }
 
 @media (max-width: 820px) {
-  .list { width: 100%; border-right: 0; }
-  .list.hide { display: none; }
-  .doc { display: none; }
-  .list.hide + .doc { display: flex; }
+  .browser { width: 100%; max-width: none; border-right: 0; }
+  .browser.hide { display: none; }
+  .doc { display: none; min-width: 0; }
+  .browser.hide + .doc { display: flex; }
   .back { display: grid; }
-  .doc-body { padding: 18px 18px 60px; }
+  .cols { overflow: hidden; }
+  .col { width: 100%; display: none; border-right: 0; padding-bottom: 100px; }
+  .col:last-child { display: block; }
+  .col-back, .col-title, .item.about { display: flex; }
+  .doc-body { padding: 18px 18px 100px; }
   .history { grid-template-columns: 1fr; }
   .revs { border-right: 0; border-bottom: 0.5px solid var(--separator); max-height: 40vh; }
 }
