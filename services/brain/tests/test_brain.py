@@ -298,7 +298,7 @@ def test_mcp_over_http(client):
     names = {t["name"] for t in tools}
     assert names == {"task_context", "changes_since", "events", "host_status", "request_action",
                      "overview", "open", "video_frames", "search", "write", "edit", "move", "delete",
-                     "capture", "describe_file", "tasks", "save_task", "save_session", "request_access"}
+                     "capture", "describe_file", "tasks", "save_task", "monitors", "save_monitor", "save_session", "request_access"}
 
     def call(name, args):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()
@@ -1295,3 +1295,58 @@ def test_events_host_status_and_approved_action(client, monkeypatch):
     assert approved.status_code == 200, approved.text
     assert approved.json()["executed"] == {"action": "scene", "target": "3", "ok": True}
 
+
+
+def test_monitors_core(brains, me):
+    b = seed(brains, me)
+    writer_ai, _ = ai(brains, name="Writer AI", allow=["**"], write="write")
+
+    # No monitors: nothing about them in the overview.
+    assert "active monitors" not in b.overview(writer_ai)
+
+    res = b.save_monitor(writer_ai, title="Capdevielle study room reopening",
+                         condition="The Capdevielle study room appears again with opening hours",
+                         urls=["https://www.udc.es/es/estudantes/aulas_estudo/horarios/"])
+    path = res.path
+    assert res.status == "written" and path.startswith("monitors/")
+    text = b.vault.read(path)
+    assert "type: monitor" in text and "## What to watch" in text and "## Log" in text
+
+    listed = b.monitors_list(writer_ai)
+    assert len(listed) == 1 and listed[0]["state"] == "active" and not listed[0]["checked_today"]
+    assert "1 active monitors, 1 not checked today" in b.overview(writer_ai)
+
+    # Recording a check needs no version and appends to the log.
+    b.save_monitor(writer_ai, path=path, seen="Still listed as closed for works, no hours.", changed=False)
+    b.save_monitor(writer_ai, path=path, seen="Listed again with hours 8:30-21:00.", changed=True)
+    m = b.monitors_list(writer_ai)[0]
+    assert m["checked_today"] and m["last_changed"] == N.today()
+    assert m["last_seen"].startswith("Listed again")
+    log = b.vault.read(path).split("## Log")[1]
+    assert log.count(N.today()) == 2 and "· changed ·" in log and "· no change ·" in log
+    assert "not checked today" not in b.overview(writer_ai)
+
+    # Done monitors leave the active list.
+    b.save_monitor(writer_ai, path=path, state="done")
+    assert b.monitors_list(writer_ai) == []
+    assert len(b.monitors_list(writer_ai, "done")) == 1
+
+    # Validation.
+    with pytest.raises(Exception):
+        b.save_monitor(writer_ai, title="No sources", condition="x", urls=[])
+    with pytest.raises(Exception):
+        b.save_monitor(writer_ai, path=path, notify="sometimes")
+
+
+def test_monitors_over_mcp(client):
+    owner = {"cookie": "session=ok"}
+    tok = client.post("/api/grants", headers=owner, json={"name": "x", "allow": ["**"], "write": "write"}).json()["token"]
+
+    def call(name, args):
+        return rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]["content"][0]["text"]
+
+    out = call("save_monitor", {"title": "UDC timetables", "condition": "Something new appears",
+                                "urls": ["https://example.org/a"], "notify": "change"})
+    assert "Saved monitor `monitors/" in out
+    listed = call("monitors", {})
+    assert "UDC timetables" in listed and "never checked" in listed and "notify: change" in listed

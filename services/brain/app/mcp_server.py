@@ -682,6 +682,58 @@ def build(brains: Brains) -> MCPServer:
             msg += f" Removed the capture `{res['deleted_inbox']}`."
         return msg
 
+    @tool(annotations=READ)
+    def monitors(
+        ctx: Context,
+        state: Annotated[str | None, Field(description="'active' (default), 'paused', 'done' or 'all'.")] = "active",
+    ) -> str:
+        """What to keep an eye on: each monitor's sources, the condition that counts as news and what
+        was seen last time. Read it in the morning review, check each source yourself, tell the owner
+        only what matters, and record each check with `save_monitor`."""
+        access, brain = access_of(ctx)
+        items = brain.monitors_list(access, None if (state or "").lower() == "all" else (state or "active"))
+        unchecked = sum(1 for m in items if m["state"] == "active" and not m["checked_today"])
+        out = [f"# Monitors ({len(items)} listed · {unchecked} active not checked today)", ""]
+        if not items:
+            out.append("No monitors yet. Create one with `save_monitor` when the owner asks to keep an eye on something.")
+            return "\n".join(out)
+        out += ["For each: open the sources, compare with «Last seen», tell the owner only when the condition is met "
+                "(any relevant change if `notify: change`), then `save_monitor(path, seen=<what you saw>, changed=<true|false>)`.", ""]
+        for m in items:
+            badges = [m["state"], f"notify: {m['notify']}",
+                      f"checked {m['last_checked']}" if m["last_checked"] else "never checked"]
+            if m["last_changed"]:
+                badges.append(f"changed {m['last_changed']}")
+            out.append(f"- **{m['title']}** `{m['path']}` ({' · '.join(badges)})")
+            out.append(f"  Condition: {m['condition']}")
+            out.append("  Sources: " + ", ".join(m["urls"]))
+            if m["last_seen"]:
+                out.append(f"  Last seen: {m['last_seen']}")
+        return "\n".join(out)
+
+    @tool(annotations=WRITE)
+    def save_monitor(
+        ctx: Context,
+        title: Annotated[str | None, Field(description="Short name of what's watched. Needed to create one.")] = None,
+        condition: Annotated[str | None, Field(description="In plain words, what counts as news (e.g. 'the Capdevielle study room appears again with opening hours').")] = None,
+        urls: Annotated[list[str] | None, Field(description="Where to look: one or more URLs.")] = None,
+        notify: Annotated[str | None, Field(description="'condition' (default: only when the condition is met) or 'change' (any relevant change).")] = None,
+        state: Annotated[str | None, Field(description="'active' (default), 'paused' or 'done' (the condition was met and there's nothing left to watch).")] = None,
+        seen: Annotated[str | None, Field(description="Record a check: one or two sentences of what the source shows now.")] = None,
+        changed: Annotated[bool, Field(description="With `seen`: whether it differs from «last seen» in a way that matters.")] = False,
+        summary: Annotated[str | None, Field(description="One line shown in lists (defaults to the condition).")] = None,
+        body: Annotated[str | None, Field(description="Replace the note's text (keep `## What to watch`; the `## Log` is kept).")] = None,
+        path: Annotated[str | None, Field(description="To change a monitor or record a check: its path under `monitors/`.")] = None,
+        version: Annotated[str | None, Field(description="Optional: the version you read, to avoid overwriting a change made meanwhile.")] = None,
+        message: Annotated[str | None, Field(description="One line for the history.")] = None,
+    ) -> str:
+        """Create or change a monitor in `monitors/`, or record a check of one (`path` + `seen` +
+        `changed`). Write it in English, whatever language the conversation is in."""
+        access, brain = access_of(ctx)
+        res = brain.save_monitor(access, title, condition, urls, notify, state, summary, body, path, version,
+                                 seen, changed, message)
+        return f"Saved monitor `{res.path}` ({res.status}" + (f", version {res.version}" if res.version else "") + ")."
+
     @tool(annotations=WRITE)
     def save_session(
         ctx: Context,

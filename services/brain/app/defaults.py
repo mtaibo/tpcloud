@@ -94,6 +94,8 @@ and their thinking. Treat it as theirs, not yours.
   decisions, history.
 - `tasks/` one note per task (`save_task`), linked to its project; `tasks/inbox/` raw captures to turn
   into tasks.
+- `monitors/` one note per thing to keep an eye on (`save_monitor`): sources and a condition the AI
+  checks itself in the morning review, telling the owner only when it matters.
 - `topics/<name>/` an interest or a subject they think about; `sessions/` inside it keeps each saved
   conversation, and its note keeps the timeline of their views.
 - `journal/YYYY/MM/` dated entries.
@@ -185,6 +187,21 @@ summary: Quick raw captures from the web waiting for an AI to turn them into str
 Quick notes written from the Tasks panel (or with `capture` and `kind: task`). An AI reviews each item, links it to the right project in `tasks/`, and deletes the processed capture.
 """
 
+MONITORS = """---
+title: Monitors
+type: topic
+summary: Things the AI checks itself in the morning review (a web page, a notice board…) and reports to the owner only when they matter.
+---
+
+# Monitors
+
+Each note here is one thing to keep an eye on (`type: monitor`): its sources (`urls`), a condition in
+plain words saying what counts as news, and what the AI saw last time. The brain doesn't watch
+anything by itself: in the morning review the AI reads `monitors`, opens each source, compares it
+with `last_seen`, tells the owner only when the condition is met (or on any relevant change if
+`notify: change`), and records what it saw with `save_monitor(path, seen=…, changed=…)`.
+"""
+
 
 def seed_files() -> dict[str, str]:
     return {
@@ -194,5 +211,6 @@ def seed_files() -> dict[str, str]:
         "manual/notes.md": NOTES,
         "inbox/inbox.md": INBOX,
         "tasks/tasks.md": TASKS,
+        "monitors/monitors.md": MONITORS,
         "tasks/inbox/inbox.md": TASKS_INBOX,
     }

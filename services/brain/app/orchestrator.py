@@ -38,6 +38,7 @@ _MODE_KEYWORDS: dict[str, tuple[str, ...]] = {
     "planning": (
         "plan", "planificar", "roadmap", "arquitectura", "architecture", "rediseño", "rediseno",
         "sanear", "limpiar", "cleanup", "organizar", "brain 2", "esquema", "estrategia",
+        "repaso", "resumen diario", "daily", "morning", "mañana", "manana", "monitor", "monitores", "hoy",
     ),
     "coding": (
         "fix", "bug", "crash", "feat", "feature", "implement", "implementar", "arreglar", "código",
@@ -380,6 +381,15 @@ def task_context(
             if t["summary"]:
                 out.append(f"  {t['summary']}")
         out.append("")
+
+    # Monitors to check, when planning the day.
+    if resolved_mode == "planning":
+        mons = [m for m in brain.monitors_list(access, "active")]
+        if mons:
+            unchecked = [m for m in mons if not m["checked_today"]]
+            out += ["## Monitors", "",
+                    f"- {len(mons)} active, {len(unchecked)} not checked today: call `monitors`, check each source, "
+                    "report only what matters and record it with `save_monitor`.", ""]
 
     # Sources (repos + Store folders).
     source_lines: list[str] = []

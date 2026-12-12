@@ -45,6 +45,49 @@ class Conflict(BrainError):
 _EMAIL = re.compile(r"^[a-z0-9._%+@-]{3,200}$")
 _PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
 _STATE_ORDER = {"doing": 0, "todo": 1, "done": 2, "cancelled": 3}
+
+MONITORS = "monitors"
+MONITOR_STATES = ("active", "paused", "done")
+MONITOR_NOTIFY = ("condition", "change")
+
+
+def _section_bounds(body: str, name: str) -> tuple[int, int] | None:
+    """Line range [start, end) of a `## name` section's content (heading excluded), or None."""
+    lines = body.split("\n")
+    start = None
+    for i, line in enumerate(lines):
+        if line.startswith("## "):
+            if start is not None:
+                return start, i
+            if line[3:].strip().lower() == name.lower():
+                start = i + 1
+    return (start, len(lines)) if start is not None else None
+
+
+def _section_exists(body: str, name: str) -> bool:
+    return _section_bounds(body, name) is not None
+
+
+def _section(body: str, name: str) -> str:
+    b = _section_bounds(body, name)
+    if not b:
+        return ""
+    return "\n".join(body.split("\n")[b[0]:b[1]]).strip()
+
+
+def _append_to_section(body: str, name: str, line: str) -> str:
+    """Add a line at the end of a `## name` section, creating the section at the end if missing."""
+    b = _section_bounds(body, name)
+    lines = body.rstrip("\n").split("\n")
+    if not b:
+        return "\n".join(lines) + f"\n\n## {name}\n\n{line}\n"
+    start, end = b
+    end = min(end, len(lines))
+    while end > start and not lines[end - 1].strip():
+        end -= 1
+    insert = [line] if end > start else ["", line]
+    lines[end:end] = insert
+    return "\n".join(lines).rstrip("\n") + "\n"
 _UNSET = object()
 
 
@@ -209,6 +252,11 @@ class Brain:
             now.append(f"- {task_inbox} raw captures in `tasks/inbox/` to turn into tasks (`tasks`).")
         if inbox:
             now.append(f"- {inbox} captures waiting in `inbox/` to be sorted.")
+        active_monitors = [m for m in self._monitor_rows(access) if m["state"] == "active"]
+        if active_monitors:
+            unchecked = sum(1 for m in active_monitors if not m["checked_today"])
+            now.append(f"- {len(active_monitors)} active monitors" + (f", {unchecked} not checked today" if unchecked else "")
+                       + ": `monitors` (check them in the morning review).")
         recent = sorted((r for r in rows if r["status"] != "superseded"), key=lambda r: (r["updated"] or "", r["mtime"]), reverse=True)[:5]
         if recent:
             now.append("- Changed lately: " + ", ".join(f"`{r['path']}`" for r in recent) + ".")
@@ -223,7 +271,7 @@ class Brain:
                 "as images, videos as frames, PDFs as text; `video_frames` looks closer at a stretch of a video, "
                 "frame by frame), `repo:<name>/<path>` a repo's file. `search` looks in notes, files and repos at "
                 "once. Change notes with `write` and `edit` (checked against the structure above), `capture` when "
-                "unsure where something goes, `tasks` and `save_task` for pending work, `save_session` when the "
+                "unsure where something goes, `tasks` and `save_task` for pending work, `monitors` and `save_monitor` for what to check in the morning review, `save_session` when the "
                 "owner says «guarda el progreso», `events` / `host_status` / `request_action` for live status and "
                 "owner-approved actions, `request_access` for what your access doesn't allow."]
         self._log(access, "overview")
@@ -970,6 +1018,126 @@ class Brain:
         self._log(access, "tasks", detail=f"state={want_state or 'all'} project={want_project or ''}".strip())
         return {"tasks": tasks, "inbox": inbox, "counts": counts, "projects": self.project_choices(access)}
 
+    # ── monitors: things the AI checks itself in the morning review ──
+
+    def _monitor_rows(self, access: Access) -> list[dict]:
+        out = []
+        for r in self.index.all():
+            p = r["path"]
+            if not p.startswith(MONITORS + "/") or N.is_folder_note(p) or r["status"] == "superseded":
+                continue
+            if not self._visible(access, r):
+                continue
+            text = self.vault.read(p) or ""
+            meta = N.parse(p, text).meta
+            urls = meta.get("urls") or []
+            if isinstance(urls, str):
+                urls = [urls]
+            last_checked = str(meta.get("last_checked") or "")
+            out.append({
+                "path": p, "title": r["title"], "summary": r["summary"],
+                "condition": str(meta.get("condition") or "").strip(),
+                "urls": [str(u).strip() for u in urls if str(u).strip()],
+                "notify": str(meta.get("notify") or "condition"),
+                "state": str(meta.get("state") or "active"),
+                "last_seen": str(meta.get("last_seen") or "").strip(),
+                "last_checked": last_checked, "last_changed": str(meta.get("last_changed") or ""),
+                "checked_today": last_checked[:10] == N.today(),
+                "version": N.version_of(text),
+            })
+        return out
+
+    def monitors_list(self, access: Access, state: str | None = "active") -> list[dict]:
+        """The monitors, unchecked-today first. `state`: 'active' (default), 'paused', 'done' or None for all."""
+        want = (state or "").strip().lower() or None
+        items = [m for m in self._monitor_rows(access) if not want or want == "all" or m["state"] == want]
+        items.sort(key=lambda m: (m["state"] != "active", m["checked_today"], m["title"].lower()))
+        self._log(access, "monitors", detail=f"state={want or 'all'}")
+        return items
+
+    def save_monitor(self, access: Access, title: str | None = None, condition: str | None = None,
+                     urls: list[str] | None = None, notify: str | None = None, state: str | None = None,
+                     summary: str | None = None, body: str | None = None, path: str | None = None,
+                     version: str | None = None, seen: str | None = None, changed: bool = False,
+                     message: str | None = None) -> WriteResult:
+        """Create or change a monitor in `monitors/`, or record a check: `seen` is what the AI saw now,
+        `changed` whether it differs in a way that matters from the last time."""
+        old = None
+        if path:
+            target = check_path(path)
+            if not target.endswith(".md"):
+                target += ".md"
+            if not target.startswith(MONITORS + "/") or N.is_folder_note(target):
+                raise BrainError("Monitors live directly under `monitors/`.")
+            old = self.vault.read(target)
+            if old is None and title is None:
+                raise NotFound(f"No monitor at `{target}`.")
+        else:
+            if not (title or "").strip():
+                raise BrainError("A new monitor needs a title.")
+            target = self._free_path(f"{MONITORS}/{N.slug(title, 56)}.md")
+
+        note = N.parse(target, old) if old is not None else N.Note(target, {}, "")
+        meta = dict(note.meta)
+        meta["type"] = "monitor"
+        if title is not None:
+            meta["title"] = title.strip()
+        if condition is not None:
+            meta["condition"] = condition.strip()
+        if urls is not None:
+            meta["urls"] = [str(u).strip() for u in urls if str(u).strip()]
+        if notify is not None:
+            meta["notify"] = notify.strip().lower()
+        if state is not None:
+            meta["state"] = state.strip().lower()
+        meta.setdefault("notify", "condition")
+        meta.setdefault("state", "active")
+        if not str(meta.get("title") or "").strip():
+            raise BrainError("A monitor needs a title.")
+        if not str(meta.get("condition") or "").strip():
+            raise BrainError("Say what counts as news in `condition` (natural language).")
+        if not meta.get("urls"):
+            raise BrainError("Give at least one source in `urls`.")
+        if meta["notify"] not in MONITOR_NOTIFY:
+            raise BrainError(f"notify must be one of {', '.join(MONITOR_NOTIFY)}.")
+        if meta["state"] not in MONITOR_STATES:
+            raise BrainError(f"state must be one of {', '.join(MONITOR_STATES)}.")
+        if summary is not None and summary.strip():
+            meta["summary"] = summary.strip()[:200]
+        elif not str(meta.get("summary") or "").strip():
+            meta["summary"] = meta["condition"][:200]
+
+        old_log = _section(note.body, "Log") if old is not None else ""
+        if body is not None and body.strip():
+            new_body = body.strip()
+            if not new_body.startswith("# "):
+                new_body = f"# {meta['title']}\n\n{new_body}"
+            if not _section_exists(new_body, "Log"):
+                new_body += "\n\n## Log\n" + (("\n" + old_log) if old_log else "")
+            new_body += "\n"
+        elif old is not None:
+            new_body = note.body
+        else:
+            sources = "\n".join(f"- {u}" for u in meta["urls"])
+            new_body = (f"# {meta['title']}\n\n## What to watch\n\n{meta['condition']}\n\nSources:\n\n{sources}\n\n"
+                        "## Log\n")
+
+        if seen is not None:
+            seen_clean = " ".join(seen.split())[:300]
+            stamp = N.today()
+            meta["last_seen"] = seen_clean
+            meta["last_checked"] = stamp
+            if changed:
+                meta["last_changed"] = stamp
+            line = f"- {stamp} · {'changed' if changed else 'no change'} · {seen_clean}"
+            new_body = _append_to_section(new_body, "Log", line)
+
+        content = N.Note(target, meta, new_body).render()
+        base = version or (N.version_of(old) if old is not None else None)
+        default_msg = (f"docs: check monitor «{meta['title']}»" if seen is not None
+                       else f"docs: save monitor «{meta['title']}»")
+        return self.write(access, target, content, base, message or default_msg)
+
     def capture_task(self, access: Access, text: str, title: str | None = None) -> WriteResult:
         """Save a raw quick capture into `tasks/inbox/` for an AI to turn into a structured task later."""
         if access.write_mode == "none":
@@ -998,7 +1166,7 @@ class Brain:
         target = (proj_note or N.folder_note(proj)).removesuffix(".md")
         if f"[[{target}" in body or f"[[{proj}" in body:
             return body
-        link_line = f"Proyecto: [[{target}|{proj_title or proj}]]"
+        link_line = f"Project: [[{target}|{proj_title or proj}]]"
         lines = body.strip("\n").split("\n") if body.strip() else []
         if lines and lines[0].startswith("# "):
             return "\n".join([lines[0], "", link_line, "", *lines[1:]]).strip() + "\n"
@@ -1046,7 +1214,7 @@ class Brain:
         if not clean_summary:
             for line in clean_body.splitlines():
                 s = line.strip()
-                if s and not s.startswith(("#", "Proyecto:", "---")):
+                if s and not s.startswith(("#", "Project:", "Proyecto:", "---")):
                     clean_summary = s[:200]
                     break
         if not clean_summary:

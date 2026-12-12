@@ -35,6 +35,10 @@ types:
     header: [title, type, summary, use_when]
   task:
     use: Something to do (tasks/). Written with `save_task`.
+  monitor:
+    use: Something the AI checks itself in the morning review and reports only when it matters (monitors/). Written with `save_monitor`.
+    header: [title, type, summary, condition, urls]
+    sections: [What to watch, Log]
   topic:
     use: A folder's note for anything that isn't a project, or an interest the owner thinks about.
   session:
