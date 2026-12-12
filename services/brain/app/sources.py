@@ -420,6 +420,25 @@ class Repos:
                             "message": c.message.decode("utf-8", "replace").strip().split("\n")[0]})
             return out
 
+    def daily(self, owner: str, name: str, since: float) -> dict:
+        """Commits per day (UTC dates) since `since` (a timestamp), and the last one: the activity screen's
+        year of work. Walks the default branch's whole history back to `since`, unlike `log`."""
+        days: dict[str, int] = {}
+        last = None
+        total = 0
+        with self._open(owner, name) as repo:
+            commit = self._commit(repo, None)
+            for entry in repo.get_walker(include=[commit.id]):
+                c = entry.commit
+                total += 1
+                if last is None:
+                    last = {"date": time.strftime("%Y-%m-%d", time.gmtime(c.author_time)), "ts": c.author_time,
+                            "message": c.message.decode("utf-8", "replace").strip().split("\n")[0]}
+                if c.author_time >= since:
+                    d = time.strftime("%Y-%m-%d", time.gmtime(c.author_time))
+                    days[d] = days.get(d, 0) + 1
+        return {"days": days, "last": last, "total": total}
+
     def search(self, owner: str, name: str, query: str, path: str = "", limit: int = 40) -> list[dict]:
         """Lines matching `query` (case-insensitive) in the text files at HEAD."""
         needle = query.lower()

@@ -891,3 +891,102 @@ def dashboard(access: Access = Depends(owner)):
         "inbox": sum(1 for r in rows if r["path"].startswith("inbox/") and not N.is_folder_note(r["path"]) and r["status"] != "superseded"),
         "me": by_path.get(N.folder_note("me"))["summary"] if by_path.get(N.folder_note("me")) else None,
     }
+
+
+# ── monitors and activity (the panel's Tasks and Activity screens) ──
+
+@app.get("/api/monitors")
+def monitors_api(state: str | None = "all", access: Access = Depends(owner)):
+    return brain_of(access).monitors_list(access, state)
+
+
+_tracking_cache: dict[str, tuple[float, dict]] = {}
+
+
+@app.get("/api/tracking")
+def tracking(access: Access = Depends(owner)):
+    """A year of work, day by day: commits in the mirrored repos, tasks closed and notes written, plus the
+    totals per repo and per project or subject. Cached 10 minutes (walking every repo's history)."""
+    hit = _tracking_cache.get(access.owner)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    brain = brain_of(access)
+    since = time.time() - 371 * 86400
+    days: dict[str, dict] = {}
+
+    def bump(d: str, key: str, n: int = 1) -> None:
+        days.setdefault(d, {"commits": 0, "tasks": 0, "notes": 0})[key] += n
+
+    repos = []
+    for r in brains.repos.list(access.owner):
+        if not r.head:
+            continue
+        try:
+            a = brains.repos.daily(access.owner, r.name, since)
+        except Exception:
+            continue
+        for d, n in a["days"].items():
+            bump(d, "commits", n)
+        repos.append({"name": r.name, "total": a["total"], "year": sum(a["days"].values()), "last": a["last"],
+                      "days": a["days"]})
+    repos.sort(key=lambda x: (x["year"], x["total"]), reverse=True)
+
+    rows = brain.index.all()
+    # Closed tasks are archived and then deleted (DELETE_AFTER_DAYS), so the year's count comes from the
+    # history too: every done task still here, plus every one a commit removed, by its `closed` date.
+    # A task moved into the archive shows up twice (removed and still here): counted once by name.
+    closed: dict[tuple[str, str], str] = {}
+
+    def saw_task(path: str, text: str) -> None:
+        meta = N.parse(path, text).meta
+        when = str(meta.get("closed") or "")[:10]
+        if meta.get("state") == "done" and when:
+            closed.setdefault((path.rsplit("/", 1)[-1], when), N.normalize_project(meta.get("project")) or "")
+
+    for r in rows:
+        if _is_task_row(r) and r["task_state"] == "done":
+            saw_task(r["path"], brain.vault.read(r["path"]) or "")
+    head = brain.vault.head()
+    if head:
+        repo = brain.vault.repo
+        for entry in repo.get_walker(include=[head.encode()]):
+            c = entry.commit
+            if c.author_time < since:
+                break
+            bump(time.strftime("%Y-%m-%d", time.localtime(c.author_time)), "notes")
+            if len(c.parents) != 1:
+                continue
+            for ch in entry.changes():
+                if ch.type == "delete" and ch.old.path.startswith(b"tasks/") and ch.old.path.endswith(b".md"):
+                    path = ch.old.path.decode("utf-8", "replace")
+                    if not _is_task_inbox(path) and not N.is_folder_note(path):
+                        saw_task(path, repo[ch.old.sha].data.decode("utf-8", "replace"))
+    closed_by_project: dict[str, list[str]] = {}
+    for (_, when), project in closed.items():
+        if when >= time.strftime("%Y-%m-%d", time.localtime(since)):
+            bump(when, "tasks")
+        closed_by_project.setdefault(project, []).append(when)
+
+    by_repo = {x["name"]: x for x in repos}
+    groups = []
+    for parent in ("projects", "udc"):
+        for r in rows:
+            parts = r["path"].split("/")
+            if len(parts) != 3 or parts[0] != parent or parts[2] != parts[1] + ".md":
+                continue
+            folder = f"{parts[0]}/{parts[1]}"
+            repo = next((s[5:] for s in json.loads(r["sources"] or "[]") if s.startswith("repo:")), None)
+            ra = by_repo.get(repo)
+            done = [d for p, ds in closed_by_project.items() if p == folder or p.startswith(folder + "/") for d in ds]
+            groups.append({
+                "kind": parent, "path": folder, "title": r["title"], "summary": r["summary"],
+                "notes": sum(1 for x in rows if x["path"].startswith(folder + "/")),
+                "updated": max((x["updated"] or "" for x in rows if x["path"].startswith(folder + "/")), default=""),
+                "repo": repo if ra else None, "commits_year": ra["year"] if ra else 0, "commits": ra["total"] if ra else 0,
+                "last": ra["last"] if ra else None, "days": ra["days"] if ra else {},
+                "tasks_done": len(done), "tasks_open": sum(1 for x in rows if _is_task_row(x) and x["project"] and (x["project"] == folder or x["project"].startswith(folder + "/")) and (x["task_state"] or "todo") in ("todo", "doing")),
+            })
+    out = {"days": days, "repos": [{k: v for k, v in x.items()} for x in repos], "groups": groups,
+           "notes": len(rows), "today": time.strftime("%Y-%m-%d")}
+    _tracking_cache[access.owner] = (time.time() + 600, out)
+    return out
