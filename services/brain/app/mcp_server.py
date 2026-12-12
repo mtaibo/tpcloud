@@ -672,7 +672,8 @@ def build(brains: Brains) -> MCPServer:
         message: Annotated[str | None, Field(description="One line for the history.")] = None,
     ) -> str:
         """Create or update a task in `tasks/`, linked to its project. Use it whenever the user wants
-        something noted down as pending, or to turn a raw capture into a task."""
+        something noted down as pending, or to turn a raw capture into a task. Write the title, summary
+        and body in English, whatever language the conversation is in."""
         access, brain = access_of(ctx)
         res = brain.save_task(access, title, body, project, state, priority, due, tags, summary, path, version, inbox_note, message)
         t_res = res["task"]
@@ -696,7 +697,7 @@ def build(brains: Brains) -> MCPServer:
     ) -> str:
         """Save this conversation's progress when the user asks ("guarda el progreso", "save this"):
         a session note in the topic, a line in its timeline and in today's journal, and `about_me` as
-        profile proposals. Write in the user's language."""
+        profile proposals. Write it in English, whatever language the conversation is in."""
         access, brain = access_of(ctx)
         r = brain.save_session(access, topic, title, summary, decisions, positions, open_questions, about_me,
                                next_steps, tags)

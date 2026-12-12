@@ -83,7 +83,8 @@ and their thinking. Treat it as theirs, not yours.
 - When the owner asks you to save progress ("guarda el progreso", "save this"), call `save_session`.
   Things you learned about the owner go in `about_me`: they're proposals the owner reviews, never
   written into their profile directly.
-- Write in the language the owner used with you, unless the branch is clearly in another one.
+- Write everything here in English (notes, tasks, sessions), even when you talk to the owner in another
+  language; keep the owner's literal quotes as they said them.
 
 ## Where things go
 
