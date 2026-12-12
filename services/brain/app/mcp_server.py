@@ -205,6 +205,7 @@ def build(brains: Brains) -> MCPServer:
         versions: Annotated[dict[str, str] | None, Field(description="Optional {path: version} map of notes you already hold in memory; returns only what differs.")] = None,
         branch: Annotated[str | None, Field(description="Optional branch filter, e.g. 'projects/tpcloud'.")] = None,
         limit: Annotated[int, Field(description="Max items per section (1-200).")] = 50,
+        budget: Annotated[int, Field(description="Max characters of the answer (2000-40000). Past it, notes are counted per folder instead of listed.")] = 8000,
     ) -> str:
         """Catch up on what changed since your last session without re-reading the whole tree:
         added, modified and deleted notes (with new versions and commit messages), changed tasks,
@@ -216,7 +217,7 @@ def build(brains: Brains) -> MCPServer:
             data = orchestrator.changes_since(brain, access, since, versions, branch, limit, brains.repos)
         except ValueError as e:
             raise BrainError(str(e)) from e
-        return orchestrator.format_changes_md(data)
+        return orchestrator.format_changes_md(data, max(2000, min(int(budget or 8000), 40000)))
 
     @tool(annotations=READ)
     async def events(

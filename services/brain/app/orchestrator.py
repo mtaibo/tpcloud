@@ -422,6 +422,20 @@ def task_context(
     return "\n".join(out).rstrip()
 
 
+def _since_time(brain, since: str) -> float | None:
+    """The window start as a timestamp: an ISO date/datetime, or the time of a vault commit."""
+    if _looks_like_sha(since):
+        try:
+            for entry in brain.vault.repo.get_walker(include=[brain.vault.head().encode()], max_entries=2000):
+                rev = entry.commit.id.decode()
+                if rev.startswith(since.lower()):
+                    return float(entry.commit.author_time)
+        except Exception:
+            return None
+        return None
+    return _parse_since_ts(since)
+
+
 def _parse_since_ts(since: str) -> float | None:
     s = since.strip()
     if not s:
@@ -557,22 +571,28 @@ def changes_since(
                 continue
             deleted.append({"path": p, "message": info["message"], "author": info["author"], "at": info["at"]})
 
-    # Repo updates (if accessible).
+    # Repos with commits made inside the window (a recent fetch alone isn't news).
     repo_updates = []
-    if repos_service is not None:
-        since_ts = _parse_since_ts(since_clean) if (since_clean and not _looks_like_sha(since_clean)) else None
+    window_ts = _since_time(brain, since_clean) if since_clean else None
+    if repos_service is not None and window_ts is not None:
         for r in repos_service.list(access.owner):
             if not access.can_repo(r.name) or not r.head:
                 continue
-            if since_ts is not None and r.last_fetch and r.last_fetch < since_ts:
+            try:
+                commits = repos_service.log(access.owner, r.name, None, 50)
+            except Exception:
                 continue
-            commits = repos_service.log(access.owner, r.name, None, 5)
+            fresh = [c for c in commits if c.get("ts", 0) >= window_ts]
+            if not fresh:
+                continue
             repo_updates.append({
                 "repo": r.name.split("/", 1)[-1],
                 "branch": r.branch,
                 "head": r.head[:10],
-                "commits": commits[:3],
+                "new_commits": len(fresh),
+                "commits": fresh[:3],
             })
+        repo_updates.sort(key=lambda u: -u["commits"][0].get("ts", 0))
 
     brain._log(access, "changes_since", [branch] if branch else [], f"since={since_clean[:40]}")
     return {
@@ -580,6 +600,8 @@ def changes_since(
         "at": now_iso,
         "since": since_clean or None,
         "commits": commits_seen,
+        "totals": {"added": len(added), "modified": len(modified), "deleted": len(deleted)},
+        "groups": _group_counts(added, modified, deleted),
         "added": added[:limit],
         "modified": modified[:limit],
         "deleted": deleted[:limit],
@@ -588,7 +610,78 @@ def changes_since(
     }
 
 
-def format_changes_md(data: dict) -> str:
+def _group_key(path: str) -> str:
+    parts = path.split("/")
+    if len(parts) <= 2:
+        return parts[0] + "/" if len(parts) > 1 else "(root)"
+    return "/".join(parts[:2]) + "/"
+
+
+def _group_counts(added: list, modified: list, deleted: list) -> list[dict]:
+    """Every change counted per folder (before any `limit`), with a few example titles."""
+    groups: dict[str, dict] = {}
+    for kind, items in (("added", added), ("modified", modified), ("deleted", deleted)):
+        for it in items:
+            g = groups.setdefault(_group_key(it["path"]), {"folder": _group_key(it["path"]), "added": 0,
+                                                          "modified": 0, "deleted": 0, "examples": []})
+            g[kind] += 1
+            if kind != "deleted" and len(g["examples"]) < 3:
+                g["examples"].append(it.get("title") or it["path"])
+    return sorted(groups.values(), key=lambda g: -(g["added"] + g["modified"] + g["deleted"]))
+
+
+def _grouped_changes(data: dict) -> list[str]:
+    """Changes counted per folder, for days with too many to list one by one."""
+    groups = data.get("groups") or _group_counts(data["added"], data["modified"], data["deleted"])
+    lines = []
+    for g in groups:
+        counts = " · ".join(f"{g[k]} {k}" for k in ("added", "modified", "deleted") if g[k])
+        sample = ", ".join(g["examples"])
+        lines.append(f"- `{g['folder']}` {counts}" + (f" (e.g. {sample})" if sample else ""))
+    return lines
+
+
+def format_changes_md(data: dict, budget: int = 8000) -> str:
+    """The changes as Markdown, one line per note; when that would pass `budget` characters (a day
+    of mass edits), counted per folder instead, with the changed tasks still listed."""
+    full = _format_changes_full(data)
+    if len(full) <= budget:
+        return full
+    t = data.get("totals") or {k: len(data[k]) for k in ("added", "modified", "deleted")}
+    total = t["added"] + t["modified"] + t["deleted"]
+    out = [f"# Changes · head `{data['head'][:12]}` ({data['at']})", ""]
+    if data.get("since"):
+        out.append(f"Since: `{data['since']}` ({data['commits']} vault commits).")
+    out += ["", f"{total} notes changed — too many to list one by one, so they're counted per folder. "
+            "Call again with `branch` (e.g. one folder below) or a later `since` to see each note.",
+            "", "## By folder", "", *_grouped_changes(data)]
+    if data["tasks"]:
+        out += ["", f"## Tasks changed ({len(data['tasks'])})", ""]
+        for t in data["tasks"][:15]:
+            extra = f" · due {t['due']}" if t["due"] else ""
+            out.append(f"- `{t['path']}` **{t['title']}** ({t['state']} · {t['priority']}{extra})")
+        if len(data["tasks"]) > 15:
+            out.append(f"- … and {len(data['tasks']) - 15} more")
+    out += _repo_lines(data["repos"])
+    text = "\n".join(out).rstrip()
+    if len(text) > budget:
+        cut = text[:budget].rsplit("\n", 1)[0]
+        text = cut + f"\n\n(Cut at {budget} characters; narrow it with `branch` or a later `since`.)"
+    return text
+
+
+def _repo_lines(repos: list[dict]) -> list[str]:
+    if not repos:
+        return []
+    out = ["", "## Repos", ""]
+    for r in repos:
+        n = r.get("new_commits", len(r["commits"]))
+        latest = r["commits"][0]["message"] if r["commits"] else ""
+        out.append(f"- `repo:{r['repo']}` {n} new commit{'s' if n != 1 else ''}, latest «{latest}» (`{r['head']}`)")
+    return out
+
+
+def _format_changes_full(data: dict) -> str:
     out = [
         f"# Changes · head `{data['head'][:12]}` ({data['at']})",
         "",
@@ -600,9 +693,12 @@ def format_changes_md(data: dict) -> str:
         out += ["", "No changes."]
         return "\n".join(out)
 
-    for heading, items in (("Added", data["added"]), ("Modified", data["modified"])):
+    totals = data.get("totals") or {}
+    for heading, key in (("Added", "added"), ("Modified", "modified")):
+        items = data[key]
         if items:
-            out += ["", f"## {heading} ({len(items)})", ""]
+            more = totals.get(key, len(items)) - len(items)
+            out += ["", f"## {heading} ({len(items)}" + (f" of {totals[key]}, raise `limit` for the rest" if more > 0 else "") + ")", ""]
             for it in items:
                 out.append(f"- `{it['path']}` (v:`{it['version']}` · {it['type']}) **{it['title']}** — {it['message']} ({it['author']})")
                 if it["summary"]:
@@ -616,11 +712,7 @@ def format_changes_md(data: dict) -> str:
         for t in data["tasks"]:
             extra = f" · due {t['due']}" if t["due"] else ""
             out.append(f"- `{t['path']}` **{t['title']}** ({t['state']} · {t['priority']}{extra})")
-    if data["repos"]:
-        out += ["", "## Repos", ""]
-        for r in data["repos"]:
-            latest = r["commits"][0]["message"] if r["commits"] else ""
-            out.append(f"- `repo:{r['repo']}` `{r['head']}` ({r['branch']}) {latest}")
+    out += _repo_lines(data["repos"])
     return "\n".join(out).rstrip()
 
 
@@ -735,9 +827,19 @@ def format_events_md(ev: dict) -> str:
         has_any = True
         out.append(f"## Recent activity (since {rc['since']})")
         out.append("")
-        out.append(f"- Vault: {rc['commits']} commits (+{rc['added']} / ~{rc['modified']} / -{rc['deleted']} notes).")
-        for r in rc["repos"]:
-            out.append(f"- `repo:{r['repo']}` `{r['head']}`")
+        if rc["commits"]:
+            out.append(f"- Vault: {rc['commits']} commits (+{rc['added']} / ~{rc['modified']} / -{rc['deleted']} notes); "
+                       "details with `changes_since`.")
+        repos = rc["repos"]
+        if len(repos) > 4:
+            total = sum(r.get("new_commits", 0) for r in repos)
+            names = ", ".join(r["repo"] for r in repos)
+            out.append(f"- Repos: {total} new commits in {len(repos)} repos ({names}); details with `changes_since`.")
+        else:
+            for r in repos:
+                n = r.get("new_commits", len(r["commits"]))
+                latest = r["commits"][0]["message"] if r["commits"] else ""
+                out.append(f"- `repo:{r['repo']}`: {n} new commit{'s' if n != 1 else ''}, latest «{latest}».")
         out.append("")
 
     if not has_any:

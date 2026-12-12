@@ -415,6 +415,7 @@ class Repos:
             for entry in repo.get_walker(**kwargs):
                 c = entry.commit
                 out.append({"commit": c.id.decode()[:10], "date": time.strftime("%Y-%m-%d", time.gmtime(c.author_time)),
+                            "ts": c.author_time,
                             "author": c.author.decode("utf-8", "replace").split(" <")[0],
                             "message": c.message.decode("utf-8", "replace").strip().split("\n")[0]})
             return out

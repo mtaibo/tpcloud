@@ -1350,3 +1350,39 @@ def test_monitors_over_mcp(client):
     assert "Saved monitor `monitors/" in out
     listed = call("monitors", {})
     assert "UDC timetables" in listed and "never checked" in listed and "notify: change" in listed
+
+
+def test_changes_since_groups_mass_edits_and_events_skip_unchanged_repos(brains, me):
+    from app import orchestrator as O
+
+    b = seed(brains, me)
+    head = b.vault.head()
+    for i in range(60):
+        b.write(me, f"projects/bulk/note-{i:02d}.md",
+                f"---\ntitle: Bulk note {i}\ntype: note\nsummary: A long summary line number {i} for the bulk edit day.\n---\n\nBody {i}.\n")
+    data = O.changes_since(b, me, since=head)
+    full = O.format_changes_md(data, budget=40000)
+    assert full.count("projects/bulk/note-") >= 60
+    short = O.format_changes_md(data, budget=3000)
+    assert len(short) <= 3200 and "By folder" in short and "`projects/bulk/` 60 added" in short
+
+    class FakeRepos:
+        class R:
+            def __init__(self, name):
+                self.name, self.head, self.branch = name, "abcdef1234567", "main"
+
+        def list(self, owner):
+            return [self.R("mtaibo/quiet"), self.R("mtaibo/busy")]
+
+        def log(self, owner, name, path, limit):
+            if name.endswith("quiet"):
+                return [{"commit": "old", "date": "2020-01-01", "ts": 0, "author": "M", "message": "old work"}]
+            import time
+            return [{"commit": "new", "date": "2026-12-12", "ts": time.time(), "author": "M", "message": "fix: something real"}]
+
+    me_all = me
+    data = O.changes_since(b, me_all, since="2026-01-01", repos_service=FakeRepos())
+    assert [r["repo"] for r in data["repos"]] == ["busy"]
+    ev = O.build_events(b, me_all, repos_service=FakeRepos())
+    md = O.format_events_md(ev)
+    assert "repo:busy`: 1 new commit, latest «fix: something real»" in md and "quiet" not in md
