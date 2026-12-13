@@ -32,6 +32,8 @@
 	<string>public.app-category.utilities</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>TPCloud sends your weight, workouts, sleep, activity and heart data to your own Brain, so your routine and its progress are tracked in one place you own.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>TPCloud only reads your Health data to send it to your own Brain; it never writes to Health.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>TPCloud backs up your photos to your own storage so you can free up space on this device.</string>
 	<key>UIBackgroundModes</key>
