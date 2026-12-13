@@ -205,6 +205,31 @@ const freqOptions = computed(() => [
   { value: 'weekly', label: t('Weekly', 'Semanal') }, { value: 'monthly', label: t('Monthly', 'Mensual') },
 ])
 
+// ── the calendars themselves (each is a note in me/calendars, made here) ──
+const COLORS = ['purple', 'blue', 'green', 'orange', 'red', 'pink', 'teal', 'indigo', 'yellow', 'mint', 'cyan', 'gray']
+const managing = ref(false)
+const calForm = reactive({ path: null, title: '', color: 'purple', private: false })
+const calEditing = ref(false)
+function newCalendar() {
+  Object.assign(calForm, { path: null, title: '', color: COLORS.find(c => !calendars.value.some(x => x.color === c)) || 'blue', private: false })
+  calEditing.value = true
+  managing.value = true
+}
+function editCalendar(c) {
+  Object.assign(calForm, { path: c.path, title: c.title, color: c.color, private: c.sensitivity === 'private' })
+  calEditing.value = true
+}
+async function saveCalendar() {
+  busy.value = true
+  try {
+    if (calForm.path) await send('PATCH', '/calendars', { ...calForm })
+    else await send('POST', '/calendars', { title: calForm.title, color: calForm.color, private: calForm.private })
+    toast(t('Saved', 'Guardado'))
+    calEditing.value = false
+    await load()
+  } catch (e) { toast(e.message, 'warning') } finally { busy.value = false }
+}
+
 // ── subscribe (Apple Calendar) ──
 const subscribing = ref(false)
 const feeds = ref([])
@@ -240,6 +265,7 @@ async function copy(text) {
         <button type="button" class="btn btn-glass small" @click="thisWeek">{{ t('Today', 'Hoy') }}</button>
         <button type="button" class="icon-btn glass" :title="t('Next week', 'Semana siguiente')" @click="shift(1)"><Icon name="chevron-right" :size="16" :weight="2.4" /></button>
       </div>
+      <button type="button" class="btn btn-glass small" @click="calEditing = false; managing = true"><Icon name="list" :size="15" />{{ t('Calendars', 'Calendarios') }}</button>
       <button type="button" class="btn btn-glass small" @click="openSubscribe"><Icon name="calendar" :size="15" />{{ t('Subscribe', 'Suscribirse') }}</button>
       <button type="button" class="icon-btn glass" :title="t('New event', 'Nuevo evento')" :disabled="!writable.length" @click="startNew(today, 10)"><Icon name="plus" :size="18" :weight="2.2" /></button>
     </header>
@@ -251,7 +277,8 @@ async function copy(text) {
     <p v-else-if="error" class="callout danger pad">{{ error }}</p>
     <div v-else-if="!calendars.length" class="centre empty">
       <Icon name="calendar" :size="38" class="tertiary" />
-      <p class="secondary">{{ t('No calendars yet. A note becomes one with a `calendar:` header, e.g. `calendar: {color: purple}`.', 'Aún no hay calendarios. Una nota se convierte en uno con la cabecera `calendar:`, p. ej. `calendar: {color: purple}`.') }}</p>
+      <p class="secondary">{{ t('No calendars yet. Your AIs create and fill them (ask Alfred); you can also make one here.', 'Aún no hay calendarios. Los crean y llenan tus IA (pídeselo a Alfred); también puedes crear uno aquí.') }}</p>
+      <button type="button" class="btn btn-prominent" @click="newCalendar"><Icon name="plus" :size="16" />{{ t('New calendar', 'Nuevo calendario') }}</button>
     </div>
     <template v-else>
       <!-- Wide: the week -->
@@ -350,6 +377,31 @@ async function copy(text) {
       <p v-if="form.id && form.scope !== 'all'" class="footnote secondary">{{ form.scope === 'this' ? t('Only this day changes.', 'Solo cambia este día.') : t('Changes from this day on; earlier ones stay as they were.', 'Cambia desde este día; los anteriores se quedan como estaban.') }}</p>
     </Sheet>
 
+    <!-- Calendars -->
+    <Sheet v-model:open="managing" :title="calEditing ? (calForm.path ? t('Edit calendar', 'Editar calendario') : t('New calendar', 'Nuevo calendario')) : t('Calendars', 'Calendarios')"
+      :confirmable="calEditing" :can-confirm="!!calForm.title.trim()" :busy="busy" @confirm="saveCalendar">
+      <template v-if="!calEditing">
+        <ul class="cal-list">
+          <li v-for="c in calendars" :key="c.path">
+            <button type="button" :disabled="!c.writable" @click="editCalendar(c)">
+              <i :style="{ background: `var(--${c.color})` }" />
+              <span class="cl-title">{{ c.title }}<Icon v-if="c.sensitivity === 'private'" name="lock" :size="12" class="lock-i" /></span>
+              <span class="footnote tertiary">{{ c.count }} {{ t('events', 'eventos') }}</span>
+              <Icon name="chevron-right" :size="12" :weight="2.6" class="tertiary" />
+            </button>
+          </li>
+        </ul>
+        <button type="button" class="btn btn-glass" @click="newCalendar"><Icon name="plus" :size="16" />{{ t('New calendar', 'Nuevo calendario') }}</button>
+      </template>
+      <template v-else>
+        <label class="field"><span>{{ t('Name', 'Nombre') }}</span><input v-model="calForm.title" :placeholder="t('Routine', 'Rutina')" /></label>
+        <div class="field"><span>{{ t('Colour', 'Color') }}</span>
+          <div class="swatches"><button v-for="c in COLORS" :key="c" type="button" :class="{ on: calForm.color === c }" :style="{ background: `var(--${c})` }" :title="c" @click="calForm.color = c" /></div></div>
+        <div class="field row-toggle"><span>{{ t('Private (only AIs allowed to see private notes)', 'Privado (solo las IA que pueden ver notas privadas)') }}</span><Toggle v-model="calForm.private" /></div>
+        <p class="footnote secondary">{{ t('It lives as a note in me/calendars, so the AIs that see that branch see it too.', 'Vive como una nota en me/calendars, así que las IA que ven esa rama lo ven también.') }}</p>
+      </template>
+    </Sheet>
+
     <!-- Subscribe -->
     <Sheet v-model:open="subscribing" :title="t('Subscribe', 'Suscribirse')">
       <p class="footnote secondary pad">{{ t('A private link for Apple Calendar (or any calendar app). Whoever has it sees your calendars, private ones included, so keep it like a password. It refreshes on its own; the alerts come from Alfred, not from the calendar.', 'Un enlace privado para Calendario de Apple (o cualquier app de calendario). Quien lo tenga ve tus calendarios, también los privados, así que guárdalo como una contraseña. Se actualiza solo; los avisos te los da Alfred, no el calendario.') }}</p>
@@ -439,6 +491,16 @@ async function copy(text) {
 .newfeed { display: flex; flex-direction: column; gap: 10px; }
 .code { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 12px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); }
 .code pre { flex: 1; min-width: 0; overflow-x: auto; font: 12px ui-monospace, "SF Mono", Menlo, monospace; }
+.cal-list { list-style: none; margin: 0 0 14px; padding: 0; border-radius: 14px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); overflow: hidden; }
+.cal-list li + li { border-top: 0.5px solid var(--separator); }
+.cal-list button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 14px; text-align: left; color: var(--label); }
+.cal-list button:disabled { opacity: 0.6; }
+.cal-list i { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.cl-title { flex: 1; font-size: 15px; font-weight: 500; }
+.lock-i { margin-left: 5px; color: var(--orange); vertical-align: -1px; }
+.swatches { display: flex; gap: 10px; flex-wrap: wrap; }
+.swatches button { width: 30px; height: 30px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08); }
+.swatches button.on { box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 4px var(--label); }
 .feeds { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .feeds li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
 

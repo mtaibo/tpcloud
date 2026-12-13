@@ -3,9 +3,8 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import Icon from '@ui/Icon.vue'
 import ListRow from '@ui/ListRow.vue'
 import ListSection from '@ui/ListSection.vue'
-import Segmented from '@ui/Segmented.vue'
 import Sheet from '@ui/Sheet.vue'
-import Toggle from '@ui/Toggle.vue'
+import AccessEditor from '../components/AccessEditor.vue'
 import { confirmDestructive, toast } from '@ui/dialog.js'
 import { ago, formatDateTime } from '@ui/format.js'
 import { t } from '@ui/i18n.js'
@@ -18,11 +17,12 @@ const grants = ref([])
 const loading = ref(true)
 const detail = ref(null)
 const activity = ref([])
-const edit = reactive({ name: '', allow: '', deny: '', ceiling: 'normal', write: 'append', system: false, files: '', repos: '', albums: '' })
+const blankAccess = () => ({ allow: [], deny: [], ceiling: 'normal', write: 'append', system: false, files: [], repos: [], albums: [], deletes: [] })
+const edit = reactive({ name: '', access: blankAccess() })
 const busy = ref(false)
 const creating = ref(false)
 const created = ref(null)
-const form = reactive({ name: '', kind: 'claude-code', allow: 'projects/**\ntopics/**\nudc/**', deny: '', ceiling: 'normal', write: 'append', system: false, files: '', repos: '' })
+const form = reactive({ name: '', kind: 'claude-code', access: { ...blankAccess(), allow: ['projects/**', 'topics/**', 'udc/**'] } })
 
 const active = computed(() => grants.value.filter(g => g.active))
 const revoked = computed(() => grants.value.filter(g => !g.active).slice(0, 10))
@@ -33,22 +33,12 @@ const writeOptions = computed(() => [
   { value: 'propose', label: t('Propose', 'Proponer') },
   { value: 'write', label: t('Write', 'Escribir') },
 ])
-const ceilingOptions = computed(() => [
-  { value: 'normal', label: t('Normal notes', 'Notas normales') },
-  { value: 'private', label: t('Also private', 'También privadas') },
-])
-const writeHelp = computed(() => ({
-  none: t('Only reads.', 'Solo lee.'),
-  append: t('Saves captures and sessions («guarda el progreso»), changes nothing else.', 'Guarda capturas y sesiones («guarda el progreso»), no cambia nada más.'),
-  propose: t('Its changes wait for you in Requests.', 'Sus cambios te esperan en Peticiones.'),
-  write: t('Writes and changes notes; each change can be undone.', 'Escribe y cambia notas; cada cambio se puede deshacer.'),
-}))
 
 const KIND_ICON = { claude: 'bolt', 'claude-code': 'terminal', chatgpt: 'globe', gemini: 'globe', codex: 'terminal', cursor: 'terminal', local: 'desktop', other: 'app' }
 const KIND_TINT = { claude: 'orange', 'claude-code': 'orange', chatgpt: 'green', gemini: 'blue', codex: 'gray', cursor: 'indigo', local: 'teal', other: 'purple' }
 
 function summary(g) {
-  const parts = [g.allow.join(', ') || t('only the map', 'solo el mapa')]
+  const parts = [g.allow.includes('**') ? t('everything', 'todo') : g.allow.map(p => p.replace(/\/\*\*$/, '')).join(', ') || t('only the map', 'solo el mapa')]
   parts.push(writeOptions.value.find(o => o.value === g.write)?.label || g.write)
   if (g.ceiling === 'private') parts.push(t('private too', 'también privadas'))
   if (g.system) parts.push(t('may edit the rules', 'puede editar las reglas'))
@@ -61,7 +51,6 @@ function summary(g) {
 function lastUse(g) {
   return g.last_used ? ago(g.last_used * 1000) : t('never', 'nunca')
 }
-const lines = text => text.split(/[\n,]/).map(s => s.trim()).filter(Boolean)
 
 async function load() {
   try { grants.value = await get('/grants') } finally { loading.value = false }
@@ -69,8 +58,8 @@ async function load() {
 
 async function open(g) {
   detail.value = g
-  Object.assign(edit, { name: g.name, allow: g.allow.join('\n'), deny: g.deny.join('\n'), ceiling: g.ceiling, write: g.write, system: g.system,
-    files: (g.files || []).join('\n'), repos: (g.repos || []).join('\n'), albums: (g.albums || []).join('\n') })
+  Object.assign(edit, { name: g.name, access: { allow: [...g.allow], deny: [...g.deny], ceiling: g.ceiling, write: g.write, system: g.system,
+    files: [...(g.files || [])], repos: [...(g.repos || [])], albums: [...(g.albums || [])], deletes: [...(g.deletes || [])] } })
   activity.value = []
   activity.value = await get(`/activity?grant=${g.id}&limit=60`)
 }
@@ -78,11 +67,7 @@ async function open(g) {
 async function saveDetail() {
   busy.value = true
   try {
-    await send('PATCH', `/grants/${detail.value.id}`, {
-      name: edit.name, allow: lines(edit.allow), deny: lines(edit.deny), ceiling: edit.ceiling, write: edit.write, system: edit.system,
-      files: lines(edit.files), repos: lines(edit.repos),
-      albums: edit.albums.split('\n').map(s => s.trim()).filter(Boolean),
-    })
+    await send('PATCH', `/grants/${detail.value.id}`, { name: edit.name, ...edit.access })
     toast(t('Saved', 'Guardado'))
     detail.value = null
     await load()
@@ -110,17 +95,15 @@ async function dropElevation(e) {
 
 function startCreate() {
   created.value = null
-  Object.assign(form, { name: '', kind: 'claude-code', allow: 'projects/**\ntopics/**\nudc/**', deny: '', ceiling: 'normal', write: 'append', system: false, files: '', repos: '' })
+  Object.assign(form, { name: '', kind: 'claude-code', access: { ...blankAccess(), allow: ['projects/**', 'topics/**', 'udc/**'] } })
   creating.value = true
 }
 
 async function create() {
   busy.value = true
   try {
-    const g = await send('POST', '/grants', {
-      name: form.name.trim(), kind: form.kind, allow: lines(form.allow), deny: lines(form.deny),
-      ceiling: form.ceiling, write: form.write, system: form.system, files: lines(form.files), repos: lines(form.repos),
-    })
+    const { deletes, ...access } = form.access
+    const g = await send('POST', '/grants', { name: form.name.trim(), kind: form.kind, ...access })
     created.value = g
     await load()
     refreshStatus()
@@ -191,21 +174,7 @@ onMounted(async () => {
       <template v-if="detail">
         <p v-if="detail.client" class="footnote secondary pad">{{ t('Signed in with OAuth as', 'Conectada con OAuth como') }} «{{ detail.client.name }}»</p>
         <label class="field"><span>{{ t('Name', 'Nombre') }}</span><input v-model="edit.name" /></label>
-        <label class="field"><span>{{ t('Branches it may see (one per line)', 'Ramas que puede ver (una por línea)') }}</span>
-          <textarea v-model="edit.allow" rows="3" placeholder="projects/**" /></label>
-        <label class="field"><span>{{ t('Kept from it, even inside those', 'Vetadas, aunque estén dentro') }}</span>
-          <textarea v-model="edit.deny" rows="2" placeholder="projects/fichaje/**" /></label>
-        <div class="field"><span>{{ t('What it sees', 'Qué ve') }}</span><Segmented v-model="edit.ceiling" :options="ceilingOptions" /></div>
-        <div class="field"><span>{{ t('What it may write', 'Qué puede escribir') }}</span><Segmented v-model="edit.write" :options="writeOptions" />
-          <p class="footnote secondary">{{ writeHelp[edit.write] }}</p></div>
-        <div class="field row-toggle"><span>{{ t('May change the manual for AIs (manual/)', 'Puede cambiar el manual para IAs (manual/)') }}</span><Toggle v-model="edit.system" /></div>
-        <label class="field"><span>{{ t('Store folders it may read (one per line)', 'Carpetas de Store que puede leer (una por línea)') }}</span>
-          <textarea v-model="edit.files" rows="2" placeholder="UDC/**" /></label>
-        <label class="field"><span>{{ t('Repos it may read', 'Repos que puede leer') }}</span>
-          <textarea v-model="edit.repos" rows="2" placeholder="udc-*" /></label>
-        <label class="field"><span>{{ t('Photo albums it may put photos in (one per line)', 'Álbumes de fotos en los que puede meter fotos (uno por línea)') }}</span>
-          <textarea v-model="edit.albums" rows="2" :placeholder="t('Daily food', 'Comida diaria')" />
-          <p class="footnote secondary">{{ t('With one, it also sees the photos of the last 24 hours (never older ones) to pick what goes there. It can’t delete or move anything else.', 'Con uno, también ve las fotos de las últimas 24 horas (nunca más antiguas) para elegir qué va ahí. No puede borrar ni mover nada más.') }}</p></label>
+        <AccessEditor v-model="edit.access" />
 
         <ListSection v-if="detail.elevations?.length" :header="t('Temporary permissions', 'Permisos temporales')" icons>
           <ListRow v-for="e in detail.elevations" :key="e.id" icon="clock" tint="orange" :title="`${e.kind}: ${e.value}`"
@@ -237,15 +206,7 @@ onMounted(async () => {
         <label class="field"><span>{{ t('Name', 'Nombre') }}</span><input v-model="form.name" :placeholder="t('Claude Code on the Mac', 'Claude Code en el Mac')" /></label>
         <label class="field"><span>{{ t('Kind', 'Tipo') }}</span>
           <select v-model="form.kind"><option value="claude-code">Claude Code</option><option value="codex">Codex</option><option value="gemini">Gemini CLI</option><option value="cursor">Cursor</option><option value="local">{{ t('Local model', 'Modelo local') }}</option><option value="other">{{ t('Other', 'Otra') }}</option></select></label>
-        <label class="field"><span>{{ t('Branches it may see (one per line)', 'Ramas que puede ver (una por línea)') }}</span><textarea v-model="form.allow" rows="3" /></label>
-        <div class="field"><span>{{ t('What it sees', 'Qué ve') }}</span><Segmented v-model="form.ceiling" :options="ceilingOptions" /></div>
-        <div class="field"><span>{{ t('What it may write', 'Qué puede escribir') }}</span><Segmented v-model="form.write" :options="writeOptions" />
-          <p class="footnote secondary">{{ writeHelp[form.write] }}</p></div>
-        <div class="field row-toggle"><span>{{ t('May change the manual for AIs (manual/)', 'Puede cambiar el manual para IAs (manual/)') }}</span><Toggle v-model="form.system" /></div>
-        <label class="field"><span>{{ t('Store folders it may read (one per line)', 'Carpetas de Store que puede leer (una por línea)') }}</span>
-          <textarea v-model="form.files" rows="2" placeholder="UDC/**" /></label>
-        <label class="field"><span>{{ t('Repos it may read', 'Repos que puede leer') }}</span>
-          <textarea v-model="form.repos" rows="2" placeholder="*" /></label>
+        <AccessEditor v-model="form.access" />
       </template>
       <template v-else>
         <p class="callout pad">{{ t('Copy the token now: it isn’t shown again. Whoever has it gets this access, so keep it like a password.', 'Copia el token ahora: no se vuelve a mostrar. Quien lo tenga obtiene este acceso, así que guárdalo como una contraseña.') }}</p>

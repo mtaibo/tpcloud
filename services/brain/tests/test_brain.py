@@ -298,7 +298,7 @@ def test_mcp_over_http(client):
     names = {t["name"] for t in tools}
     assert names == {"task_context", "changes_since", "events", "host_status", "request_action",
                      "overview", "open", "video_frames", "search", "write", "edit", "move", "delete",
-                     "capture", "describe_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_event", "save_session", "request_access"}
+                     "capture", "describe_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_calendar", "save_event", "save_session", "request_access"}
 
     def call(name, args):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()
@@ -1820,3 +1820,43 @@ def test_calendar_over_mcp_rest_and_feed(client):
     assert client.get("/cal/nope.ics").status_code == 404
     client.delete(f"/api/calendar/feeds/{feed['id']}", headers=owner)
     assert client.get(path).status_code == 404
+
+
+def test_calendars_made_from_the_panel(client):
+    owner = {"cookie": "session=ok"}
+    r = client.post("/api/calendars", headers=owner, json={"title": "Rutina", "color": "purple"})
+    assert r.status_code == 200, r.text
+    assert r.json()["path"] == "me/calendars/rutina.md" and r.json()["color"] == "purple"
+    p = client.post("/api/calendars", headers=owner, json={"title": "Personal", "color": "blue", "private": True}).json()
+    assert p["sensitivity"] == "private"
+    assert client.post("/api/calendars", headers=owner, json={"title": "rutina"}).status_code == 409
+    assert client.post("/api/calendars", headers=owner, json={"title": "X", "color": "beige"}).status_code == 400
+    ch = client.patch("/api/calendars", headers=owner, json={"path": p["path"], "title": "Citas", "color": "teal", "private": False}).json()
+    assert ch["title"] == "Citas" and ch["color"] == "teal" and ch["sensitivity"] == "normal"
+    assert [c["title"] for c in client.get("/api/calendars", headers=owner).json()] == ["Citas", "Rutina"]
+    note = client.get("/api/note", headers=owner, params={"path": "me/calendars/rutina.md"}).json()
+    assert note["meta"]["calendar"] == {"color": "purple"}
+
+
+def test_an_ai_makes_its_calendars(client):
+    owner = {"cookie": "session=ok"}
+    tok = client.post("/api/grants", headers=owner, json={"name": "Alfred", "allow": ["me/**"], "ceiling": "private", "write": "write"}).json()["token"]
+    reader = client.post("/api/grants", headers=owner, json={"name": "Reader", "allow": ["me/**"]}).json()["token"]
+
+    def call(tk, name, args):
+        res = rpc(client, tk, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res, res["content"][0]["text"]
+
+    res, out = call(tok, "calendar", {})
+    assert "save_calendar" in out
+    res, out = call(tok, "save_calendar", {"title": "Rutina", "color": "purple"})
+    assert not res["isError"] and "Created the calendar «Rutina» (`me/calendars/rutina.md`, purple)" in out
+    res, out = call(tok, "save_calendar", {"title": "Personal", "color": "blue", "private": True})
+    assert "private" in out
+    res, out = call(tok, "save_calendar", {"title": "rutina", "color": "indigo", "rename": "Rutina diaria"})
+    assert "Changed the calendar «Rutina diaria»" in out and "indigo" in out
+    res, out = call(tok, "save_event", {"calendar": "Rutina diaria", "title": "Gym", "start": "2026-12-14 10:00", "end": "12:00"})
+    assert not res["isError"], out
+    res, out = call(reader, "save_calendar", {"title": "Mine"})
+    assert res["isError"]
+    assert [c["title"] for c in client.get("/api/calendars", headers=owner).json()] == ["Personal", "Rutina diaria"]

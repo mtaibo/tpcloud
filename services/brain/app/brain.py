@@ -306,7 +306,7 @@ class Brain:
                 "as images, videos as frames, PDFs as text; `video_frames` looks closer at a stretch of a video, "
                 "frame by frame), `repo:<name>/<path>` a repo's file. `search` looks in notes, files and repos at "
                 "once. Change notes with `write` and `edit` (checked against the structure above), `capture` when "
-                "unsure where something goes, `tasks` and `save_task` for pending work, `monitors` and `save_monitor` for what to check in the morning review, `logs` and `log` for records (numbers attached to a note: weigh-ins, meals, gym sets), `save_session` when the "
+                "unsure where something goes, `tasks` and `save_task` for pending work, `monitors` and `save_monitor` for what to check in the morning review, `logs` and `log` for records (numbers attached to a note: weigh-ins, meals, gym sets), `calendar`, `save_calendar` and `save_event` for the owner's calendars (routine blocks, appointments, any event; never write a schedule as text), `photos` and `add_to_album` when your access has a photo album, `save_session` when the "
                 "owner says «guarda el progreso», `events` / `host_status` / `request_action` for live status and "
                 "owner-approved actions, `request_access` for what your access doesn't allow."]
         self._log(access, "overview")
@@ -1356,6 +1356,55 @@ class Brain:
                         "sensitivity": r["sensitivity"]})
         return out
 
+    CALENDAR_FOLDER = "me/calendars"
+
+    def create_calendar(self, access: Access, title: str, color: str = "blue", private: bool = False,
+                        about: str = "") -> dict:
+        """A new calendar: a note in `me/calendars/` with a `calendar:` header (made by an AI or from the panel)."""
+        title = " ".join((title or "").split())[:80]
+        if not title:
+            raise BrainError("A calendar needs a name.")
+        if any(c["title"].casefold() == title.casefold() for c in self.calendars(access)):
+            raise Conflict(f"There's already a calendar called {title!r}.")
+        try:
+            head = C.parse_header({"color": color})
+        except C.CalendarError as e:
+            raise BrainError(str(e)) from None
+        path = self._free_path(f"{self.CALENDAR_FOLDER}/{N.slug(title) or 'calendar'}.md")
+        meta = {"title": title, "type": "note", "summary": (about or f"Calendar: {title}.").strip()[:200],
+                "calendar": head}
+        if private:
+            meta["sensitivity"] = "private"
+        body = f"# {title}\n\nA calendar: its events are in the Brain's calendar (panel → Calendar; AIs use `calendar` and `save_event`).\n"
+        if not self.vault.exists(N.folder_note(self.CALENDAR_FOLDER)):
+            self.write(access, N.folder_note(self.CALENDAR_FOLDER),
+                       "---\ntitle: Calendars\ntype: topic\nsummary: Miguel's calendars; each note here is one, its events live in the Brain's calendar.\n---\n\n# Calendars\n",
+                       message="docs: add the calendars folder")
+        self.write(access, path, N.Note(path=path, meta=meta, body=body).render(), message=f"docs: add the calendar {title}")
+        return next(c for c in self.calendars(access) if c["path"] == path)
+
+    def update_calendar(self, access: Access, ref: str, title: str | None = None, color: str | None = None,
+                        private: bool | None = None) -> dict:
+        cal = self._calendar_of(access, ref, write=True)
+        text = self.vault.read(cal["path"]) or ""
+        note = N.parse(cal["path"], text)
+        meta = dict(note.meta)
+        if title is not None and " ".join(title.split()):
+            meta["title"] = " ".join(title.split())[:80]
+        if color is not None:
+            try:
+                meta["calendar"] = C.parse_header({"color": color})
+            except C.CalendarError as e:
+                raise BrainError(str(e)) from None
+        if private is not None:
+            if private:
+                meta["sensitivity"] = "private"
+            elif meta.get("sensitivity") == "private":
+                meta.pop("sensitivity")
+        self.write(access, cal["path"], N.Note(path=cal["path"], meta=meta, body=note.body).render(),
+                   N.version_of(text), message=f"docs: change the calendar {meta['title']}")
+        return next(c for c in self.calendars(access) if c["path"] == cal["path"])
+
     def _calendar_of(self, access: Access, ref: str, write: bool = False) -> dict:
         cals = self.calendars(access)
         ref_ = (ref or "").strip()
@@ -1363,8 +1412,7 @@ class Brain:
         found = next((c for c in cals if c["path"] == path or c["title"].casefold() == ref_.casefold()), None)
         if found is None:
             names = ", ".join(f"{c['title']} (`{c['path']}`)" for c in cals) or "none yet"
-            raise NotFound(f"No calendar {ref!r}. Calendars: {names}. A note becomes one with a `calendar:` header, "
-                           "e.g. `calendar: {color: purple}`.")
+            raise NotFound(f"No calendar {ref!r}. Calendars: {names}. Create one with `save_calendar`.")
         if write and not found["writable"]:
             raise Denied(f"Your access doesn't let you change the calendar `{found['path']}`.")
         return found

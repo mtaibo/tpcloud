@@ -698,6 +698,16 @@ async def files_list(path: str = "", access: Access = Depends(owner)):
     return await brains.files.list(access.owner, path)
 
 
+@app.get("/api/photo-albums")
+async def photo_albums(access: Access = Depends(owner)):
+    """The owner's photo albums, to pick which ones an AI may put photos in."""
+    try:
+        return [{"id": a["id"], "name": a["name"], "count": a.get("count", 0), "hides_from_library": a.get("hides_from_library", False)}
+                for a in await brains.files.albums(access.owner) if a.get("kind") != "favorites"]
+    except SourceError:
+        return []
+
+
 @app.get("/api/files/search")
 async def files_search(q: str, path: str = "", access: Access = Depends(owner)):
     return await brains.files.search(access.owner, q, path)
@@ -981,6 +991,23 @@ def _event_changes(body: EventIn) -> dict:
 @app.get("/api/calendars")
 def calendars_list(access: Access = Depends(owner)):
     return brain_of(access).calendars(access)
+
+
+class CalendarIn(BaseModel):
+    title: str | None = None
+    color: str | None = None
+    private: bool | None = None
+    path: str | None = None
+
+
+@app.post("/api/calendars")
+def calendars_new(body: CalendarIn, access: Access = Depends(owner)):
+    return brain_of(access).create_calendar(access, body.title or "", body.color or "blue", bool(body.private))
+
+
+@app.patch("/api/calendars")
+def calendars_change(body: CalendarIn, access: Access = Depends(owner)):
+    return brain_of(access).update_calendar(access, body.path or "", body.title, body.color, body.private)
 
 
 @app.get("/api/calendar")
