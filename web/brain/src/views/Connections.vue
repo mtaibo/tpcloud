@@ -17,7 +17,7 @@ const grants = ref([])
 const loading = ref(true)
 const detail = ref(null)
 const activity = ref([])
-const blankAccess = () => ({ allow: [], deny: [], ceiling: 'normal', write: 'append', system: false, files: [], repos: [], albums: [], deletes: [] })
+const blankAccess = () => ({ allow: [], deny: [], ceiling: 'normal', write: 'append', system: false, files: [], repos: [], albums: [], deletes: [], custody: false })
 const edit = reactive({ name: '', access: blankAccess() })
 const busy = ref(false)
 const creating = ref(false)
@@ -44,6 +44,7 @@ function summary(g) {
   if (g.system) parts.push(t('may edit the rules', 'puede editar las reglas'))
   if (g.files?.length) parts.push(t(`files: ${g.files.join(', ')}`, `archivos: ${g.files.join(', ')}`))
   if (g.repos?.length) parts.push(t(`repos: ${g.repos.join(', ')}`, `repos: ${g.repos.join(', ')}`))
+  if (g.custody) parts.push(t('custody', 'custodia'))
   if (g.albums?.length) parts.push(t(`albums: ${g.albums.join(', ')}`, `álbumes: ${g.albums.join(', ')}`))
   if (g.elevations?.length) parts.push(t(`${g.elevations.length} temporary`, `${g.elevations.length} temporales`))
   return parts.join(' · ')
@@ -59,7 +60,7 @@ async function load() {
 async function open(g) {
   detail.value = g
   Object.assign(edit, { name: g.name, access: { allow: [...g.allow], deny: [...g.deny], ceiling: g.ceiling, write: g.write, system: g.system,
-    files: [...(g.files || [])], repos: [...(g.repos || [])], albums: [...(g.albums || [])], deletes: [...(g.deletes || [])] } })
+    files: [...(g.files || [])], repos: [...(g.repos || [])], albums: [...(g.albums || [])], deletes: [...(g.deletes || [])], custody: !!g.custody } })
   activity.value = []
   activity.value = await get(`/activity?grant=${g.id}&limit=60`)
 }

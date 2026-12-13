@@ -157,6 +157,9 @@ const rawAllow = raw('allow'), rawDeny = raw('deny'), rawFiles = raw('files'), r
 
     <ListSection :header="t('What it may do', 'Qué puede hacer')" icons>
       <div class="seg"><Segmented v-model="model.write" :options="writeOptions" /><p class="footnote secondary">{{ writeHelp }}</p></div>
+      <ListRow icon="lock" tint="red" :title="t('Ask for codes in custody', 'Pedir códigos en custodia')" :subtitle="t('Only for a justified cause, after a wait (Custody)', 'Solo por una causa justificada, tras esperar (Custodia)')" small-subtitle>
+        <template #trailing><Toggle v-model="model.custody" /></template>
+      </ListRow>
       <ListRow icon="pages" tint="gray" :title="t('Change the manual for AIs', 'Cambiar el manual para IA')" :subtitle="t('The rules every AI reads first', 'Las reglas que toda IA lee primero')" small-subtitle>
         <template #trailing><Toggle v-model="model.system" /></template>
       </ListRow>

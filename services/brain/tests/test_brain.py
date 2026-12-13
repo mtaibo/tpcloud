@@ -298,7 +298,7 @@ def test_mcp_over_http(client):
     names = {t["name"] for t in tools}
     assert names == {"task_context", "changes_since", "events", "host_status", "request_action",
                      "overview", "open", "video_frames", "search", "write", "edit", "move", "delete",
-                     "capture", "describe_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_calendar", "save_event", "save_session", "request_access"}
+                     "capture", "describe_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_calendar", "save_event", "escrow", "save_session", "request_access"}
 
     def call(name, args):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()
@@ -1860,3 +1860,80 @@ def test_an_ai_makes_its_calendars(client):
     res, out = call(reader, "save_calendar", {"title": "Mine"})
     assert res["isError"]
     assert [c["title"] for c in client.get("/api/calendars", headers=owner).json()] == ["Personal", "Rutina diaria"]
+
+
+def test_custody_keeps_a_code_from_the_owner(client, monkeypatch, tmp_path):
+    import os
+    import app.main as main
+    from app import escrow as E
+
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr(E.time, "time", lambda: clock[0])
+    owner = {"cookie": "session=ok"}
+    assert client.post("/api/escrow", headers=owner, json={"name": "screen-time", "title": "Código de Tiempo de uso"}).status_code == 200
+    link = client.post("/api/escrow/screen-time/deposit", headers=owner).json()["url"]
+    path = "/escrow/d/" + link.rsplit("/", 1)[1]
+    page = client.get(path)
+    assert page.status_code == 200 and "Código de Tiempo de uso" in page.text
+    bad = client.post(path, content="code=4821&again=4812", headers={"content-type": "application/x-www-form-urlencoded"})
+    assert "No coinciden" in bad.text
+    ok = client.post(path, content="code=4821&again=4821", headers={"content-type": "application/x-www-form-urlencoded"})
+    assert "Guardado" in ok.text
+    assert "ya se usó" in client.get(path).text.lower()
+
+    # Plain text on the host, outside the vault, readable only by the service.
+    f = main.DATA_DIR / "escrow" / OWNER / "screen-time.txt"
+    assert f.read_text().strip() == "4821" and oct(os.stat(f).st_mode & 0o777) == "0o600"
+    vault = main.DATA_DIR / "users" / OWNER / "vault"
+    assert not any("4821" in p.read_text(errors="ignore") for p in vault.rglob("*.md"))
+    # No owner endpoint gives it back.
+    for url in ("/api/escrow", "/api/export", "/api/activity", "/api/tree"):
+        assert "4821" not in client.get(url, headers=owner).text
+    assert client.get("/api/escrow", headers=owner).json()["items"][0]["state"] == "kept"
+
+    plain = client.post("/api/grants", headers=owner, json={"name": "Plain", "allow": ["me/**"], "write": "write"}).json()
+    alfred = client.post("/api/grants", headers=owner, json={"name": "Alfred", "allow": ["me/**"], "write": "write", "custody": True}).json()
+
+    def call(tok, args):
+        res = rpc(client, tok, "tools/call", {"name": "escrow", "arguments": args}).json()["result"]
+        return res["isError"], res["content"][0]["text"]
+
+    err, out = call(plain["token"], {})
+    assert err and "no custody" in out
+    err, out = call(alfred["token"], {})
+    assert not err and "screen-time" in out and "4821" not in out
+    err, out = call(alfred["token"], {"name": "screen-time", "reason": "aburrido"})
+    assert err and "at least 30" in out
+    reason = "His bank app is blocked and he must confirm a transfer today; showed me the bank's SMS."
+    err, out = call(alfred["token"], {"name": "screen-time", "reason": reason})
+    assert not err and "Request recorded" in out and "4821" not in out
+    rid = out.split("`")[1]
+    err, out = call(alfred["token"], {"name": "screen-time", "reason": reason})
+    assert "already waiting" in out
+    err, out = call(alfred["token"], {"request": rid})
+    assert err and "Not yet: 30 more minute" in out
+    clock[0] += 31 * 60
+    err, out = call(plain["token"], {"request": rid})
+    assert err
+    err, out = call(alfred["token"], {"request": rid})
+    assert not err and "4821" in out and "burned" in out
+    reqs = client.get("/api/escrow", headers=owner).json()
+    assert reqs["items"][0]["state"] == "burned" and reqs["requests"][0]["status"] == "released" and "4821" not in str(reqs)
+    err, out = call(alfred["token"], {"name": "screen-time", "reason": reason})
+    assert err and "burned" in out
+
+    # A new code from the brother; a second release the same day is refused.
+    link = client.post("/api/escrow/screen-time/deposit", headers=owner).json()["url"]
+    client.post("/escrow/d/" + link.rsplit("/", 1)[1], content="code=1357&again=1357", headers={"content-type": "application/x-www-form-urlencoded"})
+    err, out = call(alfred["token"], {"name": "screen-time", "reason": reason})
+    rid = out.split("`")[1]
+    clock[0] += 31 * 60
+    err, out = call(alfred["token"], {"request": rid})
+    assert err and "not again today" in out and "1357" not in out
+    # After a day it works; a request left too long expires.
+    clock[0] += 24 * 3600
+    err, out = call(alfred["token"], {"name": "screen-time", "reason": reason})
+    rid = out.split("`")[1]
+    clock[0] += 3 * 3600
+    err, out = call(alfred["token"], {"request": rid})
+    assert err and "expired" in out

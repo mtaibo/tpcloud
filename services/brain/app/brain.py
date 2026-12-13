@@ -2203,6 +2203,9 @@ class Brains:
         from .shares import Shares
 
         self.shares = Shares(self.grants.db, self.grants.lock)
+        from .escrow import Escrow
+
+        self.escrow = Escrow(data_dir / "escrow", self.grants.db, self.grants.lock)
         self._open: dict[str, Brain] = {}
         self._lock = threading.Lock()
 

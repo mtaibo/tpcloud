@@ -100,7 +100,8 @@ AUDIT_DAYS = 180
 # Columns added after the first release, put on older databases at start.
 TOKEN_COLUMNS = {"kind": "text not null default 'personal'", "expires": "real", "client_id": "text", "family": "text"}
 GRANT_COLUMNS = {"files": "text not null default '[]'", "repos": "text not null default '[]'",
-                 "deletes": "text not null default '[]'", "albums": "text not null default '[]'"}
+                 "deletes": "text not null default '[]'", "albums": "text not null default '[]'",
+                 "custody": "integer not null default 0"}
 ELEVATION_KINDS = ("allow", "ceiling", "write", "system", "files", "repos", "delete", "albums")
 
 
@@ -124,6 +125,8 @@ class Grant:
     # Photo albums it may put photos in (exact names; empty = no photo access). With one, it also sees
     # the photos of the last 24 hours, and nothing else of the library.
     albums: list[str] = field(default_factory=list)
+    # May ask for codes kept from the owner (custody), only through the wait and the reason. Owner-set only.
+    custody: bool = False
     created: float = 0.0
     last_used: float | None = None
     expires: float | None = None
@@ -155,6 +158,7 @@ def _row_to_grant(r: sqlite3.Row) -> Grant:
         repos=json.loads(r["repos"]) if "repos" in r.keys() and r["repos"] else [],
         deletes=json.loads(r["deletes"]) if "deletes" in r.keys() and r["deletes"] else [],
         albums=json.loads(r["albums"]) if "albums" in r.keys() and r["albums"] else [],
+        custody=bool(r["custody"]) if "custody" in r.keys() else False,
     )
 
 
@@ -215,7 +219,7 @@ class Grants:
                deny: list[str] | None = None, ceiling: str = "normal", write: str = "none",
                system: bool = False, share: bool = False, expires: float | None = None,
                files: list[str] | None = None, repos: list[str] | None = None,
-               albums: list[str] | None = None) -> Grant:
+               albums: list[str] | None = None, custody: bool = False) -> Grant:
         if ceiling not in CEILINGS:
             raise ValueError(f"ceiling must be one of {CEILINGS}")
         if write not in WRITE_MODES:
@@ -227,14 +231,14 @@ class Grants:
                   allow=check_patterns(allow if allow is not None else ["projects/**"]),
                   deny=check_patterns(deny or []), ceiling=ceiling, write=write, system=system, share=share,
                   files=check_patterns(files or []), repos=check_patterns(repos or []),
-                  albums=check_albums(albums or []),
+                  albums=check_albums(albums or []), custody=bool(custody),
                   created=time.time(), expires=expires)
         with self.lock:
             self.db.execute(
-                "insert into grants (id, owner, name, kind, allow, deny, ceiling, write, system, share, created, expires, files, repos, albums)"
-                " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "insert into grants (id, owner, name, kind, allow, deny, ceiling, write, system, share, created, expires, files, repos, albums, custody)"
+                " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (g.id, owner, g.name, g.kind, json.dumps(g.allow), json.dumps(g.deny), g.ceiling, g.write,
-                 int(g.system), int(g.share), g.created, g.expires, json.dumps(g.files), json.dumps(g.repos), json.dumps(g.albums)),
+                 int(g.system), int(g.share), g.created, g.expires, json.dumps(g.files), json.dumps(g.repos), json.dumps(g.albums), int(g.custody)),
             )
             self.db.commit()
         return g
@@ -259,7 +263,7 @@ class Grants:
             if changes["write"] not in WRITE_MODES:
                 raise ValueError(f"write must be one of {WRITE_MODES}")
             cols["write"] = changes["write"]
-        for key in ("system", "share"):
+        for key in ("system", "share", "custody"):
             if changes.get(key) is not None:
                 cols[key] = int(bool(changes[key]))
         if "expires" in changes:

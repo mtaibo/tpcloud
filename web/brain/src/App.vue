@@ -19,6 +19,7 @@ import Requests from './views/Requests.vue'
 import Consent from './views/Consent.vue'
 import Sources from './views/Sources.vue'
 import Shares from './views/Shares.vue'
+import Custody from './views/Custody.vue'
 
 // Four things to do here (Miguel, 2026-12-12): look at the brain (the graph, first), the tasks, read
 // the notes, see the activity; and the access, which is what matters most and stays on its own.
@@ -35,6 +36,7 @@ const accessScreens = computed(() => [
   { id: 'connections', icon: 'key', name: t('Connections', 'Conexiones') },
   { id: 'requests', icon: 'bolt', name: t('Requests', 'Peticiones'), badge: state.status?.pending || 0, alert: true },
   { id: 'shares', icon: 'link', name: t('Links', 'Enlaces') },
+  { id: 'custody', icon: 'lock', name: t('Custody', 'Custodia') },
   { id: 'sources', icon: 'server', name: t('Sources', 'Fuentes') },
 ])
 const accessIds = computed(() => accessScreens.value.map(s => s.id))
@@ -44,7 +46,7 @@ const mobileTabs = computed(() => [
   { id: 'connections', label: t('Access', 'Acceso'), icon: 'key', dot: !!state.status?.pending },
 ])
 
-const views = { graph: Graph, tasks: Tasks, calendar: Calendar, notes: Notes, activity: Activity, sources: Sources, shares: Shares, connections: Connections, requests: Requests }
+const views = { graph: Graph, tasks: Tasks, calendar: Calendar, notes: Notes, activity: Activity, sources: Sources, shares: Shares, custody: Custody, connections: Connections, requests: Requests }
 const current = computed(() => views[route.view] || Graph)
 const activeId = computed(() => (views[route.view] ? route.view : 'graph'))
 const mobileActive = computed(() => (accessIds.value.includes(activeId.value) ? 'connections' : activeId.value))

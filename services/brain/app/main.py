@@ -337,6 +337,7 @@ class GrantIn(BaseModel):
     files: list[str] | None = None
     repos: list[str] | None = None
     albums: list[str] | None = None
+    custody: bool = False
 
 
 class GrantPatch(BaseModel):
@@ -352,6 +353,7 @@ class GrantPatch(BaseModel):
     repos: list[str] | None = None
     deletes: list[str] | None = None
     albums: list[str] | None = None
+    custody: bool | None = None
 
 
 @app.get("/api/grants")
@@ -367,7 +369,7 @@ def create_grant(body: GrantIn, access: Access = Depends(owner)):
     try:
         g = brains.grants.create(access.owner, body.name, kind=body.kind, allow=body.allow, deny=body.deny,
                                  ceiling=body.ceiling, write=body.write, system=body.system, share=body.share,
-                                 expires=body.expires, files=body.files, repos=body.repos, albums=body.albums)
+                                 expires=body.expires, files=body.files, repos=body.repos, albums=body.albums, custody=body.custody)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return g.public() | {"token": brains.grants.new_token(access.owner, g.id)}
@@ -1081,6 +1083,104 @@ def calendar_feed(name: str):
     owner_, feed = probe
     return PlainTextResponse(brains.get(owner_).feed_ics(feed), media_type="text/calendar; charset=utf-8",
                              headers={"Cache-Control": "no-store"})
+
+
+# ── custody: codes kept from the owner (no endpoint here ever returns one) ──
+
+class EscrowIn(BaseModel):
+    name: str
+    title: str = ""
+    about: str = ""
+
+
+def _escrow_errors(fn):
+    from .escrow import EscrowError
+
+    try:
+        return fn()
+    except EscrowError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/escrow")
+def escrow_list(access: Access = Depends(owner)):
+    from .escrow import PER_DAY, WAIT
+
+    return {"items": brains.escrow.items(access.owner), "requests": brains.escrow.requests(access.owner, 50),
+            "wait_minutes": WAIT // 60, "per_day": PER_DAY // 3600,
+            "custodians": [g.name for g in brains.grants.list(access.owner) if g.active and g.custody]}
+
+
+@app.post("/api/escrow")
+def escrow_create(body: EscrowIn, access: Access = Depends(owner)):
+    return _escrow_errors(lambda: brains.escrow.create(access.owner, body.name, body.title, body.about))
+
+
+@app.post("/api/escrow/{name}/deposit")
+def escrow_deposit_link(name: str, access: Access = Depends(owner)):
+    """A one-time link for someone else to type the code in (valid 24 h)."""
+    token = _escrow_errors(lambda: brains.escrow.deposit_link(access.owner, name))
+    return {"url": f"{PUBLIC_URL}/brain/escrow/d/{token}", "expires_hours": 24}
+
+
+@app.delete("/api/escrow/{name}")
+def escrow_delete(name: str, access: Access = Depends(owner)):
+    _escrow_errors(lambda: brains.escrow.delete(access.owner, name))
+    return {"deleted": name}
+
+
+@app.post("/api/escrow/requests/{request_id}/refuse")
+def escrow_refuse(request_id: str, access: Access = Depends(owner)):
+    brains.escrow.refuse(access.owner, request_id, "cancelled by the owner")
+    return {"refused": request_id}
+
+
+_DEPOSIT_PAGE = """<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>Guardar un código</title><style>
+:root{{color-scheme:light dark;--bg:#f2f2f7;--cell:#fff;--label:#000;--l2:rgba(60,60,67,.6);--accent:#007aff;--red:#ff3b30}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#000;--cell:#1c1c1e;--label:#fff;--l2:rgba(235,235,245,.6);--accent:#0a84ff;--red:#ff453a}}}}
+body{{margin:0;min-height:100dvh;display:grid;place-items:center;background:var(--bg);color:var(--label);font:17px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif}}
+main{{width:min(400px,100% - 32px);background:var(--cell);border-radius:26px;padding:26px 22px;box-sizing:border-box}}
+h1{{font-size:22px;margin:0 0 8px}}p{{color:var(--l2);font-size:15px;margin:0 0 18px}}
+label{{display:block;font-size:13px;font-weight:600;color:var(--l2);margin:0 0 6px}}
+input{{width:100%;box-sizing:border-box;font:600 28px ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:.3em;text-align:center;padding:12px;border:0;border-radius:14px;background:var(--bg);color:var(--label);margin:0 0 14px;-webkit-text-security:disc}}
+button{{width:100%;height:50px;border:0;border-radius:999px;background:var(--accent);color:#fff;font:600 17px inherit;font-family:inherit}}
+.err{{color:var(--red)}}</style></head><body><main>{body}</main></body></html>"""
+
+
+def _deposit_html(body: str) -> HTMLResponse:
+    return HTMLResponse(_DEPOSIT_PAGE.format(body=body), headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/escrow/d/{token}")
+def escrow_deposit_page(token: str):
+    item = brains.escrow.deposit_target(token)
+    if item is None:
+        return _deposit_html("<h1>Enlace no válido</h1><p>Ya se usó o ha caducado. Pide uno nuevo.</p>")
+    import html
+
+    return _deposit_html(
+        f"<h1>{html.escape(item['title'])}</h1><p>Escribe el código que acabas de poner. Se guarda sin que nadie lo vea "
+        f"aquí, y este enlace deja de funcionar al usarlo.</p><form method=post>"
+        f"<label for=a>Código</label><input id=a name=code inputmode=numeric autocomplete=off required minlength=4 maxlength=64>"
+        f"<label for=b>Otra vez</label><input id=b name=again inputmode=numeric autocomplete=off required minlength=4 maxlength=64>"
+        f"<button type=submit>Guardar</button></form>")
+
+
+@app.post("/escrow/d/{token}")
+async def escrow_deposit(token: str, request: Request):
+    from .escrow import EscrowError
+
+    form = urllib.parse.parse_qs((await request.body()).decode(errors="replace"))
+    code, again = (form.get("code") or [""])[0].strip(), (form.get("again") or [""])[0].strip()
+    if code != again:
+        return _deposit_html("<h1>No coinciden</h1><p class=err>Los dos códigos son distintos. Vuelve atrás y escríbelo otra vez.</p>")
+    try:
+        brains.escrow.deposit(token, code)
+    except EscrowError as e:
+        import html
+        return _deposit_html(f"<h1>No se guardó</h1><p class=err>{html.escape(str(e))}</p>")
+    return _deposit_html("<h1>Guardado</h1><p>El código está a salvo. Este enlace ya no sirve; puedes cerrar la página.</p>")
 
 
 # ── monitors and activity (the panel's Tasks and Activity screens) ──

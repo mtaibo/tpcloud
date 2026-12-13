@@ -927,6 +927,53 @@ def build(brains: Brains) -> MCPServer:
         rep = " · repeats " + json.dumps(ev["repeat"]) if ev["repeat"] else ""
         return f"{verb} «{ev['title']}» in {cal}, {when}{rep} · `{ev['id']}`."
 
+    @tool(annotations=WRITE)
+    def escrow(
+        ctx: Context,
+        name: Annotated[str | None, Field(description="The code's name (from the list), e.g. 'screen-time'. Empty: list the codes and the recent requests.")] = None,
+        reason: Annotated[str | None, Field(description="Step 1: the owner's cause and the evidence he gave you, in your words (at least 30 characters). Recorded; he sees it.")] = None,
+        request: Annotated[str | None, Field(description="Step 2: the request's id, after the wait and after confirming with the owner that the cause still stands.")] = None,
+    ) -> str:
+        """Codes kept from the owner himself (his Screen Time passcode), for a justified cause only. Read
+        manual/notes § Custody first and judge the cause yourself; you may refuse. Step 1 asks with the
+        reason; the code comes in step 2, after a 30-minute wait, at most once a day. Tell it to the owner
+        only, in the conversation: never write it in a note, a memory or anywhere else."""
+        from datetime import datetime
+        from .escrow import EscrowError
+
+        access, brain = access_of(ctx)
+        if access.grant is None or not access.grant.custody:
+            raise Denied("Your access has no custody. Only the owner can give it, in the panel (Connections).")
+        esc = brains.escrow
+        hhmm = lambda ts: datetime.fromtimestamp(ts).strftime("%H:%M")
+        try:
+            if request:
+                req, code = esc.release(access.owner, request.strip(), access.grant.id)
+                brain._log(access, "escrow_release", [], f"{req['name']}: {req['reason'][:200]}")
+                return (f"Code «{req['name']}»: {code}\n\nGive it to the owner in this conversation only; don't store it "
+                        "anywhere. It's burned now: remind him that his brother must set a new passcode and deposit it "
+                        "(panel → Custody → new deposit link).")
+            if name:
+                req = esc.ask(access.owner, name.strip().lower(), access.grant.id, access.grant.name, reason or "")
+                if not req["existing"]:
+                    brain._log(access, "escrow_request", [], f"{name}: {req['reason'][:200]}")
+                return (f"{'A request was already waiting' if req['existing'] else 'Request recorded'}: `{req['id']}` for «{req['name']}».\n"
+                        f"Reason on record: {req['reason']}\n"
+                        f"It can be completed from {hhmm(req['ready_at'])} until {hhmm(req['ready_at'] + 7200)}. Then ask the "
+                        f"owner whether the cause still stands and, only if it does, call `escrow(request='{req['id']}')`.")
+            items = esc.items(access.owner)
+            out = ["# Custody", "Codes kept from the owner. Ask only for a justified cause (manual/notes § Custody).", ""]
+            out += [f"- `{i['name']}` {i['title']}: " + {"kept": "kept", "burned": "BURNED (already handed over: a new one must be deposited)",
+                                                      "empty": "nothing deposited yet"}[i["state"]] for i in items] or ["No codes yet."]
+            reqs = esc.requests(access.owner, 10)
+            if reqs:
+                out += ["", "Recent requests:"]
+                out += [f"- {datetime.fromtimestamp(r['created']).strftime('%Y-%m-%d %H:%M')} · {r['name']} · {r['status']} · "
+                        f"{r['grant_name']}: {r['reason'][:120]}" for r in reqs]
+            return "\n".join(out)
+        except EscrowError as e:
+            raise BrainError(str(e)) from None
+
     PHOTO_HOURS = 24  # how far back an AI given an album sees the library (Miguel, 2026-12-13)
 
     def _photo_access(access) -> list[str]:
