@@ -57,8 +57,11 @@ struct RootView: View {
             }
         }
         .task {
+            // iOS also launches the app in the background (photo uploads, background tasks):
+            // Home's socket only opens once the app is in the foreground (see onChange below).
+            homeStore.setAppActive(scenePhase == .active)
             await session.restoreIfPossible()
-            if case .signedIn = session.state {
+            if case .signedIn = session.state, scenePhase == .active {
                 await homeStore.start()
             }
         }

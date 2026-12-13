@@ -21,6 +21,9 @@ public final class HomeStore: ObservableObject {
     private var pollingTask: Task<Void, Never>?
     private var isHomeVisible = false
     private var lastBackgroundedAt: Date?
+    /// False while the app runs without being in the foreground (locked, backgrounded, or
+    /// launched by iOS in the background for a photo upload): no socket is opened then.
+    private var isAppActive = false
 
     private static let pollingInterval: Duration = .seconds(25)
     private static let staleBackgroundThreshold: TimeInterval = 15
@@ -96,6 +99,7 @@ public final class HomeStore: ObservableObject {
     /// cleanly on lock/background so iOS never suspends with live keepalive sockets, then
     /// reconnects and resyncs when returning to the foreground.
     public func handleScenePhaseChange(isActive: Bool) {
+        isAppActive = isActive
         if !isActive {
             lastBackgroundedAt = Date()
             pollingTask?.cancel()
@@ -113,7 +117,7 @@ public final class HomeStore: ObservableObject {
             startPollingIfNeeded()
         }
 
-        if isHomeVisible || backgroundDuration >= Self.staleBackgroundThreshold {
+        if isHomeVisible || !hasData || backgroundDuration >= Self.staleBackgroundThreshold {
             Task { [weak self] in
                 guard let self else { return }
                 await self.restart()
@@ -123,8 +127,17 @@ public final class HomeStore: ObservableObject {
         }
     }
 
+    /// Sets whether the app is in the foreground without the reconnect/teardown logic of
+    /// `handleScenePhaseChange` (used at launch, before any phase change is observed).
+    public func setAppActive(_ isActive: Bool) {
+        isAppActive = isActive
+    }
+
+    /// Whether the WebSocket listener is running (for tests).
+    var isListening: Bool { eventTask != nil }
+
     private func startSocketIfNeeded() {
-        guard eventTask == nil else { return }
+        guard eventTask == nil, isAppActive else { return }
         eventTask = Task { [weak self] in
             guard let self else { return }
             for await event in self.wsClient.events() {

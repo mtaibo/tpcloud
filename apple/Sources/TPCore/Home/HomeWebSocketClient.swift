@@ -90,26 +90,30 @@ public final class HomeWebSocketClient: Sendable {
         return true
     }
 
+    /// Pings and waits for the pong, at most `timeout`. URLSession can call a ping's pong handler
+    /// more than once (seen when the socket is torn down with a ping in flight, e.g. on lock),
+    /// and resuming a continuation twice traps, so every outcome (pong, error, timeout,
+    /// cancellation) goes through one `OneShot` and only the first one counts.
     private static func sendPing(_ task: URLSessionWebSocketTask, timeout: Duration) async -> Bool {
-        await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                await withCheckedContinuation { cont in
-                    task.sendPing { error in
-                        cont.resume(returning: error == nil)
-                    }
+        let result = OneShot<Bool>()
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            result.finish(false)
+        }
+        let alive = await withTaskCancellationHandler {
+            await result.value {
+                task.sendPing { error in
+                    result.finish(error == nil)
                 }
             }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return false
-            }
-            let first = await group.next() ?? false
-            if !first {
-                task.cancel(with: .abnormalClosure, reason: nil)
-            }
-            group.cancelAll()
-            return first
+        } onCancel: {
+            result.finish(false)
         }
+        timer.cancel()
+        if !alive {
+            task.cancel(with: .abnormalClosure, reason: nil)
+        }
+        return alive
     }
 
     /// Two-stage decode of the `{"event": str, "data": {...}}` envelope: peek `event` to know

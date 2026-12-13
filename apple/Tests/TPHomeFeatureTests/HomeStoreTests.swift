@@ -131,4 +131,21 @@ import TPCore
         store.handleScenePhaseChange(isActive: false)
         #expect(store.isSocketConnected == false)
     }
+
+    /// iOS launches the app in the background for photo uploads; Home must not open its socket
+    /// then (it used to, and its keepalive pings were where the lock crashes came from).
+    @Test func socketWaitsForForeground() async {
+        let store = makeStore()
+        store.setAppActive(false)
+        await store.restart()
+        #expect(store.isListening == false)
+
+        store.handleScenePhaseChange(isActive: true)  // restarts in a Task (no data yet)
+        for _ in 0..<1_000 where !store.isListening { await Task.yield() }
+        #expect(store.isListening == true)
+
+        store.handleScenePhaseChange(isActive: false)
+        #expect(store.isListening == false)
+        store.stop()
+    }
 }
