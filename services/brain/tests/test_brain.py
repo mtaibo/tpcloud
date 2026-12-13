@@ -1817,6 +1817,8 @@ def test_calendar_over_mcp_rest_and_feed(client):
     r = client.get(path)  # no session: the link is the key
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/calendar")
     assert "X-WR-CALNAME:Miguel" in r.text and "SUMMARY:Gym: legs" in r.text and r.text.count("BEGIN:VEVENT") >= 3
+    assert client.head(path).status_code == 200 and client.head(path).headers["content-type"].startswith("text/calendar")
+    assert client.options(path).status_code == 200
     assert client.get("/cal/nope.ics").status_code == 404
     client.delete(f"/api/calendar/feeds/{feed['id']}", headers=owner)
     assert client.get(path).status_code == 404

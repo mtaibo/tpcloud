@@ -101,7 +101,7 @@ class Structure:
         lines = [f"Header (YAML between `---` lines), always: {', '.join(f'`{k}`' for k in self.header)} "
                  "(`summary` is one line saying what the note is). Optional: `tags`, `status` (current, superseded, "
                  "draft), `superseded_by`, `sensitivity`, `sources`, `due`, `records` (fields of the numbers logged to this note "
-                 "with `log`, e.g. `records: {kg: number, note: text?}`), `calendar` (the note is a calendar whose events `save_event` "
+                 "with `log`, e.g. `records: {kg: number, note: 'text?'}` (quote a type ending in ?, or one field per line)), `calendar` (the note is a calendar whose events `save_event` "
                  "writes, e.g. `calendar: {color: purple}`; made with `save_calendar`). The brain fills `id`, `created`, `updated`, `by`.",
                  "",
                  "Types, and the `##` sections each one must have:"]

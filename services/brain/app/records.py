@@ -91,7 +91,7 @@ class Field:
 def parse_fields(value) -> list[Field]:
     """The fields a `records:` header declares. Raises RecordError saying what's wrong."""
     if not isinstance(value, dict) or not value:
-        raise RecordError("`records:` must map each field to its type, e.g. `records: {kg: number, note: text?}`.")
+        raise RecordError("`records:` must map each field to its type, e.g. `records: {kg: number, note: 'text?'}` (quote a type ending in ?, or one field per line).")
     if len(value) > MAX_FIELDS:
         raise RecordError(f"`records:` can have at most {MAX_FIELDS} fields.")
     out = []

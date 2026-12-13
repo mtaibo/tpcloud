@@ -1073,16 +1073,22 @@ def calendar_feed_revoke(feed_id: str, access: Access = Depends(owner)):
     return {"revoked": feed_id}
 
 
-@app.get("/cal/{name}")
-def calendar_feed(name: str):
-    """The feed itself, for Apple Calendar and the like (they can't sign in: the link is the key)."""
+@app.api_route("/cal/{name}", methods=["GET", "HEAD", "OPTIONS"])
+def calendar_feed(name: str, request: Request):
+    """The feed itself, for Apple Calendar and the like (they can't sign in: the link is the key).
+    Calendar apps check a link before subscribing (HEAD or OPTIONS first): both are answered."""
+    if request.method == "OPTIONS":
+        return PlainTextResponse("", headers={"Allow": "GET, HEAD, OPTIONS"})
     token = name.removesuffix(".ics")
     probe = brains.get_feed(token)
     if probe is None:
         raise HTTPException(404, "No such calendar.")
     owner_, feed = probe
-    return PlainTextResponse(brains.get(owner_).feed_ics(feed), media_type="text/calendar; charset=utf-8",
-                             headers={"Cache-Control": "no-store"})
+    body = brains.get(owner_).feed_ics(feed)
+    headers = {"Cache-Control": "no-cache", "Content-Disposition": f'inline; filename="{name if name.endswith(".ics") else name + ".ics"}"'}
+    if request.method == "HEAD":
+        return PlainTextResponse("", media_type="text/calendar; charset=utf-8", headers=headers | {"Content-Length": str(len(body.encode()))})
+    return PlainTextResponse(body, media_type="text/calendar; charset=utf-8", headers=headers)
 
 
 # ── custody: codes kept from the owner (no endpoint here ever returns one) ──

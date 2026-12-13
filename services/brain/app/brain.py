@@ -1206,7 +1206,7 @@ class Brain:
         meta = N.parse(path, text).meta
         if "records" not in meta:
             raise BrainError(f"`{path}` has no records. A note gets them with a `records:` header that names its "
-                             "fields, e.g. `records: {kg: number, note: text?}`; `logs` with no note lists the series.")
+                             "fields, e.g. `records: {kg: number, note: 'text?'}` (quote a type ending in ?, or one field per line); `logs` with no note lists the series.")
         try:
             fields = R.parse_fields(meta["records"])
         except R.RecordError as e:

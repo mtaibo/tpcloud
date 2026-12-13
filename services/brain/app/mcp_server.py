@@ -1075,7 +1075,7 @@ def build(brains: Brains) -> MCPServer:
             items = brain.series(access)
             if not items:
                 return ("No series yet. Any note can hold records: add a `records:` header naming its fields, "
-                        "e.g. `records: {kg: number, note: text?}`, then `log` entries to it.")
+                        "e.g. `records: {kg: number, note: 'text?'}` (quote a type ending in ?, or one field per line), then `log` entries to it.")
             out = [f"# Series ({len(items)})", ""]
             for it in items:
                 last = ""
