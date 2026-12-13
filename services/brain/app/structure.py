@@ -100,7 +100,8 @@ class Structure:
         """The structure as text for the overview."""
         lines = [f"Header (YAML between `---` lines), always: {', '.join(f'`{k}`' for k in self.header)} "
                  "(`summary` is one line saying what the note is). Optional: `tags`, `status` (current, superseded, "
-                 "draft), `superseded_by`, `sensitivity`, `sources`, `due`. The brain fills `id`, `created`, `updated`, `by`.",
+                 "draft), `superseded_by`, `sensitivity`, `sources`, `due`, `records` (fields of the numbers logged to this note "
+                 "with `log`, e.g. `records: {kg: number, note: text?}`). The brain fills `id`, `created`, `updated`, `by`.",
                  "",
                  "Types, and the `##` sections each one must have:"]
         for k in self.types.values():

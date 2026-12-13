@@ -16,6 +16,7 @@ from pathlib import Path
 from . import branchfiles as BF
 from . import layout
 from . import notes as N
+from . import records as R
 from . import structure as S
 from .access import ORDER, Access
 from .grants import Grants
@@ -169,6 +170,7 @@ class Brain:
         layout.migrate(self.vault)  # a vault from before brain 2 moves to the current layout, once
         self.index = Index(root / "index.db", self.vault)
         self.hidden = BF.Hidden(grants.db, grants.lock)
+        self.records = R.Records(grants.db, grants.lock)
 
     # ── helpers ──
 
@@ -302,7 +304,7 @@ class Brain:
                 "as images, videos as frames, PDFs as text; `video_frames` looks closer at a stretch of a video, "
                 "frame by frame), `repo:<name>/<path>` a repo's file. `search` looks in notes, files and repos at "
                 "once. Change notes with `write` and `edit` (checked against the structure above), `capture` when "
-                "unsure where something goes, `tasks` and `save_task` for pending work, `monitors` and `save_monitor` for what to check in the morning review, `save_session` when the "
+                "unsure where something goes, `tasks` and `save_task` for pending work, `monitors` and `save_monitor` for what to check in the morning review, `logs` and `log` for records (numbers attached to a note: weigh-ins, meals, gym sets), `save_session` when the "
                 "owner says «guarda el progreso», `events` / `host_status` / `request_action` for live status and "
                 "owner-approved actions, `request_access` for what your access doesn't allow."]
         self._log(access, "overview")
@@ -606,6 +608,11 @@ class Brain:
             raise BrainError(f"`{path}`: {problem}")
         new = N.parse(path, content)
         meta = dict(new.meta)
+        if "records" in meta:
+            try:
+                R.parse_fields(meta["records"])
+            except R.RecordError as e:
+                raise BrainError(f"`{path}`: {e}") from None
         if old_text is not None:
             old = N.parse(path, old_text)
             for key in ("id", "created"):
@@ -1182,6 +1189,125 @@ class Brain:
         default_msg = (f"docs: check monitor «{meta['title']}»" if seen is not None
                        else f"docs: save monitor «{meta['title']}»")
         return self.write(access, target, content, base, message or default_msg)
+
+    # ── records: numbers attached to a note (a weigh-in, a meal, a gym set) ──
+
+    def _series(self, access: Access, ref: str, write: bool = False) -> tuple[str, str, list[R.Field]]:
+        """(path, note id, fields) of a note with a `records:` header the caller may read (or log to)."""
+        path = self._resolve(access, ref)
+        text = self.vault.read(path) or ""
+        meta = N.parse(path, text).meta
+        if "records" not in meta:
+            raise BrainError(f"`{path}` has no records. A note gets them with a `records:` header that names its "
+                             "fields, e.g. `records: {kg: number, note: text?}`; `logs` with no note lists the series.")
+        try:
+            fields = R.parse_fields(meta["records"])
+        except R.RecordError as e:
+            raise BrainError(f"`{path}`: {e}") from None
+        note_id = str(meta.get("id") or "").strip()
+        if not note_id:
+            raise BrainError(f"`{path}` has no id yet: save the note once (any edit) and try again.")
+        if write and access.write_level(path) != "write":
+            raise Denied(f"Your access doesn't let you log records in `{path}`.")
+        return path, note_id, fields
+
+    def series(self, access: Access) -> list[dict]:
+        """Every note with records the caller can see: its fields, how many entries and the latest."""
+        rows = []
+        with self.index.lock:
+            found = self.index.db.execute("select path, id, title, sensitivity, records from notes "
+                                          "where records is not null order by path").fetchall()
+        for r in found:
+            if not self._visible(access, r) or not r["id"]:
+                continue
+            try:
+                fields = R.parse_fields(json.loads(r["records"]))
+            except (R.RecordError, ValueError):
+                continue
+            rows.append({"path": r["path"], "note_id": r["id"], "title": r["title"],
+                         "fields": [{"name": f.name, "type": f.type, "optional": f.optional, "choices": list(f.choices)}
+                                    for f in fields],
+                         "spec": R.fields_text(fields), "numeric": [f.name for f in fields if f.numeric]})
+        stats = self.records.stats(self.owner, [r["note_id"] for r in rows])
+        for r in rows:
+            s = stats.get(r["note_id"]) or {}
+            r.update(count=s.get("count", 0), last=s.get("last"), latest=s.get("latest"))
+        self._log(access, "records", detail="series")
+        return rows
+
+    def log_record(self, access: Access, note: str | None = None, data: dict | None = None, at: str | None = None,
+                   record_id: str | None = None, delete: bool = False) -> dict:
+        """Add an entry to a note's series; with `record_id`, correct one (`data` and/or `at`) or delete it."""
+        try:
+            if record_id:
+                found = self.records.get(self.owner, record_id.strip())
+                if found is None:
+                    raise NotFound(f"No entry `{record_id}`.")
+                note_id, entry = found
+                path = self.index.find(note_id)
+                if not path or not self._visible(access, self.index.get(path)):
+                    raise NotFound(f"No entry `{record_id}`.")  # don't reveal where a hidden one lives
+                path, note_id, fields = self._series(access, path, write=True)
+                if delete:
+                    old = self.records.delete(self.owner, entry["id"], access.actor)
+                    self._log(access, "record", [path], f"delete {entry['id']}")
+                    return {"path": path, "action": "deleted", "entry": old, "fields": fields}
+                if not data and not at:
+                    raise BrainError("Say what to correct: `data` (only the fields that change) and/or `at`.")
+                clean = R.clean(fields, data, partial=True) if data else None
+                merged = dict(entry["data"])
+                for k, v in (clean or {}).items():
+                    merged[k] = v
+                R.clean(fields, {k: v for k, v in merged.items() if v is not None})  # still a whole entry
+                new = self.records.update(self.owner, entry["id"], access.actor,
+                                          R.parse_at(at) if at else None, clean)
+                self._log(access, "record", [path], f"edit {entry['id']}")
+                return {"path": path, "action": "corrected", "entry": new, "before": entry, "fields": fields}
+            if delete:
+                raise BrainError("To delete an entry, give its `id`.")
+            if not note:
+                raise BrainError("Say which note's series to log in (`note`).")
+            path, note_id, fields = self._series(access, note, write=True)
+            entry = self.records.add(self.owner, note_id, R.parse_at(at), R.clean(fields, data or {}), access.actor)
+            self._log(access, "record", [path], f"add {entry['id']}")
+            return {"path": path, "action": "logged", "entry": entry, "fields": fields}
+        except R.RecordError as e:
+            raise BrainError(str(e)) from None
+
+    def record_list(self, access: Access, note: str, since: str | None = None, until: str | None = None,
+                    group: str | None = None, limit: int = 50) -> dict:
+        """A note's entries in a range (newest first), or grouped by day/week/month with averages."""
+        try:
+            path, note_id, fields = self._series(access, note)
+            start, end = R.parse_since(since), R.parse_until(until)
+            out = {"path": path, "title": self.index.get(path)["title"], "fields": fields, "since": start,
+                   "until": end[:10] if end else None, "total": self.records.stats(self.owner, [note_id]).get(note_id, {}).get("count", 0)}
+            if group:
+                entries = self.records.list(self.owner, note_id, start, end, newest_first=False)
+                out["groups"] = R.summarize(entries, fields, group.strip().lower())
+                out["group"] = group.strip().lower()
+            else:
+                limit = max(1, min(int(limit or 50), 500))
+                entries = self.records.list(self.owner, note_id, start, end, limit + 1)
+                out["entries"], out["more"] = entries[:limit], len(entries) > limit
+        except R.RecordError as e:
+            raise BrainError(str(e)) from None
+        self._log(access, "records", [path], f"since={since or ''} group={group or ''}")
+        return out
+
+    def record_changes(self, access: Access, note: str, limit: int = 50) -> list[dict]:
+        path, note_id, _ = self._series(access, note)
+        return self.records.changes(self.owner, note_id, max(1, min(limit, 200)))
+
+    def undo_record_change(self, access: Access, change_id: int) -> dict:
+        c = self.records.change(self.owner, change_id)
+        path = self.index.find(c["note_id"]) if c else None
+        if not c or not path or not self._visible(access, self.index.get(path)):
+            raise NotFound(f"No change {change_id}.")
+        path, _, _ = self._series(access, path, write=True)
+        res = self.records.undo(self.owner, change_id, access.actor)
+        self._log(access, "record", [path], f"undo change {change_id}")
+        return {"path": path} | res
 
     def capture_task(self, access: Access, text: str, title: str | None = None) -> WriteResult:
         """Save a raw quick capture into `tasks/inbox/` for an AI to turn into a structured task later."""

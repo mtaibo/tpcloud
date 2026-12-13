@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { folderNote, isFolderNote, ROOT_NOTE } from '../paths.js'
 import Icon from '@ui/Icon.vue'
 import Spinner from '@ui/Spinner.vue'
+import Records from '../components/Records.vue'
 import { confirmDestructive, prompt, toast } from '@ui/dialog.js'
 import { ago, formatDateTime } from '@ui/format.js'
 import { t } from '@ui/i18n.js'
@@ -387,6 +388,7 @@ onMounted(async () => {
           </p>
           <h1 v-if="!/^\s*#\s/.test(note.body || '')" class="doc-title">{{ note.title }}</h1>
           <div ref="content" class="markdown" @click="onContentClick" v-html="html" />
+          <Records v-if="note.meta.records" :key="note.path" :path="note.path" />
           <section v-if="isIndex" class="files">
             <div class="files-head">
               <h2>{{ t('Files', 'Archivos') }}</h2>

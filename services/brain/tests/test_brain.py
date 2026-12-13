@@ -298,7 +298,7 @@ def test_mcp_over_http(client):
     names = {t["name"] for t in tools}
     assert names == {"task_context", "changes_since", "events", "host_status", "request_action",
                      "overview", "open", "video_frames", "search", "write", "edit", "move", "delete",
-                     "capture", "describe_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "save_session", "request_access"}
+                     "capture", "describe_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "save_session", "request_access"}
 
     def call(name, args):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()
@@ -1460,3 +1460,130 @@ def test_tasks_to_check_over_mcp(client):
     assert "Deliver P3" in tc and "never checked" in tc and "UDCOnline" in tc
     assert "closed it" in call("check_task", {"path": path, "seen": "Sent on 2026-12-11.", "done": True})
     assert "Deliver P3" not in call("tasks", {})
+
+
+# ── records ──
+
+WEIGHT = ("---\ntitle: Weight\ntype: profile\nsummary: Daily weigh-ins\nsensitivity: private\n"
+          "records:\n  kg: number\n  note: text?\n---\n\n# Weight\n\nThe cut.\n")
+
+
+def test_records_header_is_checked(brains, me):
+    b = brains.get(OWNER)
+    with pytest.raises(Exception, match="isn't a type"):
+        b.write(me, "me/weight.md", WEIGHT.replace("kg: number", "kg: decimal"))
+    with pytest.raises(Exception, match="must map each field"):
+        b.write(me, "me/weight.md", WEIGHT.replace("records:\n  kg: number\n  note: text?", "records: kg"))
+    b.write(me, "me/weight.md", WEIGHT)
+    assert [s["path"] for s in b.series(me)] == ["me/weight.md"]
+
+
+def test_records_log_read_correct_undo(brains, me):
+    from datetime import date, timedelta
+
+    b = brains.get(OWNER)
+    b.write(me, "me/weight.md", WEIGHT)
+    b.write(me, "me/meals.md", "---\ntitle: Meals\ntype: note\nsummary: Meals\nrecords:\n  dish: text\n"
+            "  kcal: integer\n  meal: breakfast|lunch|dinner|snack\n  photo: photo?\n---\n\nFood.\n")
+    d0 = date.today() - timedelta(days=10)
+    for i, kg in enumerate([88.4, 88.1, 87.9]):
+        b.log_record(me, "me/weight", {"kg": kg}, f"{(d0 + timedelta(days=i)).isoformat()} 07:45")
+    b.log_record(me, "Weight", {"kg": "87,6", "note": "after travel"}, (d0 + timedelta(days=8)).isoformat())
+
+    with pytest.raises(Exception, match="Missing field"):
+        b.log_record(me, "me/weight", {"note": "x"})
+    with pytest.raises(Exception, match="Unknown field"):
+        b.log_record(me, "me/weight", {"kg": 1, "fat": 20})
+    with pytest.raises(Exception, match="must be a number"):
+        b.log_record(me, "me/weight", {"kg": "heavy"})
+    with pytest.raises(Exception, match="one of breakfast"):
+        b.log_record(me, "me/meals", {"dish": "Rice", "kcal": 600, "meal": "brunch"})
+    m = b.log_record(me, "me/meals", {"dish": "Rice", "kcal": "600", "meal": "Lunch", "photo": "Photos/x.jpg"}, "13:30")
+    assert m["entry"]["data"] == {"dish": "Rice", "kcal": 600, "meal": "lunch", "photo": "store:Photos/x.jpg"}
+
+    res = b.record_list(me, "me/weight")
+    assert res["total"] == 4 and [e["data"]["kg"] for e in res["entries"]] == [87.6, 87.9, 88.1, 88.4]
+    assert res["entries"][0]["at"].endswith("T12:00")
+    assert b.record_list(me, "me/weight", since="5d")["total"] == 4 and len(b.record_list(me, "me/weight", since="5d")["entries"]) == 1
+    weeks = b.record_list(me, "me/weight", group="week")["groups"]
+    assert sum(g["count"] for g in weeks) == 4 and "avg" in weeks[0]["fields"]["kg"]
+    days = b.record_list(me, "me/weight", group="day")["groups"]
+    assert days[0]["fields"]["kg"]["avg"] == 88.4
+
+    first = res["entries"][-1]
+    fixed = b.log_record(me, None, {"kg": 88.0}, None, first["id"])
+    assert fixed["entry"]["data"]["kg"] == 88.0 and fixed["before"]["data"]["kg"] == 88.4
+    gone = b.log_record(me, None, None, None, res["entries"][0]["id"], delete=True)
+    assert gone["action"] == "deleted" and b.record_list(me, "me/weight")["total"] == 3
+
+    changes = b.record_changes(me, "me/weight")
+    assert [c["action"] for c in changes[:2]] == ["delete", "edit"]
+    b.undo_record_change(me, changes[0]["id"])   # the deletion comes back
+    b.undo_record_change(me, changes[1]["id"])   # the correction is reverted
+    kgs = sorted(e["data"]["kg"] for e in b.record_list(me, "me/weight")["entries"])
+    assert kgs == [87.6, 87.9, 88.1, 88.4]
+
+    # Entries follow the note when it moves.
+    b.move(me, "me/weight.md", "me/routine/weight.md")
+    assert b.record_list(me, "me/routine/weight")["total"] == 4
+
+
+def test_records_follow_note_access(brains, me):
+    b = brains.get(OWNER)
+    b.write(me, "me/weight.md", WEIGHT)
+    b.log_record(me, "me/weight", {"kg": 88})
+    outsider, _ = ai(brains, name="Outsider", allow=["projects/**"], write="write")
+    with pytest.raises(Exception, match="No note matches"):
+        b.record_list(outsider, "me/weight")
+    assert b.series(outsider) == []
+    no_private, _ = ai(brains, name="Normal", allow=["me/**"], write="write")
+    with pytest.raises(Exception, match="No note matches"):
+        b.record_list(no_private, "me/weight")
+    reader, _ = ai(brains, name="Reader", allow=["me/**"], ceiling="private")
+    assert b.record_list(reader, "me/weight")["total"] == 1
+    with pytest.raises(Denied):
+        b.log_record(reader, "me/weight", {"kg": 87})
+    proposer, _ = ai(brains, name="Proposer", allow=["me/**"], ceiling="private", write="propose")
+    with pytest.raises(Denied):
+        b.log_record(proposer, "me/weight", {"kg": 87})
+    writer, _ = ai(brains, name="Alfred", allow=["me/**"], ceiling="private", write="write")
+    e = b.log_record(writer, "me/weight", {"kg": 87.5})["entry"]
+    assert e["by"] == "Alfred"
+    with pytest.raises(Exception, match="No entry"):
+        b.log_record(outsider, None, {"kg": 1}, None, e["id"])
+
+
+def test_records_over_mcp_and_rest(client):
+    owner = {"cookie": "session=ok"}
+    r = client.put("/api/note", headers=owner, json={"path": "me/weight.md", "content": WEIGHT})
+    assert r.status_code == 200, r.text
+    tok = client.post("/api/grants", headers=owner, json={"name": "Alfred", "allow": ["me/**"], "ceiling": "private",
+                                                          "write": "write"}).json()["token"]
+
+    def call(name, args):
+        res = rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res["content"][0]["text"]
+
+    out = call("log", {"note": "me/weight", "data": {"kg": 88.35}, "at": "2026-12-13 08:05"})
+    assert "Logged `r_" in out and "kg 88.35" in out
+    rid = out.split("`")[1]
+    assert "Weight" in call("logs", {}) and "kg 88.35" in call("logs", {})
+    listed = call("logs", {"note": "me/weight"})
+    assert rid in listed and "2026-12-13 08:05" in listed
+    assert "2026-W50" in call("logs", {"note": "me/weight", "group": "week"})
+    assert "→" in call("log", {"id": rid, "data": {"kg": 88.3}})
+    assert "Records: 1 entries" in call("open", {"path": "me/weight"})
+    bad = rpc(client, tok, "tools/call", {"name": "log", "arguments": {"note": "me/weight", "data": {"kg": "x"}}}).json()
+    assert bad["result"]["isError"] and "must be a number" in bad["result"]["content"][0]["text"]
+
+    assert client.get("/api/records", headers=owner).json()[0]["count"] == 1
+    r = client.post("/api/records", headers=owner, json={"note": "me/weight", "data": {"kg": 87.9}, "at": "2026-12-14 07:40"})
+    assert r.status_code == 200, r.text
+    ent = client.get("/api/records/entries", headers=owner, params={"note": "me/weight"}).json()
+    assert ent["total"] == 2 and ent["fields"][0]["spec"] == "number"
+    assert client.delete(f"/api/records/{rid}", headers=owner).status_code == 200
+    ch = client.get("/api/records/changes", headers=owner, params={"note": "me/weight"}).json()
+    assert ch[0]["action"] == "delete"
+    assert client.post(f"/api/records/changes/{ch[0]['id']}/undo", headers=owner).status_code == 200
+    assert client.get("/api/records/entries", headers=owner, params={"note": "me/weight"}).json()["total"] == 2
+    assert client.post("/api/records", headers=owner, json={"note": "me/weight", "data": {}}).status_code == 400

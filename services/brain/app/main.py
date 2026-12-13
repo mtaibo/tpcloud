@@ -893,6 +893,60 @@ def dashboard(access: Access = Depends(owner)):
     }
 
 
+# ── records: numbers attached to a note (the panel's charts; HealthKit later) ──
+
+class RecordIn(BaseModel):
+    note: str | None = None
+    data: dict | None = None
+    at: str | None = None
+
+
+def _fields_json(fields) -> list[dict]:
+    return [{"name": f.name, "type": f.type, "optional": f.optional, "choices": list(f.choices), "spec": f.spec}
+            for f in fields]
+
+
+@app.get("/api/records")
+def records_series(access: Access = Depends(owner)):
+    """Every note with records: its fields, how many entries and the latest."""
+    return brain_of(access).series(access)
+
+
+@app.get("/api/records/entries")
+def records_entries(note: str, since: str | None = None, until: str | None = None, group: str | None = None,
+                    limit: int = Query(200, ge=1, le=500), access: Access = Depends(owner)):
+    res = brain_of(access).record_list(access, note, since, until, group, limit)
+    return res | {"fields": _fields_json(res["fields"])}
+
+
+@app.post("/api/records")
+def records_add(body: RecordIn, access: Access = Depends(owner)):
+    res = brain_of(access).log_record(access, body.note, body.data, body.at)
+    return {"path": res["path"], "entry": res["entry"]}
+
+
+@app.patch("/api/records/{record_id}")
+def records_correct(record_id: str, body: RecordIn, access: Access = Depends(owner)):
+    res = brain_of(access).log_record(access, None, body.data, body.at, record_id)
+    return {"path": res["path"], "entry": res["entry"]}
+
+
+@app.delete("/api/records/{record_id}")
+def records_delete(record_id: str, access: Access = Depends(owner)):
+    res = brain_of(access).log_record(access, None, None, None, record_id, delete=True)
+    return {"path": res["path"], "entry": res["entry"]}
+
+
+@app.get("/api/records/changes")
+def records_changes(note: str, limit: int = Query(50, ge=1, le=200), access: Access = Depends(owner)):
+    return brain_of(access).record_changes(access, note, limit)
+
+
+@app.post("/api/records/changes/{change_id}/undo")
+def records_undo(change_id: int, access: Access = Depends(owner)):
+    return brain_of(access).undo_record_change(access, change_id)
+
+
 # ── monitors and activity (the panel's Tasks and Activity screens) ──
 
 @app.get("/api/monitors")
