@@ -18,7 +18,7 @@ const grants = ref([])
 const loading = ref(true)
 const detail = ref(null)
 const activity = ref([])
-const edit = reactive({ name: '', allow: '', deny: '', ceiling: 'normal', write: 'append', system: false, files: '', repos: '' })
+const edit = reactive({ name: '', allow: '', deny: '', ceiling: 'normal', write: 'append', system: false, files: '', repos: '', albums: '' })
 const busy = ref(false)
 const creating = ref(false)
 const created = ref(null)
@@ -54,6 +54,7 @@ function summary(g) {
   if (g.system) parts.push(t('may edit the rules', 'puede editar las reglas'))
   if (g.files?.length) parts.push(t(`files: ${g.files.join(', ')}`, `archivos: ${g.files.join(', ')}`))
   if (g.repos?.length) parts.push(t(`repos: ${g.repos.join(', ')}`, `repos: ${g.repos.join(', ')}`))
+  if (g.albums?.length) parts.push(t(`albums: ${g.albums.join(', ')}`, `álbumes: ${g.albums.join(', ')}`))
   if (g.elevations?.length) parts.push(t(`${g.elevations.length} temporary`, `${g.elevations.length} temporales`))
   return parts.join(' · ')
 }
@@ -69,7 +70,7 @@ async function load() {
 async function open(g) {
   detail.value = g
   Object.assign(edit, { name: g.name, allow: g.allow.join('\n'), deny: g.deny.join('\n'), ceiling: g.ceiling, write: g.write, system: g.system,
-    files: (g.files || []).join('\n'), repos: (g.repos || []).join('\n') })
+    files: (g.files || []).join('\n'), repos: (g.repos || []).join('\n'), albums: (g.albums || []).join('\n') })
   activity.value = []
   activity.value = await get(`/activity?grant=${g.id}&limit=60`)
 }
@@ -80,6 +81,7 @@ async function saveDetail() {
     await send('PATCH', `/grants/${detail.value.id}`, {
       name: edit.name, allow: lines(edit.allow), deny: lines(edit.deny), ceiling: edit.ceiling, write: edit.write, system: edit.system,
       files: lines(edit.files), repos: lines(edit.repos),
+      albums: edit.albums.split('\n').map(s => s.trim()).filter(Boolean),
     })
     toast(t('Saved', 'Guardado'))
     detail.value = null
@@ -201,6 +203,9 @@ onMounted(async () => {
           <textarea v-model="edit.files" rows="2" placeholder="UDC/**" /></label>
         <label class="field"><span>{{ t('Repos it may read', 'Repos que puede leer') }}</span>
           <textarea v-model="edit.repos" rows="2" placeholder="udc-*" /></label>
+        <label class="field"><span>{{ t('Photo albums it may put photos in (one per line)', 'Álbumes de fotos en los que puede meter fotos (uno por línea)') }}</span>
+          <textarea v-model="edit.albums" rows="2" :placeholder="t('Daily food', 'Comida diaria')" />
+          <p class="footnote secondary">{{ t('With one, it also sees the photos of the last 24 hours (never older ones) to pick what goes there. It can’t delete or move anything else.', 'Con uno, también ve las fotos de las últimas 24 horas (nunca más antiguas) para elegir qué va ahí. No puede borrar ni mover nada más.') }}</p></label>
 
         <ListSection v-if="detail.elevations?.length" :header="t('Temporary permissions', 'Permisos temporales')" icons>
           <ListRow v-for="e in detail.elevations" :key="e.id" icon="clock" tint="orange" :title="`${e.kind}: ${e.value}`"

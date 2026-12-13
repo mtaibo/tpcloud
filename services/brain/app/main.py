@@ -336,6 +336,7 @@ class GrantIn(BaseModel):
     expires: float | None = None
     files: list[str] | None = None
     repos: list[str] | None = None
+    albums: list[str] | None = None
 
 
 class GrantPatch(BaseModel):
@@ -350,6 +351,7 @@ class GrantPatch(BaseModel):
     files: list[str] | None = None
     repos: list[str] | None = None
     deletes: list[str] | None = None
+    albums: list[str] | None = None
 
 
 @app.get("/api/grants")
@@ -365,7 +367,7 @@ def create_grant(body: GrantIn, access: Access = Depends(owner)):
     try:
         g = brains.grants.create(access.owner, body.name, kind=body.kind, allow=body.allow, deny=body.deny,
                                  ceiling=body.ceiling, write=body.write, system=body.system, share=body.share,
-                                 expires=body.expires, files=body.files, repos=body.repos)
+                                 expires=body.expires, files=body.files, repos=body.repos, albums=body.albums)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return g.public() | {"token": brains.grants.new_token(access.owner, g.id)}
@@ -899,6 +901,8 @@ class RecordIn(BaseModel):
     note: str | None = None
     data: dict | None = None
     at: str | None = None
+    key: str | None = None      # its id where it came from (a HealthKit sample's UUID): adding is idempotent
+    source: str | None = None   # who logged it, when it's the owner's own device (e.g. "HealthKit")
 
 
 def _fields_json(fields) -> list[dict]:
@@ -921,8 +925,15 @@ def records_entries(note: str, since: str | None = None, until: str | None = Non
 
 @app.post("/api/records")
 def records_add(body: RecordIn, access: Access = Depends(owner)):
-    res = brain_of(access).log_record(access, body.note, body.data, body.at)
-    return {"path": res["path"], "entry": res["entry"]}
+    res = brain_of(access).log_record(access, body.note, body.data, body.at, key=body.key, source=body.source)
+    return {"path": res["path"], "entry": res["entry"], "action": res["action"]}
+
+
+@app.delete("/api/records/by-key")
+def records_delete_by_key(note: str, key: str, source: str | None = None, access: Access = Depends(owner)):
+    """The source deletes what it sent (a weight removed in the Health app): by its own key. Absent is fine."""
+    res = brain_of(access).log_record(access, note, None, None, key=key, source=source, delete=True)
+    return {"path": res["path"], "entry": res["entry"], "action": res["action"]}
 
 
 @app.patch("/api/records/{record_id}")
@@ -945,6 +956,104 @@ def records_changes(note: str, limit: int = Query(50, ge=1, le=200), access: Acc
 @app.post("/api/records/changes/{change_id}/undo")
 def records_undo(change_id: int, access: Access = Depends(owner)):
     return brain_of(access).undo_record_change(access, change_id)
+
+
+# ── calendar: events in calendars that are notes (the panel's Calendar screen, the .ics feed) ──
+
+class EventIn(BaseModel):
+    calendar: str | None = None
+    title: str | None = None
+    start: str | None = None
+    end: str | None = None
+    all_day: bool | None = None
+    kind: str | None = None
+    location: str | None = None
+    notes: str | None = None
+    checkpoint: bool | None = None
+    repeat: dict | None = None
+    scope: str | None = None
+
+
+def _event_changes(body: EventIn) -> dict:
+    return body.model_dump(exclude_unset=True, exclude={"calendar", "scope"})
+
+
+@app.get("/api/calendars")
+def calendars_list(access: Access = Depends(owner)):
+    return brain_of(access).calendars(access)
+
+
+@app.get("/api/calendar")
+def calendar_view(start: str | None = None, days: int = Query(7, ge=1, le=62), access: Access = Depends(owner)):
+    return brain_of(access).calendar_view(access, start, days)
+
+
+@app.post("/api/calendar/events")
+def calendar_add(body: EventIn, access: Access = Depends(owner)):
+    return brain_of(access).save_event(access, None, body.calendar, _event_changes(body))
+
+
+@app.patch("/api/calendar/events/{event_id}")
+def calendar_change(event_id: str, body: EventIn, access: Access = Depends(owner)):
+    return brain_of(access).save_event(access, event_id, body.calendar, _event_changes(body), body.scope)
+
+
+@app.delete("/api/calendar/events/{event_id}")
+def calendar_delete(event_id: str, scope: str | None = None, access: Access = Depends(owner)):
+    return brain_of(access).save_event(access, event_id, None, None, scope, delete=True)
+
+
+@app.get("/api/calendar/changes")
+def calendar_changes(limit: int = Query(50, ge=1, le=200), access: Access = Depends(owner)):
+    return brain_of(access).calendar_changes(access, limit)
+
+
+@app.post("/api/calendar/changes/{change_id}/undo")
+def calendar_undo(change_id: int, access: Access = Depends(owner)):
+    try:
+        return brain_of(access).undo_calendar_change(access, change_id)
+    except KeyError:
+        raise HTTPException(404, "No such change.")
+
+
+class FeedIn(BaseModel):
+    name: str = "TPCloud"
+    calendars: list[str] = []   # note ids; empty = every calendar
+
+
+def _feed_links(token: str) -> dict:
+    url = f"{PUBLIC_URL}/brain/cal/{token}.ics"
+    return {"url": url, "webcal": "webcal://" + url.split("://", 1)[-1]}
+
+
+@app.get("/api/calendar/feeds")
+def calendar_feeds(access: Access = Depends(owner)):
+    return [f.__dict__ for f in brain_of(access).calendar.feeds(access.owner)]
+
+
+@app.post("/api/calendar/feeds")
+def calendar_feed_new(body: FeedIn, access: Access = Depends(owner)):
+    """A private subscription link (shown only now): whoever has it sees those calendars."""
+    feed, token = brain_of(access).calendar.new_feed(access.owner, body.name, body.calendars)
+    return feed.__dict__ | _feed_links(token)
+
+
+@app.delete("/api/calendar/feeds/{feed_id}")
+def calendar_feed_revoke(feed_id: str, access: Access = Depends(owner)):
+    brain_of(access).calendar.revoke_feed(access.owner, feed_id)
+    return {"revoked": feed_id}
+
+
+@app.get("/cal/{name}")
+def calendar_feed(name: str):
+    """The feed itself, for Apple Calendar and the like (they can't sign in: the link is the key)."""
+    token = name.removesuffix(".ics")
+    probe = brains.get_feed(token)
+    if probe is None:
+        raise HTTPException(404, "No such calendar.")
+    owner_, feed = probe
+    return PlainTextResponse(brains.get(owner_).feed_ics(feed), media_type="text/calendar; charset=utf-8",
+                             headers={"Cache-Control": "no-store"})
 
 
 # ── monitors and activity (the panel's Tasks and Activity screens) ──

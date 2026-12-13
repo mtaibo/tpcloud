@@ -14,6 +14,10 @@ Field types: `number`, `integer`, `text`, `bool`, `date` (YYYY-MM-DD), `time` (H
 Entries belong to the note by its id, so moving or renaming the note keeps them. Who may read or
 log them is whoever may read or change the note. Every change to an entry (added, corrected,
 deleted, restored) is kept with what it was before, so any of them can be undone.
+
+An entry can carry a `key`: its id where it came from (a HealthKit sample's UUID). Sending the same
+key again updates that entry instead of adding a second one, and the source can delete by key, so
+a device that syncs the same measurement twice never duplicates it.
 """
 
 from __future__ import annotations
@@ -290,7 +294,7 @@ def _new_id() -> str:
 
 def _row(r) -> dict:
     return {"id": r["id"], "at": r["at"], "data": json.loads(r["data"]), "by": r["by"],
-            "created": r["created"], "updated": r["updated"]}
+            "created": r["created"], "updated": r["updated"], "key": r["key"] if "key" in r.keys() else None}
 
 
 class Records:
@@ -300,6 +304,9 @@ class Records:
         self.db, self.lock = db, lock
         with lock:
             db.executescript(SCHEMA)
+            if "key" not in {r[1] for r in db.execute("pragma table_info(records)")}:
+                db.execute("alter table records add column key text")
+            db.execute("create unique index if not exists records_key on records(owner, note_id, key) where key is not null")
             db.commit()
 
     def _change(self, owner: str, rid: str, note_id: str, by: str, action: str, before, after) -> None:
@@ -309,15 +316,37 @@ class Records:
              json.dumps(before, ensure_ascii=False) if before is not None else None,
              json.dumps(after, ensure_ascii=False) if after is not None else None))
 
-    def add(self, owner: str, note_id: str, at: str, data: dict, by: str) -> dict:
-        rid = _new_id()
+    def add(self, owner: str, note_id: str, at: str, data: dict, by: str, key: str | None = None) -> dict:
+        """A new entry; with a `key` already in this series, that entry is updated (or brought back
+        if it was deleted) instead. The answer's `action` says which: added, updated or unchanged."""
         now = time.time()
         with self.lock:
-            self.db.execute("insert into records (id, owner, note_id, at, data, by, created) values (?,?,?,?,?,?,?)",
-                            (rid, owner, note_id, at, json.dumps(data, ensure_ascii=False), by, now))
+            if key:
+                r = self.db.execute("select * from records where owner = ? and note_id = ? and key = ?",
+                                    (owner, note_id, key)).fetchone()
+                if r is not None:
+                    before = None if r["deleted"] else {"at": r["at"], "data": json.loads(r["data"])}
+                    after = {"at": at, "data": data}
+                    if before == after:
+                        return _row(r) | {"action": "unchanged"}
+                    self.db.execute("update records set at = ?, data = ?, by = ?, updated = ?, deleted = null where id = ?",
+                                    (at, json.dumps(data, ensure_ascii=False), by, now, r["id"]))
+                    self._change(owner, r["id"], note_id, by, "edit" if before else "add", before, after)
+                    self.db.commit()
+                    r = self.db.execute("select * from records where id = ?", (r["id"],)).fetchone()
+                    return _row(r) | {"action": "updated"}
+            rid = _new_id()
+            self.db.execute("insert into records (id, owner, note_id, at, data, by, created, key) values (?,?,?,?,?,?,?,?)",
+                            (rid, owner, note_id, at, json.dumps(data, ensure_ascii=False), by, now, key))
             self._change(owner, rid, note_id, by, "add", None, {"at": at, "data": data})
             self.db.commit()
-        return {"id": rid, "at": at, "data": data, "by": by, "created": now, "updated": None}
+        return {"id": rid, "at": at, "data": data, "by": by, "created": now, "updated": None, "key": key, "action": "added"}
+
+    def by_key(self, owner: str, note_id: str, key: str) -> dict | None:
+        with self.lock:
+            r = self.db.execute("select * from records where owner = ? and note_id = ? and key = ? and deleted is null",
+                                (owner, note_id, key)).fetchone()
+        return _row(r) if r else None
 
     def get(self, owner: str, rid: str, with_deleted: bool = False) -> tuple[str, dict] | None:
         """(note id, entry) for an entry of this owner, or None."""

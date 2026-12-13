@@ -11,6 +11,7 @@ import { go, route } from './router.js'
 import { refreshStatus, state } from './state.js'
 import Graph from './views/Graph.vue'
 import Tasks from './views/Tasks.vue'
+import Calendar from './views/Calendar.vue'
 import Notes from './views/Notes.vue'
 import Activity from './views/Activity.vue'
 import Connections from './views/Connections.vue'
@@ -24,6 +25,7 @@ import Shares from './views/Shares.vue'
 const mainScreens = computed(() => [
   { id: 'graph', icon: 'network', name: t('Graph', 'Grafo') },
   { id: 'tasks', icon: 'check-circle', name: t('Tasks', 'Tareas'), badge: state.status?.tasks_open || 0 },
+  { id: 'calendar', icon: 'calendar', name: t('Calendar', 'Calendario') },
   { id: 'notes', icon: 'pages', name: t('Notes', 'Notas') },
   { id: 'activity', icon: 'chart', name: t('Activity', 'Actividad') },
 ])
@@ -42,7 +44,7 @@ const mobileTabs = computed(() => [
   { id: 'connections', label: t('Access', 'Acceso'), icon: 'key', dot: !!state.status?.pending },
 ])
 
-const views = { graph: Graph, tasks: Tasks, notes: Notes, activity: Activity, sources: Sources, shares: Shares, connections: Connections, requests: Requests }
+const views = { graph: Graph, tasks: Tasks, calendar: Calendar, notes: Notes, activity: Activity, sources: Sources, shares: Shares, connections: Connections, requests: Requests }
 const current = computed(() => views[route.view] || Graph)
 const activeId = computed(() => (views[route.view] ? route.view : 'graph'))
 const mobileActive = computed(() => (accessIds.value.includes(activeId.value) ? 'connections' : activeId.value))

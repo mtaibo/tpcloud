@@ -14,6 +14,7 @@ from datetime import date
 from pathlib import Path
 
 from . import branchfiles as BF
+from . import calendar as C
 from . import layout
 from . import notes as N
 from . import records as R
@@ -171,6 +172,7 @@ class Brain:
         self.index = Index(root / "index.db", self.vault)
         self.hidden = BF.Hidden(grants.db, grants.lock)
         self.records = R.Records(grants.db, grants.lock)
+        self.calendar = C.Calendar(grants.db, grants.lock)
 
     # ── helpers ──
 
@@ -612,6 +614,11 @@ class Brain:
             try:
                 R.parse_fields(meta["records"])
             except R.RecordError as e:
+                raise BrainError(f"`{path}`: {e}") from None
+        if "calendar" in meta and meta["calendar"] not in (None, False):
+            try:
+                C.parse_header(meta["calendar"])
+            except C.CalendarError as e:
                 raise BrainError(f"`{path}`: {e}") from None
         if old_text is not None:
             old = N.parse(path, old_text)
@@ -1236,9 +1243,28 @@ class Brain:
         return rows
 
     def log_record(self, access: Access, note: str | None = None, data: dict | None = None, at: str | None = None,
-                   record_id: str | None = None, delete: bool = False) -> dict:
-        """Add an entry to a note's series; with `record_id`, correct one (`data` and/or `at`) or delete it."""
+                   record_id: str | None = None, delete: bool = False, key: str | None = None,
+                   source: str | None = None) -> dict:
+        """Add an entry to a note's series; with `record_id`, correct one (`data` and/or `at`) or delete it.
+        `key` (the entry's id where it came from) makes adding idempotent and lets the source delete by
+        it; `source` names who logged it when the owner's own device does (e.g. «HealthKit»)."""
+        key = (key or "").strip()[:200] or None
+        by = access.actor if not (access.is_owner and source and source.strip()) else source.strip()[:60]
         try:
+            if key and not record_id:
+                if not note:
+                    raise BrainError("Say which note's series the key belongs to (`note`).")
+                path, note_id, fields = self._series(access, note, write=True)
+                found = self.records.by_key(self.owner, note_id, key)
+                if delete:
+                    if not found:
+                        return {"path": path, "action": "absent", "entry": None, "fields": fields}
+                    record_id = found["id"]
+                else:
+                    entry = self.records.add(self.owner, note_id, R.parse_at(at), R.clean(fields, data or {}), by, key)
+                    self._log(access, "record", [path], f"{entry['action']} {entry['id']} key={key}")
+                    return {"path": path, "action": {"added": "logged", "updated": "corrected"}.get(entry["action"], entry["action"]),
+                            "entry": entry, "fields": fields, "before": found}
             if record_id:
                 found = self.records.get(self.owner, record_id.strip())
                 if found is None:
@@ -1249,7 +1275,7 @@ class Brain:
                     raise NotFound(f"No entry `{record_id}`.")  # don't reveal where a hidden one lives
                 path, note_id, fields = self._series(access, path, write=True)
                 if delete:
-                    old = self.records.delete(self.owner, entry["id"], access.actor)
+                    old = self.records.delete(self.owner, entry["id"], by)
                     self._log(access, "record", [path], f"delete {entry['id']}")
                     return {"path": path, "action": "deleted", "entry": old, "fields": fields}
                 if not data and not at:
@@ -1259,7 +1285,7 @@ class Brain:
                 for k, v in (clean or {}).items():
                     merged[k] = v
                 R.clean(fields, {k: v for k, v in merged.items() if v is not None})  # still a whole entry
-                new = self.records.update(self.owner, entry["id"], access.actor,
+                new = self.records.update(self.owner, entry["id"], by,
                                           R.parse_at(at) if at else None, clean)
                 self._log(access, "record", [path], f"edit {entry['id']}")
                 return {"path": path, "action": "corrected", "entry": new, "before": entry, "fields": fields}
@@ -1268,7 +1294,7 @@ class Brain:
             if not note:
                 raise BrainError("Say which note's series to log in (`note`).")
             path, note_id, fields = self._series(access, note, write=True)
-            entry = self.records.add(self.owner, note_id, R.parse_at(at), R.clean(fields, data or {}), access.actor)
+            entry = self.records.add(self.owner, note_id, R.parse_at(at), R.clean(fields, data or {}), by)
             self._log(access, "record", [path], f"add {entry['id']}")
             return {"path": path, "action": "logged", "entry": entry, "fields": fields}
         except R.RecordError as e:
@@ -1308,6 +1334,256 @@ class Brain:
         res = self.records.undo(self.owner, change_id, access.actor)
         self._log(access, "record", [path], f"undo change {change_id}")
         return {"path": path} | res
+
+    # ── calendar: events in calendars that are notes (a `calendar:` header) ──
+
+    def calendars(self, access: Access) -> list[dict]:
+        """Every calendar the caller can see: its note, title, colour, how many events, whether it may change it."""
+        with self.index.lock:
+            rows = self.index.db.execute("select path, id, title, sensitivity, calendar from notes "
+                                         "where calendar is not null order by title").fetchall()
+        counts = self.calendar.counts(self.owner)
+        out = []
+        for r in rows:
+            if not self._visible(access, r) or not r["id"]:
+                continue
+            try:
+                head = C.parse_header(json.loads(r["calendar"]))
+            except (C.CalendarError, ValueError):
+                continue
+            out.append({"path": r["path"], "note_id": r["id"], "title": r["title"], "color": head["color"],
+                        "count": counts.get(r["id"], 0), "writable": access.write_level(r["path"]) == "write",
+                        "sensitivity": r["sensitivity"]})
+        return out
+
+    def _calendar_of(self, access: Access, ref: str, write: bool = False) -> dict:
+        cals = self.calendars(access)
+        ref_ = (ref or "").strip()
+        path = self.index.find(ref_) if ref_ else None
+        found = next((c for c in cals if c["path"] == path or c["title"].casefold() == ref_.casefold()), None)
+        if found is None:
+            names = ", ".join(f"{c['title']} (`{c['path']}`)" for c in cals) or "none yet"
+            raise NotFound(f"No calendar {ref!r}. Calendars: {names}. A note becomes one with a `calendar:` header, "
+                           "e.g. `calendar: {color: purple}`.")
+        if write and not found["writable"]:
+            raise Denied(f"Your access doesn't let you change the calendar `{found['path']}`.")
+        return found
+
+    def _event(self, access: Access, ref: str) -> tuple[dict, str | None, dict]:
+        """(event, occurrence date or None, its calendar) for an id like `e_…` or `e_…@2026-12-15`."""
+        eid, _, day = (ref or "").strip().partition("@")
+        ev = self.calendar.get(self.owner, eid)
+        cal = next((c for c in self.calendars(access) if ev and c["note_id"] == ev["note_id"]), None)
+        if ev is None or cal is None:
+            raise NotFound(f"No event `{ref}`. `calendar` lists them with their ids.")
+        if day:
+            try:
+                C._date(day, "date")
+            except C.CalendarError as e:
+                raise BrainError(str(e)) from None
+        return ev, day or None, cal
+
+    @staticmethod
+    def _apply(base: dict, ch: dict) -> dict:
+        """An event's fields with the changes asked for; moving the start keeps the length unless an end is given."""
+        f = {k: base[k] for k in C.FIELDS}
+        if "title" in ch:
+            f["title"] = " ".join(str(ch["title"] or "").split())[:200]
+            if not f["title"]:
+                raise BrainError("An event needs a title.")
+        for k in ("location", "notes"):
+            if k in ch:
+                f[k] = str(ch[k] or "").strip()[:2000]
+        if "kind" in ch:
+            f["kind"] = C.clean_kind(ch["kind"])
+        if "checkpoint" in ch:
+            f["checkpoint"] = bool(ch["checkpoint"])
+        if "repeat" in ch:
+            f["repeat"] = C.clean_repeat(ch["repeat"])
+        if "skip" in ch:
+            f["skip"] = C.clean_skip(ch["skip"])
+        all_day = bool(ch["all_day"]) if "all_day" in ch else f["all_day"]
+        if "start" in ch or "end" in ch or all_day != f["all_day"]:
+            start = ch.get("start") or (f["start"][:10] if all_day else f["start"])
+            if "end" in ch:
+                end = ch["end"]
+            elif all_day:
+                end = None if all_day != f["all_day"] else (date.fromisoformat(start[:10]) + (
+                    date.fromisoformat(f["end"][:10]) - date.fromisoformat(f["start"][:10]))).isoformat()
+            elif f["all_day"]:
+                end = None
+            else:
+                length = C.datetime.fromisoformat(f["end"]) - C.datetime.fromisoformat(f["start"])
+                end = C.fmt(C._dt(start, "start") + length)
+            f["start"], f["end"] = C.clean_times(start, end, all_day)
+            f["all_day"] = all_day
+        return f
+
+    def save_event(self, access: Access, id: str | None = None, calendar: str | None = None,
+                   changes: dict | None = None, scope: str | None = None, delete: bool = False) -> dict:
+        """Create an event (`calendar` + changes with at least title and start), change one or delete one.
+        For a repeating event, `scope` says what: `this` occurrence (the id carries its date, `e_…@YYYY-MM-DD`),
+        `following` (from that date on) or `all` (the default without a date)."""
+        ch = {k: v for k, v in (changes or {}).items() if k in C.FIELDS}
+        by = access.actor
+        try:
+            if not id:
+                if delete:
+                    raise BrainError("To delete an event, give its `id`.")
+                cal = self._calendar_of(access, calendar or "", write=True)
+                if not ch.get("title") or not ch.get("start"):
+                    raise BrainError("A new event needs at least `title` and `start`.")
+                base = {"title": "", "kind": "other", "start": "", "end": "", "all_day": False, "location": "",
+                        "notes": "", "checkpoint": False, "repeat": None, "skip": []}
+                ch.setdefault("all_day", bool(ch.get("all_day")))
+                fields = self._apply(base | {"all_day": not ch["all_day"]}, ch)  # forces the times through clean_times
+                ev = self.calendar.add(self.owner, cal["note_id"], fields, by)
+                self._log(access, "event", [cal["path"]], f"add {ev['id']} {fields['title']}")
+                return {"action": "created", "event": ev, "calendar": cal}
+
+            ev, day, cal = self._event(access, id)
+            if not cal["writable"]:
+                raise Denied(f"Your access doesn't let you change the calendar `{cal['path']}`.")
+            scope = (scope or ("this" if day else "all")).strip().lower()
+            if scope not in ("this", "following", "all"):
+                raise BrainError("`scope` is this, following or all.")
+            if scope != "all" and not ev["repeat"]:
+                scope = "all"
+            if scope != "all":
+                if not day:
+                    raise BrainError(f"Say which occurrence: use its id with the date, e.g. `{ev['id']}@2026-12-15`.")
+                if not C.occurs_on(ev, date.fromisoformat(day)):
+                    raise BrainError(f"`{ev['title']}` has no occurrence on {day}.")
+                if scope == "following" and day == ev["start"][:10]:
+                    scope = "all"
+            target = cal
+            if calendar and not delete:
+                target = self._calendar_of(access, calendar, write=True)
+                if scope != "all" and target["note_id"] != cal["note_id"]:
+                    raise BrainError("Moving to another calendar changes the whole event: use scope `all`.")
+
+            if delete:
+                if scope == "all":
+                    self.calendar.delete(self.owner, ev["id"], by)
+                    action = "deleted"
+                elif scope == "this":
+                    f = {k: ev[k] for k in C.FIELDS} | {"skip": sorted(set(ev["skip"]) | {day})}
+                    self.calendar.update(self.owner, ev["id"], f, by)
+                    action = "deleted occurrence"
+                else:
+                    until = (date.fromisoformat(day) - C.timedelta(days=1)).isoformat()
+                    f = {k: ev[k] for k in C.FIELDS} | {"repeat": ev["repeat"] | {"until": until}}
+                    self.calendar.update(self.owner, ev["id"], f, by)
+                    for o in self.calendar.overrides(self.owner, ev["id"]):
+                        if (o["occurrence"] or "") >= day:
+                            self.calendar.delete(self.owner, o["id"], by)
+                    action = "deleted following"
+                self._log(access, "event", [cal["path"]], f"{action} {id}")
+                return {"action": action, "event": ev, "calendar": cal, "date": day}
+
+            if not ch and target is cal:
+                raise BrainError("Say what to change (title, start, end, kind, location, notes, checkpoint, repeat…).")
+            if scope == "all":
+                new = self.calendar.update(self.owner, ev["id"], self._apply(ev, ch), by, target["note_id"])
+                self._log(access, "event", [target["path"]], f"edit {ev['id']}")
+                return {"action": "changed", "event": new, "calendar": target}
+            occ = C.occurrences(ev, date.fromisoformat(day), date.fromisoformat(day))
+            occ = next(o for o in occ if o["date"] == day)
+            if scope == "this":
+                fields = self._apply(occ | {"repeat": None, "skip": []}, {k: v for k, v in ch.items() if k not in ("repeat", "skip")})
+                self.calendar.update(self.owner, ev["id"], {k: ev[k] for k in C.FIELDS} | {"skip": sorted(set(ev["skip"]) | {day})}, by)
+                new = self.calendar.add(self.owner, ev["note_id"], fields, by, series=ev["id"], occurrence=day)
+                self._log(access, "event", [cal["path"]], f"edit {ev['id']}@{day}")
+                return {"action": "changed occurrence", "event": new, "calendar": cal, "date": day}
+            # following: the series ends the day before; a new one starts on that date with the changes
+            until = (date.fromisoformat(day) - C.timedelta(days=1)).isoformat()
+            moved = [o for o in self.calendar.overrides(self.owner, ev["id"]) if (o["occurrence"] or "") >= day]
+            fields = self._apply(occ | {"skip": [d for d in ev["skip"] if d >= day]}, ch)
+            fields["skip"] = sorted(set(fields["skip"]) | {o["occurrence"] for o in moved})
+            self.calendar.update(self.owner, ev["id"], {k: ev[k] for k in C.FIELDS} | {
+                "repeat": ev["repeat"] | {"until": until}, "skip": [d for d in ev["skip"] if d < day]}, by)
+            new = self.calendar.add(self.owner, ev["note_id"], fields, by)
+            with self.calendar.lock:
+                for o in moved:
+                    self.calendar.db.execute("update cal_events set series = ? where id = ?", (new["id"], o["id"]))
+                self.calendar.db.commit()
+            self._log(access, "event", [cal["path"]], f"split {ev['id']} at {day} → {new['id']}")
+            return {"action": "changed following", "event": new, "calendar": cal, "date": day}
+        except C.CalendarError as e:
+            raise BrainError(str(e)) from None
+
+    def calendar_view(self, access: Access, start: str | None = None, days: int = 2,
+                      only: list[str] | None = None) -> dict:
+        """Day by day from `start` (today by default): every visible calendar's events merged, the
+        overlaps worth knowing (different calendars, or two one-off events) and what's due those days."""
+        try:
+            first = C._date(start, "start") if start else date.today()
+        except C.CalendarError as e:
+            raise BrainError(str(e)) from None
+        days = max(1, min(int(days or 1), 62))
+        last = first + C.timedelta(days=days - 1)
+        cals = self.calendars(access)
+        if only:
+            wanted = {(self.index.find(x) or x).casefold() for x in only} | {x.casefold() for x in only}
+            cals = [c for c in cals if c["path"].casefold() in wanted or c["title"].casefold() in wanted]
+        by_id = {c["note_id"]: c for c in cals}
+        out_days = {(first + C.timedelta(days=i)).isoformat(): {"events": [], "conflicts": [], "due": []} for i in range(days)}
+        for ev in self.calendar.in_notes(self.owner, list(by_id)):
+            for o in C.occurrences(ev, first, last):
+                c = by_id[ev["note_id"]]
+                o = o | {"calendar": c["title"], "calendar_path": c["path"], "color": c["color"]}
+                if o["all_day"]:
+                    d = max(date.fromisoformat(o["start"]), first)
+                    while d <= min(date.fromisoformat(o["end"]), last):
+                        out_days[d.isoformat()]["events"].append(o)
+                        d += C.timedelta(days=1)
+                elif o["start"][:10] in out_days:
+                    out_days[o["start"][:10]]["events"].append(o)
+        for d, v in out_days.items():
+            v["events"].sort(key=lambda o: (not o["all_day"], o["start"], o["title"]))
+            timed = [o for o in v["events"] if not o["all_day"]]
+            for i, a in enumerate(timed):
+                for b in timed[i + 1:]:
+                    if C.overlaps(a, b) and (a["note_id"] != b["note_id"] or not (a["repeat"] or b["repeat"])):
+                        v["conflicts"].append((a["occ"], b["occ"]))
+        for r in self.index.all():
+            if r["due"] and r["due"] in out_days and (r["task_state"] or "") not in ("done", "cancelled") \
+                    and r["status"] != "superseded" and self._visible(access, r):
+                out_days[r["due"]]["due"].append({"path": r["path"], "title": r["title"], "type": r["type"]})
+        self._log(access, "calendar", [], f"{first} +{days}")
+        return {"calendars": cals, "first": first.isoformat(), "last": last.isoformat(), "days": out_days}
+
+    def calendar_changes(self, access: Access, limit: int = 50) -> list[dict]:
+        visible = {c["note_id"] for c in self.calendars(access)}
+        return [c for c in self.calendar.changes(self.owner, limit * 2)
+                if (c["after"] or c["before"] or {}).get("note_id") in visible][:limit]
+
+    def undo_calendar_change(self, access: Access, change_id: int) -> dict:
+        c = next((x for x in self.calendar.changes(self.owner, 500) if x["id"] == change_id), None)
+        note_id = (c["after"] or c["before"] or {}).get("note_id") if c else None
+        cal = next((x for x in self.calendars(access) if x["note_id"] == note_id), None)
+        if cal is None:
+            raise NotFound(f"No change {change_id}.")
+        if not cal["writable"]:
+            raise Denied(f"Your access doesn't let you change the calendar `{cal['path']}`.")
+        res = self.calendar.undo(self.owner, change_id, access.actor)
+        self._log(access, "event", [cal["path"]], f"undo change {change_id}")
+        return res
+
+    def feed_ics(self, feed) -> str:
+        """A feed's calendars as iCalendar, from 60 days back to 180 ahead (the owner's own view)."""
+        me = Access(owner=self.owner)
+        cals = self.calendars(me)
+        if feed.calendars:
+            cals = [c for c in cals if c["note_id"] in feed.calendars]
+        by_id = {c["note_id"]: c for c in cals}
+        first, last = date.today() - C.timedelta(days=C.FEED_BACK), date.today() + C.timedelta(days=C.FEED_AHEAD)
+        items = []
+        for ev in self.calendar.in_notes(self.owner, list(by_id)):
+            for o in C.occurrences(ev, first, last):
+                items.append(o | {"calendar_title": by_id[ev["note_id"]]["title"]})
+        items.sort(key=lambda o: o["start"])
+        return C.ics(feed.name, items)
 
     def capture_task(self, access: Access, text: str, title: str | None = None) -> WriteResult:
         """Save a raw quick capture into `tasks/inbox/` for an AI to turn into a structured task later."""
@@ -1738,8 +2014,12 @@ class Brain:
             kind, value = ("files" if what == "files" else "repos"), value.strip().strip("/")
             if ".." in value.split("/"):
                 raise BrainError("Not a valid pattern.")
+        elif what == "album":
+            if not value or not " ".join(value.split()):
+                raise BrainError("Say which photo album, by its exact name, e.g. 'Comida diaria'.")
+            kind, value = "albums", " ".join(value.split())
         else:
-            raise BrainError("what is branch, private, write, system, files, repo or delete.")
+            raise BrainError("what is branch, private, write, system, files, repo, delete or album.")
         pending = [p for p in self.grants.proposals(self.owner) if p["kind"] == "access" and p["grant_id"] == g.id
                    and p["path"] == f"{kind}:{value}"]
         if pending:
@@ -1888,6 +2168,14 @@ class Brains:
                 brain = Brain(self.data_dir / "users" / owner, owner, self.grants)
                 self._open[owner] = brain
             return brain
+
+    def get_feed(self, token: str):
+        """(owner, feed) for a calendar feed's private token, or None."""
+        from .calendar import Calendar
+
+        if not token or len(token) > 100:
+            return None
+        return Calendar(self.grants.db, self.grants.lock).feed_by_token(token)
 
     def tidy_all(self) -> dict[str, dict]:
         """Run every account's task housekeeping (`Brain.tidy_tasks`)."""

@@ -167,4 +167,7 @@ class Access:
         repos = f" Repos you may read: {', '.join(g.repos)}." if g.repos else " No repos."
         if g.deletes:
             repos += f" You may delete: {', '.join(g.deletes)}."
+        if g.albums:
+            repos += (f" Photos: you see the last 24 hours of the library (`photos`) and may add them to "
+                      f"{', '.join(g.albums)} (`add_to_album`).")
         return f"Access: {g.name}. Branches: {allow}{deny}. {private} {writes}{system}{files}{repos}"

@@ -201,6 +201,40 @@ class Files:
         return text, facts
 
 
+    # ── photos: the library's last hours and albums, for an AI given an album (see Grant.albums) ──
+
+    async def recent_photos(self, owner: str, hours: float = 24, limit: int = 200) -> list[dict]:
+        """The photos taken in the last `hours`, newest first, as the library shows them (photos kept in
+        an album that hides them from the library aren't there: already sorted)."""
+        from datetime import datetime, timedelta, timezone
+
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        r = await self._get(owner, "/api/photos", from_date=since, limit=limit)
+        out = []
+        for p in r.json().get("items", []):
+            if not str(p.get("mime_type") or "").startswith("image/"):
+                continue
+            out.append({"id": p["id"], "path": p["path"], "location": p.get("location") or "external",
+                        "taken_at": p.get("taken_at"), "name": p.get("original_filename") or p["path"].rsplit("/", 1)[-1],
+                        "screenshot": bool(p.get("is_screenshot"))})
+        return out
+
+    async def photo_thumb(self, owner: str, photo: dict, size: int = 400) -> bytes:
+        r = await self._get(owner, "/api/files/thumbnail", path=photo["path"], location=photo["location"], size=size)
+        return r.content
+
+    async def albums(self, owner: str) -> list[dict]:
+        return (await self._get(owner, "/api/albums")).json()
+
+    async def add_to_album(self, owner: str, album_id: int, ids: list[int]) -> dict:
+        if not self.available:
+            raise SourceError("Photos aren't available: Store isn't on in this network.")
+        r = await self.client.post(f"{STORE_SERVICE_URL}/api/albums/{album_id}/photos", json={"ids": ids},
+                                   headers=self._headers(owner))
+        if r.status_code >= 400:
+            raise SourceError(f"Store answered {r.status_code}: {r.text[:200]}")
+        return r.json()
+
     async def image(self, owner: str, path: str) -> bytes:
         """A photo as a JPEG an AI can look at: Store's 2048 px preview (HEIC included), never the original."""
         path = path.strip("/")

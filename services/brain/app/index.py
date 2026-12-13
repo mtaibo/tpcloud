@@ -36,7 +36,8 @@ create table if not exists notes (
     task_state text,
     priority text,
     project text,
-    records text
+    records text,
+    calendar text
 );
 create index if not exists notes_id on notes(id);
 create table if not exists links (
@@ -64,7 +65,7 @@ class Index:
         self.db.row_factory = sqlite3.Row
         self.db.execute("pragma journal_mode=wal")
         cols = {r["name"] for r in self.db.execute("pragma table_info(notes)")}
-        if cols and not {"status", "due", "sources", "label", "task_state", "priority", "project", "records"} <= cols:
+        if cols and not {"status", "due", "sources", "label", "task_state", "priority", "project", "records", "calendar"} <= cols:
             # An index made before newer columns existed: it's only a cache, so make it again.
             self.db.executescript("drop table notes; drop table links; drop table notes_fts; delete from meta;")
         self.db.executescript(SCHEMA)
@@ -106,12 +107,13 @@ class Index:
         self._drop(note.path)
         m = note.meta
         self.db.execute(
-            "insert into notes values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "insert into notes values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (note.path, m.get("id"), note.title, note.type, json.dumps(note.tags, ensure_ascii=False),
              note.sensitivity, note.summary, _s(m.get("created")), _s(m.get("updated")), _s(m.get("by")),
              mtime, len(_WORD.findall(note.body)), note.status, _s(m.get("superseded_by")), note.due,
              json.dumps(note.sources, ensure_ascii=False), note.label, note.task_state, note.priority, note.project,
-             json.dumps(m["records"], ensure_ascii=False, default=str) if isinstance(m.get("records"), dict) else None),
+             json.dumps(m["records"], ensure_ascii=False, default=str) if isinstance(m.get("records"), dict) else None,
+             json.dumps(m["calendar"], ensure_ascii=False, default=str) if "calendar" in m and m["calendar"] not in (None, False) else None),
         )
         self.db.execute(
             "insert into notes_fts (path, title, summary, tags, body) values (?,?,?,?,?)",

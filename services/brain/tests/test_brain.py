@@ -298,7 +298,7 @@ def test_mcp_over_http(client):
     names = {t["name"] for t in tools}
     assert names == {"task_context", "changes_since", "events", "host_status", "request_action",
                      "overview", "open", "video_frames", "search", "write", "edit", "move", "delete",
-                     "capture", "describe_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "save_session", "request_access"}
+                     "capture", "describe_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_event", "save_session", "request_access"}
 
     def call(name, args):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()
@@ -1587,3 +1587,236 @@ def test_records_over_mcp_and_rest(client):
     assert client.post(f"/api/records/changes/{ch[0]['id']}/undo", headers=owner).status_code == 200
     assert client.get("/api/records/entries", headers=owner, params={"note": "me/weight"}).json()["total"] == 2
     assert client.post("/api/records", headers=owner, json={"note": "me/weight", "data": {}}).status_code == 400
+
+
+def test_records_external_key_is_idempotent(client):
+    owner = {"cookie": "session=ok"}
+    client.put("/api/note", headers=owner, json={"path": "me/weight.md", "content": WEIGHT})
+    body = {"note": "me/weight", "data": {"kg": 88.2}, "at": "2026-12-14T07:41:00+01:00", "key": "HK-1", "source": "HealthKit"}
+    first = client.post("/api/records", headers=owner, json=body).json()
+    assert first["action"] == "logged" and first["entry"]["by"] == "HealthKit"
+    assert client.post("/api/records", headers=owner, json=body).json()["action"] == "unchanged"
+    again = client.post("/api/records", headers=owner, json=body | {"data": {"kg": 88.0}}).json()
+    assert again["action"] == "corrected" and again["entry"]["id"] == first["entry"]["id"]
+    ent = client.get("/api/records/entries", headers=owner, params={"note": "me/weight"}).json()
+    assert ent["total"] == 1 and ent["entries"][0]["data"]["kg"] == 88.0 and ent["entries"][0]["key"] == "HK-1"
+    gone = client.delete("/api/records/by-key", headers=owner, params={"note": "me/weight", "key": "HK-1"}).json()
+    assert gone["action"] == "deleted"
+    assert client.delete("/api/records/by-key", headers=owner, params={"note": "me/weight", "key": "HK-1"}).json()["action"] == "absent"
+    back = client.post("/api/records", headers=owner, json=body).json()   # synced again after a delete: comes back
+    assert back["entry"]["id"] == first["entry"]["id"]
+    assert client.get("/api/records/entries", headers=owner, params={"note": "me/weight"}).json()["total"] == 1
+
+
+def test_photos_last_day_into_an_allowed_album(client, monkeypatch):
+    import httpx
+    import app.main as main
+    from app import sources
+    from datetime import datetime, timedelta, timezone
+    monkeypatch.setattr(sources, "STORE_SERVICE_URL", "http://store")
+    monkeypatch.setattr(sources, "INTERNAL_KEY", "k")
+    added = []
+    now = datetime.now(timezone.utc)
+
+    def handler(request):
+        assert request.headers["x-tpcloud-internal-user"] == OWNER
+        if request.url.path == "/api/photos":
+            since = datetime.fromisoformat(request.url.params["from_date"])
+            assert now - timedelta(hours=24, minutes=1) < since < now - timedelta(hours=23, minutes=59)
+            return httpx.Response(200, json={"items": [
+                {"id": 7, "path": "Photos/2026/lunch.heic", "mime_type": "image/heic", "taken_at": (now - timedelta(hours=9)).isoformat(),
+                 "original_filename": "IMG_7.HEIC", "is_screenshot": False},
+                {"id": 8, "path": "Photos/2026/clip.mov", "mime_type": "video/quicktime", "taken_at": now.isoformat()}]})
+        if request.url.path == "/api/files/thumbnail":
+            assert request.url.params["size"] == "400"
+            return httpx.Response(200, content=b"\xff\xd8jpeg")
+        if request.url.path == "/api/albums" and request.method == "GET":
+            return httpx.Response(200, json=[{"id": 3, "name": "Comida diaria", "hides_from_library": True},
+                                             {"id": 4, "name": "Comida", "hides_from_library": False}])
+        if request.url.path == "/api/albums/3/photos":
+            added.append(json.loads(request.content)["ids"])
+            return httpx.Response(200, json={"id": 3, "added": 1})
+        return httpx.Response(404)
+
+    main.brains.files.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    owner = {"cookie": "session=ok"}
+    plain = client.post("/api/grants", headers=owner, json={"name": "Plain", "allow": ["me/**"]}).json()["token"]
+    alfred = client.post("/api/grants", headers=owner, json={"name": "Alfred", "allow": ["me/**"], "write": "write",
+                                                            "albums": ["Comida diaria"]}).json()
+
+    def call(tok, name, args):
+        res = rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res, "".join(c.get("text", "") for c in res["content"])
+
+    res, text = call(plain, "photos", {})
+    assert res["isError"] and "request_access" in text
+    res, text = call(alfred["token"], "photos", {})
+    assert not res["isError"] and "id 7" in text and "clip.mov" not in text and "Comida diaria" in text
+    assert any(c["type"] == "image" for c in res["content"])
+    res, text = call(alfred["token"], "add_to_album", {"album": "Comida", "photo_ids": [7]})
+    assert res["isError"] and "only add photos to: Comida diaria" in text
+    res, text = call(alfred["token"], "add_to_album", {"album": "comida diaria", "photo_ids": [7, 99]})
+    assert res["isError"] and "99" in text and not added
+    res, text = call(alfred["token"], "add_to_album", {"album": "Comida diaria", "photo_ids": [7]})
+    assert not res["isError"] and "Added 1 photo(s) to Comida diaria" in text and "main gallery" in text
+    assert added == [[7]]
+    g = [x for x in client.get("/api/grants", headers=owner).json() if x["name"] == "Alfred"][0]
+    assert g["albums"] == ["Comida diaria"]
+    r = client.patch(f"/api/grants/{g['id']}", headers=owner, json={"albums": []})
+    assert r.status_code == 200 and r.json()["albums"] == []
+
+
+# ── calendar ──
+
+ROUTINE = ("---\ntitle: Rutina\ntype: note\nsummary: Routine blocks\ncalendar: {color: purple}\n---\n\nThe routine.\n")
+PERSONAL = ("---\ntitle: Personal\ntype: note\nsummary: Appointments\nsensitivity: private\ncalendar:\n  color: blue\n---\n\nAppointments.\n")
+
+
+def test_calendar_occurrences_unit():
+    from datetime import date
+    from app import calendar as C
+
+    ev = {"id": "e_1", "start": "2026-12-14T10:00", "end": "2026-12-14T12:00", "all_day": False,
+          "repeat": C.clean_repeat({"freq": "weekly", "days": ["mon", "WED", "fri"], "until": "2026-12-31"}), "skip": ["2026-12-16"]}
+    days = [o["date"] for o in C.occurrences(ev, date(2026, 12, 14), date(2027, 1, 10))]
+    assert days == ["2026-12-14", "2026-12-18", "2026-12-21", "2026-12-23", "2026-12-25", "2026-12-28", "2026-12-30"]
+    biweekly = ev | {"repeat": {"freq": "weekly", "every": 2}, "skip": []}
+    assert [o["date"] for o in C.occurrences(biweekly, date(2026, 12, 1), date(2027, 1, 12))] == ["2026-12-14", "2026-12-28", "2027-01-11"]
+    monthly = ev | {"start": "2027-01-31T09:00", "end": "2027-01-31T09:30", "repeat": {"freq": "monthly", "every": 1}, "skip": []}
+    assert [o["date"] for o in C.occurrences(monthly, date(2027, 1, 1), date(2027, 5, 31))] == ["2027-01-31", "2027-03-31", "2027-05-31"]
+    trip = {"id": "e_2", "start": "2026-12-20", "end": "2026-12-23", "all_day": True, "repeat": None, "skip": []}
+    assert len(C.occurrences(trip, date(2026, 12, 22), date(2026, 12, 22))) == 1  # started before the range
+    assert C.clean_times("2026-12-15 23:00", "01:00", False) == ("2026-12-15T23:00", "2026-12-16T01:00")
+    with pytest.raises(C.CalendarError, match="after"):
+        C.clean_times("2026-12-15 10:00", "2026-12-15 09:00", False)
+    with pytest.raises(C.CalendarError, match="isn't a day"):
+        C.clean_repeat({"freq": "weekly", "days": ["funday"]})
+    text = C.ics("Mine", [o | {"calendar_title": "Rutina", "kind": "gym", "title": "Gym, legs; heavy", "location": "", "notes": ""}
+                          for o in C.occurrences(ev, date(2026, 12, 14), date(2026, 12, 14))])
+    assert "BEGIN:VCALENDAR" in text and "UID:e_1-2026-12-14@tpcloud" in text and "SUMMARY:Gym\\, legs\\; heavy" in text
+    assert "DTSTART:2026121" in text and text.endswith("END:VCALENDAR\r\n")
+
+
+def test_calendar_series_edits(brains, me):
+    b = brains.get(OWNER)
+    with pytest.raises(Exception, match="colour must be one of"):
+        b.write(me, "me/routine/routine.md", ROUTINE.replace("purple", "beige"))
+    b.write(me, "me/routine/routine.md", ROUTINE)
+    b.write(me, "me/calendar.md", PERSONAL)
+    assert [c["title"] for c in b.calendars(me)] == ["Personal", "Rutina"]
+
+    gym = b.save_event(me, calendar="Rutina", changes={"title": "Gym", "kind": "gym", "start": "2026-12-14 10:00", "end": "12:00",
+                                                       "checkpoint": True, "repeat": {"freq": "weekly", "days": ["mon", "tue", "wed", "thu", "fri"]}})["event"]
+    study = b.save_event(me, calendar="me/routine/routine", changes={"title": "Library", "kind": "study", "start": "2026-12-14 16:00",
+                                                                    "end": "20:00", "repeat": {"freq": "weekly", "days": "mon,tue,wed,thu,fri"}})["event"]
+    dentist = b.save_event(me, calendar="Personal", changes={"title": "Dentist", "kind": "medical", "start": "2026-12-16 10:30",
+                                                            "end": "11:15", "location": "Clínica"})["event"]
+    trip = b.save_event(me, calendar="Personal", changes={"title": "Home for Christmas", "start": "2026-12-24", "end": "2026-12-26",
+                                                         "all_day": True})["event"]
+    assert trip["all_day"] and trip["end"] == "2026-12-26"
+    with pytest.raises(Exception, match="title"):
+        b.save_event(me, calendar="Personal", changes={"start": "2026-12-16 10:30"})
+
+    v = b.calendar_view(me, "2026-12-14", 7)
+    wed = v["days"]["2026-12-16"]
+    assert [o["title"] for o in wed["events"]] == ["Gym", "Dentist", "Library"]
+    assert wed["conflicts"] == [(f"{gym['id']}@2026-12-16", dentist["id"])]
+    assert len(v["days"]["2026-12-19"]["events"]) == 0  # Saturday
+    assert v["days"]["2026-12-14"]["events"][0]["checkpoint"]
+
+    # Only Thursday's gym moves (an exam that morning).
+    moved = b.save_event(me, f"{gym['id']}@2026-12-17", changes={"start": "2026-12-17 17:00"})
+    assert moved["action"] == "changed occurrence" and moved["event"]["end"] == "2026-12-17T19:00"
+    thu = b.calendar_view(me, "2026-12-17", 1)["days"]["2026-12-17"]
+    assert [(o["title"], o["start"][11:]) for o in thu["events"]] == [("Library", "16:00"), ("Gym", "17:00")]
+    assert thu["conflicts"] == []  # same calendar, one repeating: a routine choice, not a clash
+
+    # From 2026-12-21 the library block starts at 15:00; before, it doesn't change.
+    split = b.save_event(me, f"{study['id']}@2026-12-21", changes={"start": "2026-12-21 15:00"}, scope="following")
+    assert split["action"] == "changed following"
+    after = b.calendar_view(me, "2026-12-18", 4)["days"]
+    assert [o["start"][11:] for o in after["2026-12-18"]["events"] if o["title"] == "Library"] == ["16:00"]
+    assert [o["start"][11:] for o in after["2026-12-21"]["events"] if o["title"] == "Library"] == ["15:00"]
+    assert b.calendar.get(OWNER, study["id"])["repeat"]["until"] == "2026-12-20"
+
+    # Friday 18 there's no gym; from 2026-12-28 no gym at all.
+    b.save_event(me, f"{gym['id']}@2026-12-18", delete=True)
+    b.save_event(me, f"{gym['id']}@2026-12-28", scope="following", delete=True)
+    titles = lambda d: [o["title"] for o in b.calendar_view(me, d, 1)["days"][d]["events"]]
+    assert "Gym" not in titles("2026-12-18") and "Gym" in titles("2026-12-22") and "Gym" not in titles("2026-12-29")
+    assert titles("2026-12-25") == ["Home for Christmas", "Gym", "Library"]  # all-day first
+
+    # Undo the last change (the series ending) brings the gym back.
+    last = b.calendar_changes(me)[0]
+    b.undo_calendar_change(me, last["id"])
+    assert "Gym" in titles("2026-12-29")
+
+    # Deleting the whole series takes its changed occurrences too.
+    b.save_event(me, gym["id"], delete=True)
+    assert "Gym" not in titles("2026-12-17") and "Gym" not in titles("2026-12-14")
+
+    # Due tasks show on their day.
+    b.save_task(me, "Hand in P3", "x", project="projects/tpcloud", due="2026-12-16")
+    assert any(t["title"] == "Hand in P3" for t in b.calendar_view(me, "2026-12-16", 1)["days"]["2026-12-16"]["due"])
+
+
+def test_calendar_access(brains, me):
+    b = brains.get(OWNER)
+    b.write(me, "me/routine/routine.md", ROUTINE)
+    b.write(me, "me/calendar.md", PERSONAL)
+    ev = b.save_event(me, calendar="Personal", changes={"title": "Haircut", "start": "2026-12-15 18:00"})["event"]
+    normal, _ = ai(brains, name="Normal", allow=["me/**"], write="write")
+    assert [c["title"] for c in b.calendars(normal)] == ["Rutina"]  # Personal is private
+    with pytest.raises(Exception, match="No event"):
+        b.save_event(normal, ev["id"], changes={"title": "x"})
+    reader, _ = ai(brains, name="Reader", allow=["me/**"], ceiling="private")
+    assert len(b.calendar_view(reader, "2026-12-15", 1)["days"]["2026-12-15"]["events"]) == 1
+    with pytest.raises(Denied):
+        b.save_event(reader, calendar="Personal", changes={"title": "x", "start": "2026-12-15 10:00"})
+    alfred, _ = ai(brains, name="Alfred", allow=["me/**"], ceiling="private", write="write")
+    moved = b.save_event(alfred, ev["id"], calendar="Rutina")
+    assert moved["calendar"]["title"] == "Rutina" and moved["event"]["by"] == "Alfred"
+
+
+def test_calendar_over_mcp_rest_and_feed(client):
+    owner = {"cookie": "session=ok"}
+    client.put("/api/note", headers=owner, json={"path": "me/routine/routine.md", "content": ROUTINE})
+    tok = client.post("/api/grants", headers=owner, json={"name": "Alfred", "allow": ["me/**"], "write": "write"}).json()["token"]
+
+    def call(name, args):
+        res = rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res, res["content"][0]["text"]
+
+    res, out = call("save_event", {"calendar": "Rutina", "title": "Study at home", "kind": "study", "start": "2026-12-14 12:00",
+                                   "end": "14:30", "repeat": {"freq": "weekly", "days": ["mon", "tue"]}, "checkpoint": True})
+    assert not res["isError"] and "Created «Study at home» in Rutina" in out
+    eid = out.rsplit("`", 2)[1]
+    _, out = call("calendar", {"start": "2026-12-14", "days": 2})
+    assert "## Mon 2026-12-14" in out and "12:00–14:30 · **Study at home** · study · Rutina · checkpoint · repeats" in out
+    assert f"`{eid}@2026-12-15`" in out
+    res, out = call("save_event", {"id": f"{eid}@2026-12-15", "start": "2026-12-15 13:00"})
+    assert "Changed only 2026-12-15" in out
+    res, out = call("save_event", {"calendar": "Nope", "title": "x", "start": "2026-12-15 10:00"})
+    assert res["isError"] and "Calendars: Rutina" in out
+
+    assert client.get("/api/calendars", headers=owner).json()[0]["count"] == 2
+    week = client.get("/api/calendar", headers=owner, params={"start": "2026-12-14", "days": 7}).json()
+    assert len(week["days"]["2026-12-15"]["events"]) == 1
+    r = client.post("/api/calendar/events", headers=owner, json={"calendar": "Rutina", "title": "Gym", "start": "2026-12-16 10:00"})
+    assert r.status_code == 200, r.text
+    gid = r.json()["event"]["id"]
+    assert client.patch(f"/api/calendar/events/{gid}", headers=owner, json={"title": "Gym: legs"}).json()["event"]["title"] == "Gym: legs"
+    assert client.delete(f"/api/calendar/events/{gid}", headers=owner).status_code == 200
+    ch = client.get("/api/calendar/changes", headers=owner).json()
+    assert ch[0]["action"] == "delete"
+    assert client.post(f"/api/calendar/changes/{ch[0]['id']}/undo", headers=owner).status_code == 200
+
+    feed = client.post("/api/calendar/feeds", headers=owner, json={"name": "Miguel"}).json()
+    assert feed["webcal"].startswith("webcal://") and feed["url"].endswith(".ics")
+    path = "/cal/" + feed["url"].rsplit("/", 1)[1]
+    r = client.get(path)  # no session: the link is the key
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/calendar")
+    assert "X-WR-CALNAME:Miguel" in r.text and "SUMMARY:Gym: legs" in r.text and r.text.count("BEGIN:VEVENT") >= 3
+    assert client.get("/cal/nope.ics").status_code == 404
+    client.delete(f"/api/calendar/feeds/{feed['id']}", headers=owner)
+    assert client.get(path).status_code == 404
