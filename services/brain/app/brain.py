@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import branchfiles as BF
 from . import calendar as C
+from . import grade as G
 from . import layout
 from . import notes as N
 from . import records as R
@@ -162,7 +163,7 @@ class WriteResult:
 
 
 class Brain:
-    def __init__(self, root: Path, owner: str, grants: Grants):
+    def __init__(self, root: Path, owner: str, grants: Grants, grade: G.Grade | None = None):
         self.owner = owner
         self.root = root
         self.grants = grants
@@ -173,6 +174,7 @@ class Brain:
         self.hidden = BF.Hidden(grants.db, grants.lock)
         self.records = R.Records(grants.db, grants.lock)
         self.calendar = C.Calendar(grants.db, grants.lock)
+        self.grade = grade or G.Grade(grants.db, grants.lock)
 
     # ── helpers ──
 
@@ -292,6 +294,10 @@ class Brain:
             unchecked = sum(1 for m in active_monitors if not m["checked_today"])
             now.append(f"- {len(active_monitors)} active monitors" + (f", {unchecked} not checked today" if unchecked else "")
                        + ": `monitors` (check them in the morning review).")
+        if access.can_grade() and self.grade.is_configured(self.owner):
+            gline = self.grade.summary_line(self.owner)
+            if gline:
+                now.append(f"- Grade: {gline} (`open('grade:')`).")
         recent = sorted((r for r in rows if r["status"] != "superseded"), key=lambda r: (r["updated"] or "", r["mtime"]), reverse=True)[:5]
         if recent:
             now.append("- Changed lately: " + ", ".join(f"`{r['path']}`" for r in recent) + ".")
@@ -304,9 +310,9 @@ class Brain:
                 "since your last session. `open` walks the tree: `''` is the root, a folder gives its note, "
                 "sub-folders, notes and files, a note gives its text, `store:<path>` reads a file (photos come back "
                 "as images, videos as frames, PDFs as text; `video_frames` looks closer at a stretch of a video, "
-                "frame by frame), `repo:<name>/<path>` a repo's file. `search` looks in notes, files and repos at "
+                "frame by frame), `repo:<name>/<path>` a repo's file, `grade:` (and `grade:dates`, `grade:schedule`, `grade:record`, `grade:<subject>`) reads Grade when your access allows it. `search` looks in notes, files, Grade and repos at "
                 "once. Change notes with `write` and `edit` (checked against the structure above), `capture` when "
-                "unsure where something goes, `tasks` and `save_task` for pending work, `monitors` and `save_monitor` for what to check in the morning review, `logs` and `log` for records (numbers attached to a note: weigh-ins, meals, gym sets), `calendar`, `save_calendar` and `save_event` for the owner's calendars (routine blocks, appointments, any event; never write a schedule as text), `photos` and `add_to_album` when your access has a photo album, `save_session` when the "
+                "unsure where something goes, `tasks` and `save_task` for pending work, `monitors` and `save_monitor` for what to check in the morning review, `logs` and `log` for records (numbers attached to a note: weigh-ins, meals, gym sets), `calendar`, `save_calendar` and `save_event` for the owner's calendars (routine blocks, appointments, Grade exams/classes, any event; never write a schedule as text), `grade_change` for Grade edits (grades, exam dates, classes), `photos` and `add_to_album` when your access has a photo album, `save_session` when the "
                 "owner says «guarda el progreso», `events` / `host_status` / `request_action` for live status and "
                 "owner-approved actions, `request_access` for what your access doesn't allow."]
         self._log(access, "overview")
@@ -1354,6 +1360,17 @@ class Brain:
             out.append({"path": r["path"], "note_id": r["id"], "title": r["title"], "color": head["color"],
                         "count": counts.get(r["id"], 0), "writable": access.write_level(r["path"]) == "write",
                         "sensitivity": r["sensitivity"]})
+        if access.can_grade() and self.grade.is_configured(self.owner):
+            out.append({
+                "path": G.GRADE_CAL_PATH,
+                "note_id": G.GRADE_CAL_ID,
+                "title": "Grade",
+                "color": G.GRADE_CAL_COLOR,
+                "count": self.grade.calendar_count(self.owner),
+                "writable": access.can_grade(write=True) and self.grade.allows_changes(self.owner),
+                "sensitivity": "normal",
+                "virtual": True,
+            })
         return out
 
     CALENDAR_FOLDER = "me/calendars"
@@ -1576,7 +1593,8 @@ class Brain:
             cals = [c for c in cals if c["path"].casefold() in wanted or c["title"].casefold() in wanted]
         by_id = {c["note_id"]: c for c in cals}
         out_days = {(first + C.timedelta(days=i)).isoformat(): {"events": [], "conflicts": [], "due": []} for i in range(days)}
-        for ev in self.calendar.in_notes(self.owner, list(by_id)):
+        note_ids = [nid for nid in by_id if nid != G.GRADE_CAL_ID]
+        for ev in self.calendar.in_notes(self.owner, note_ids):
             for o in C.occurrences(ev, first, last):
                 c = by_id[ev["note_id"]]
                 o = o | {"calendar": c["title"], "calendar_path": c["path"], "color": c["color"]}
@@ -1586,6 +1604,10 @@ class Brain:
                         out_days[d.isoformat()]["events"].append(o)
                         d += C.timedelta(days=1)
                 elif o["start"][:10] in out_days:
+                    out_days[o["start"][:10]]["events"].append(o)
+        if G.GRADE_CAL_ID in by_id:
+            for o in self.grade.calendar_events(self.owner, first, last):
+                if o["start"][:10] in out_days:
                     out_days[o["start"][:10]]["events"].append(o)
         for d, v in out_days.items():
             v["events"].sort(key=lambda o: (not o["all_day"], o["start"], o["title"]))
@@ -1619,17 +1641,29 @@ class Brain:
         return res
 
     def feed_ics(self, feed) -> str:
-        """A feed's calendars as iCalendar, from 60 days back to 180 ahead (the owner's own view)."""
+        """A feed's calendars as iCalendar, from 60 days back to 180 ahead (the owner's own view).
+        Grade is only included when explicitly selected (`'grade'` in `feed.calendars`), so default
+        feeds don't duplicate Grade's own Apple Calendar subscriptions."""
         me = Access(owner=self.owner)
         cals = self.calendars(me)
-        if feed.calendars:
-            cals = [c for c in cals if c["note_id"] in feed.calendars]
+        wanted = list(feed.calendars or [])
+        include_grade = G.GRADE_CAL_ID in wanted
+        if not wanted:
+            cals = [c for c in cals if c["note_id"] != G.GRADE_CAL_ID]
+        elif "*" in wanted:
+            cals = [c for c in cals if c["note_id"] != G.GRADE_CAL_ID or include_grade]
+        else:
+            cals = [c for c in cals if c["note_id"] in wanted]
         by_id = {c["note_id"]: c for c in cals}
         first, last = date.today() - C.timedelta(days=C.FEED_BACK), date.today() + C.timedelta(days=C.FEED_AHEAD)
         items = []
-        for ev in self.calendar.in_notes(self.owner, list(by_id)):
+        note_ids = [nid for nid in by_id if nid != G.GRADE_CAL_ID]
+        for ev in self.calendar.in_notes(self.owner, note_ids):
             for o in C.occurrences(ev, first, last):
                 items.append(o | {"calendar_title": by_id[ev["note_id"]]["title"]})
+        if G.GRADE_CAL_ID in by_id:
+            for o in self.grade.calendar_events(self.owner, first, last):
+                items.append(o | {"calendar_title": "Grade"})
         items.sort(key=lambda o: o["start"])
         return C.ics(feed.name, items)
 
@@ -2066,8 +2100,13 @@ class Brain:
             if not value or not " ".join(value.split()):
                 raise BrainError("Say which photo album, by its exact name, e.g. 'Comida diaria'.")
             kind, value = "albums", " ".join(value.split())
+        elif what == "grade":
+            v = (value or "read").strip().lower()
+            if v not in ("read", "write"):
+                raise BrainError("For grade, value is 'read' or 'write'.")
+            kind, value = "grade", v
         else:
-            raise BrainError("what is branch, private, write, system, files, repo, delete or album.")
+            raise BrainError("what is branch, private, write, system, files, repo, delete, album or grade.")
         pending = [p for p in self.grants.proposals(self.owner) if p["kind"] == "access" and p["grant_id"] == g.id
                    and p["path"] == f"{kind}:{value}"]
         if pending:
@@ -2206,6 +2245,7 @@ class Brains:
         from .escrow import Escrow
 
         self.escrow = Escrow(data_dir / "escrow", self.grants.db, self.grants.lock)
+        self.grade = G.Grade(self.grants.db, self.grants.lock)
         self._open: dict[str, Brain] = {}
         self._lock = threading.Lock()
 
@@ -2216,7 +2256,7 @@ class Brains:
         with self._lock:
             brain = self._open.get(owner)
             if brain is None:
-                brain = Brain(self.data_dir / "users" / owner, owner, self.grants)
+                brain = Brain(self.data_dir / "users" / owner, owner, self.grants, grade=self.grade)
                 self._open[owner] = brain
             return brain
 

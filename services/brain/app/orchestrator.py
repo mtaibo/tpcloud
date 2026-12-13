@@ -391,6 +391,18 @@ def task_context(
                     f"- {len(mons)} active, {len(unchecked)} not checked today: call `monitors`, check each source, "
                     "report only what matters and record it with `save_monitor`.", ""]
 
+    # Grade summary when planning, studying, or touching university/grade/routine.
+    low_task = (task or "").lower()
+    grade_relevant = (
+        resolved_mode in ("planning", "study")
+        or (branch or "").startswith(("udc", "projects/grade", "me/routine"))
+        or any(k in low_task for k in ("grade", "exam", "examen", "clase", "horario", "nota", "entrega", "parcial", "rutina", "udc", "universidad", "calendario", "calendar"))
+    )
+    if grade_relevant and access.can_grade() and brain.grade.is_configured(access.owner):
+        gline = brain.grade.summary_line(access.owner)
+        if gline:
+            out += ["## Grade", "", f"- {gline}. Use `open('grade:')`, `open('grade:dates')`, `open('grade:schedule')` or `calendar`.", ""]
+
     # Sources (repos + Store folders).
     source_lines: list[str] = []
     if branch_repos:
@@ -782,6 +794,8 @@ def build_events(
 
     since_val = since or (datetime.now(timezone.utc) - timedelta(hours=24)).replace(microsecond=0).isoformat()
     recent = changes_since(brain, access, since=since_val, limit=20, repos_service=repos_service)
+    grade_info = (brain.grade.events_summary(access.owner)
+                  if access.can_grade() and brain.grade.is_configured(access.owner) else None)
 
     return {
         "at": N.now_iso(),
@@ -793,6 +807,7 @@ def build_events(
         "task_inbox_captures": task_inbox,
         "pending_requests": pending_requests,
         "alerts": alerts,
+        "grade": grade_info,
         "recent_changes": {
             "since": since_val,
             "commits": recent["commits"],
@@ -821,6 +836,23 @@ def format_events_md(ev: dict) -> str:
     section("Pending requests", [f"- `{p['id']}` ({p['kind']}) {p['author']}: `{p['path']}` — {p['reason']}" for p in ev["pending_requests"]])
     section("Inbox captures", [f"- `{c['path']}` **{c['title']}** ({c['updated']})" for c in ev["inbox_captures"]])
     section("Task inbox captures", [f"- `{c['path']}` **{c['title']}** ({c['updated']})" for c in ev["task_inbox_captures"]])
+
+    g = ev.get("grade")
+    if g:
+        glines: list[str] = []
+        if g["today_classes"]:
+            shown = ", ".join(f"{c['start']}–{c['end']} {c['title']}" + (f" ({c['room']})" if c.get("room") else "")
+                              for c in g["today_classes"])
+            glines.append(f"- Today's classes: {shown}")
+        else:
+            glines.append("- Today's classes: none")
+        for u in g["upcoming_dates"][:5]:
+            rel = "today" if u["days"] == 0 else ("tomorrow" if u["days"] == 1 else f"in {u['days']}d")
+            pend = " · pending sync" if u.get("pending") else ""
+            glines.append(f"- **{u['when']}** ({rel}) · {u['subject']} · {u['title']} [{u['kind']}]{pend}")
+        if g.get("stale"):
+            glines.append(f"- ⚠ Cached snapshot ({g.get('age')})")
+        section("Grade", glines)
 
     rc = ev["recent_changes"]
     if rc["commits"] or rc["repos"]:

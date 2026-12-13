@@ -146,7 +146,7 @@ async function removeEvent(e) {
   if (!scope) return
   try {
     await send('DELETE', `/calendar/events/${encodeURIComponent(scope === 'all' ? e.id : e.occ)}?scope=${scope}`)
-    toast(t('Deleted', 'Eliminado'))
+    toast(e.virtual ? t('Queued in Grade', 'Enviado a Grade') : t('Deleted', 'Eliminado'))
     shown.value = null
     await load()
   } catch (err) { toast(err.message, 'warning') }
@@ -156,9 +156,10 @@ async function removeEvent(e) {
 const editing = ref(false)
 const busy = ref(false)
 const form = reactive({})
-const writable = computed(() => calendars.value.filter(c => c.writable))
+const writable = computed(() => calendars.value.filter(c => c.writable && !c.virtual))
+const hasGrade = computed(() => calendars.value.some(c => c.virtual))
 function blank(day = today, hour = 10) {
-  return { id: null, occ: null, scope: 'all', repeating: false, calendar: writable.value[0]?.path || '', title: '', kind: 'other',
+  return { id: null, occ: null, scope: 'all', repeating: false, virtual: false, gradeType: null, calendar: writable.value[0]?.path || '', title: '', kind: 'other',
     all_day: false, date: day, from: `${String(hour).padStart(2, '0')}:00`, to: `${String(hour + 1).padStart(2, '0')}:00`, endDate: day,
     location: '', notes: '', checkpoint: false, freq: '', every: 1, days: [], until: '' }
 }
@@ -167,10 +168,10 @@ function startNew(day, hour) {
   editing.value = true
 }
 async function startEdit(e) {
-  const scope = await chooseScope(e, 'edit')
+  const scope = e.virtual ? (e.grade?.type === 'class' ? 'this' : 'all') : await chooseScope(e, 'edit')
   if (!scope) return
   Object.assign(form, blank(), {
-    id: e.id, occ: e.occ, scope, repeating: !!e.repeat, calendar: e.calendar_path, title: e.title, kind: e.kind, all_day: e.all_day,
+    id: e.id, occ: e.occ, scope, repeating: !!e.repeat, virtual: !!e.virtual, gradeType: e.grade?.type || null, calendar: e.calendar_path, title: e.title, kind: e.kind, all_day: e.all_day,
     date: e.start.slice(0, 10), from: e.all_day ? '10:00' : hm(e.start), to: e.all_day ? '11:00' : hm(e.end), endDate: e.end.slice(0, 10),
     location: e.location, notes: e.notes, checkpoint: e.checkpoint,
     freq: e.repeat?.freq || '', every: e.repeat?.every || 1, days: [...(e.repeat?.days || [])], until: e.repeat?.until || '',
@@ -186,16 +187,16 @@ async function save() {
     start: form.all_day ? form.date : `${form.date} ${form.from}`,
     end: form.all_day ? form.endDate : form.to,
   }
-  if (!form.id || form.scope !== 'this') {
+  if (!form.virtual && (!form.id || form.scope !== 'this')) {
     body.repeat = form.freq ? { freq: form.freq, every: Number(form.every) || 1, ...(form.freq === 'weekly' && form.days.length ? { days: form.days } : {}), ...(form.until ? { until: form.until } : {}) } : {}
   }
   try {
     if (!form.id) await send('POST', '/calendar/events', { ...body, calendar: form.calendar })
     else {
       const id = form.scope === 'all' ? form.id : form.occ
-      await send('PATCH', `/calendar/events/${encodeURIComponent(id)}`, { ...body, scope: form.scope, ...(form.scope === 'all' ? { calendar: form.calendar } : {}) })
+      await send('PATCH', `/calendar/events/${encodeURIComponent(id)}`, { ...body, scope: form.scope, ...(!form.virtual && form.scope === 'all' ? { calendar: form.calendar } : {}) })
     }
-    toast(t('Saved', 'Guardado'))
+    toast(form.virtual ? t('Queued in Grade', 'Enviado a Grade') : t('Saved', 'Guardado'))
     editing.value = false
     await load()
   } catch (e) { toast(e.message, 'warning') } finally { busy.value = false }
@@ -234,14 +235,16 @@ async function saveCalendar() {
 const subscribing = ref(false)
 const feeds = ref([])
 const newFeed = ref(null)
+const includeGrade = ref(false)
 async function openSubscribe() {
   newFeed.value = null
+  includeGrade.value = false
   subscribing.value = true
   feeds.value = await get('/calendar/feeds')
 }
 async function createFeed() {
   try {
-    newFeed.value = await send('POST', '/calendar/feeds', { name: 'TPCloud', calendars: [] })
+    newFeed.value = await send('POST', '/calendar/feeds', { name: 'TPCloud', calendars: [], include_grade: includeGrade.value })
     feeds.value = await get('/calendar/feeds')
   } catch (e) { toast(e.message, 'warning') }
 }
@@ -336,36 +339,38 @@ async function copy(text) {
           <p v-if="shown.notes" class="notes">{{ shown.notes }}</p>
           <p class="footnote tertiary">{{ t('By', 'Por') }} {{ shown.by }}</p>
         </div>
-        <div class="ev-actions">
+        <div v-if="!shown.virtual || calendars.find(c => c.virtual)?.writable" class="ev-actions">
           <button type="button" class="btn btn-glass small" @click="startEdit(shown)"><Icon name="pencil" :size="15" />{{ t('Edit', 'Editar') }}</button>
           <button type="button" class="btn btn-glass small danger" @click="removeEvent(shown)"><Icon name="trash" :size="15" />{{ t('Delete', 'Eliminar') }}</button>
         </div>
+        <p v-else class="footnote secondary">{{ t('Turn on «Permitir cambios» in Grade to edit Grade events from here.', 'Activa «Permitir cambios» en Grade para editar eventos de Grade desde aquí.') }}</p>
       </template>
     </Sheet>
 
     <!-- New / edit -->
-    <Sheet v-model:open="editing" :title="form.id ? t('Edit event', 'Editar evento') : t('New event', 'Nuevo evento')" confirmable
+    <Sheet v-model:open="editing" :title="form.id ? (form.virtual ? t('Edit in Grade', 'Editar en Grade') : t('Edit event', 'Editar evento')) : t('New event', 'Nuevo evento')" confirmable
       :can-confirm="!!form.title?.trim() && !!form.calendar" :busy="busy" @confirm="save">
-      <label class="field"><span>{{ t('Title', 'Título') }}</span><input v-model="form.title" :placeholder="t('Dentist', 'Dentista')" /></label>
-      <div class="two">
+      <p v-if="form.virtual" class="footnote secondary pad">{{ form.gradeType === 'class' ? t('Changes only this day’s class in Grade (synced on next open, undoable there).', 'Cambia solo la clase de este día en Grade (se aplica al abrir la app y se puede deshacer allí).') : t('Updates the date in Grade (synced on next open, undoable there).', 'Actualiza la fecha en Grade (se aplica al abrir la app y se puede deshacer allí).') }}</p>
+      <label class="field"><span>{{ t('Title', 'Título') }}</span><input v-model="form.title" :disabled="form.virtual" :placeholder="t('Dentist', 'Dentista')" /></label>
+      <div v-if="!form.virtual" class="two">
         <label class="field"><span>{{ t('Calendar', 'Calendario') }}</span>
           <select v-model="form.calendar" :disabled="form.id && form.scope !== 'all'"><option v-for="c in writable" :key="c.path" :value="c.path">{{ c.title }}</option></select></label>
         <label class="field"><span>{{ t('Kind', 'Tipo') }}</span>
           <select v-model="form.kind"><option v-for="k in KINDS" :key="k" :value="k">{{ kindName(k) }}</option></select></label>
       </div>
-      <div class="field row-toggle"><span>{{ t('All day', 'Todo el día') }}</span><Toggle v-model="form.all_day" /></div>
+      <div v-if="!form.virtual" class="field row-toggle"><span>{{ t('All day', 'Todo el día') }}</span><Toggle v-model="form.all_day" /></div>
       <div class="two">
-        <label class="field"><span>{{ form.all_day ? t('From', 'Desde') : t('Day', 'Día') }}</span><input v-model="form.date" type="date" /></label>
+        <label class="field"><span>{{ form.all_day ? t('From', 'Desde') : t('Day', 'Día') }}</span><input v-model="form.date" type="date" :disabled="form.virtual && form.gradeType === 'class'" /></label>
         <label v-if="form.all_day" class="field"><span>{{ t('To', 'Hasta') }}</span><input v-model="form.endDate" type="date" /></label>
       </div>
       <div v-if="!form.all_day" class="two">
         <label class="field"><span>{{ t('Starts', 'Empieza') }}</span><input v-model="form.from" type="time" /></label>
         <label class="field"><span>{{ t('Ends', 'Acaba') }}</span><input v-model="form.to" type="time" /></label>
       </div>
-      <label class="field"><span>{{ t('Where', 'Dónde') }}</span><input v-model="form.location" /></label>
-      <label class="field"><span>{{ t('Notes', 'Notas') }}</span><textarea v-model="form.notes" rows="2" /></label>
-      <div class="field row-toggle"><span>{{ t('Alfred checks in when it starts', 'Alfred pregunta cuando empieza') }}</span><Toggle v-model="form.checkpoint" /></div>
-      <template v-if="!form.id || form.scope !== 'this'">
+      <label v-if="!form.virtual || form.gradeType === 'class'" class="field"><span>{{ t('Where', 'Dónde') }}</span><input v-model="form.location" /></label>
+      <label v-if="!form.virtual || form.gradeType === 'class'" class="field"><span>{{ t('Notes', 'Notas') }}</span><textarea v-model="form.notes" rows="2" /></label>
+      <div v-if="!form.virtual" class="field row-toggle"><span>{{ t('Alfred checks in when it starts', 'Alfred pregunta cuando empieza') }}</span><Toggle v-model="form.checkpoint" /></div>
+      <template v-if="!form.virtual && (!form.id || form.scope !== 'this')">
         <div class="field"><span>{{ t('Repeats', 'Se repite') }}</span><Segmented v-model="form.freq" :options="freqOptions" /></div>
         <div v-if="form.freq === 'weekly'" class="field"><span>{{ t('On', 'Los') }}</span>
           <div class="days"><button v-for="d in DAYS" :key="d" type="button" :class="{ on: form.days.includes(d) }" @click="toggleDay(d)">{{ DAY_LABEL[d] }}</button></div></div>
@@ -374,7 +379,7 @@ async function copy(text) {
           <label class="field"><span>{{ t('Until (optional)', 'Hasta (opcional)') }}</span><input v-model="form.until" type="date" /></label>
         </div>
       </template>
-      <p v-if="form.id && form.scope !== 'all'" class="footnote secondary">{{ form.scope === 'this' ? t('Only this day changes.', 'Solo cambia este día.') : t('Changes from this day on; earlier ones stay as they were.', 'Cambia desde este día; los anteriores se quedan como estaban.') }}</p>
+      <p v-if="!form.virtual && form.id && form.scope !== 'all'" class="footnote secondary">{{ form.scope === 'this' ? t('Only this day changes.', 'Solo cambia este día.') : t('Changes from this day on; earlier ones stay as they were.', 'Cambia desde este día; los anteriores se quedan como estaban.') }}</p>
     </Sheet>
 
     <!-- Calendars -->
@@ -383,11 +388,11 @@ async function copy(text) {
       <template v-if="!calEditing">
         <ul class="cal-list">
           <li v-for="c in calendars" :key="c.path">
-            <button type="button" :disabled="!c.writable" @click="editCalendar(c)">
+            <button type="button" :disabled="!c.writable || c.virtual" @click="editCalendar(c)">
               <i :style="{ background: `var(--${c.color})` }" />
               <span class="cl-title">{{ c.title }}<Icon v-if="c.sensitivity === 'private'" name="lock" :size="12" class="lock-i" /></span>
-              <span class="footnote tertiary">{{ c.count }} {{ t('events', 'eventos') }}</span>
-              <Icon name="chevron-right" :size="12" :weight="2.6" class="tertiary" />
+              <span class="footnote tertiary">{{ c.virtual ? t('from Grade', 'desde Grade') : `${c.count} ${t('events', 'eventos')}` }}</span>
+              <Icon v-if="!c.virtual" name="chevron-right" :size="12" :weight="2.6" class="tertiary" />
             </button>
           </li>
         </ul>
@@ -405,6 +410,10 @@ async function copy(text) {
     <!-- Subscribe -->
     <Sheet v-model:open="subscribing" :title="t('Subscribe', 'Suscribirse')">
       <p class="footnote secondary pad">{{ t('A private link for Apple Calendar (or any calendar app). Whoever has it sees your calendars, private ones included, so keep it like a password. It refreshes on its own; the alerts come from Alfred, not from the calendar.', 'Un enlace privado para Calendario de Apple (o cualquier app de calendario). Quien lo tenga ve tus calendarios, también los privados, así que guárdalo como una contraseña. Se actualiza solo; los avisos te los da Alfred, no el calendario.') }}</p>
+      <div v-if="hasGrade && !newFeed" class="field row-toggle pad">
+        <span>{{ t('Include Grade in this link', 'Incluir Grade en este enlace') }}<small class="footnote tertiary block">{{ t('Leave off if you already subscribe to Grade’s own calendars.', 'Déjalo desactivado si ya estás suscrito a los calendarios propios de Grade.') }}</small></span>
+        <Toggle v-model="includeGrade" />
+      </div>
       <div v-if="newFeed" class="newfeed">
         <a class="btn btn-prominent" :href="newFeed.webcal">{{ t('Add to Calendar', 'Añadir a Calendario') }}</a>
         <div class="code"><pre>{{ newFeed.url }}</pre><button type="button" class="btn btn-plain small" @click="copy(newFeed.url)">{{ t('Copy', 'Copiar') }}</button></div>
@@ -413,7 +422,7 @@ async function copy(text) {
       <button v-else type="button" class="btn btn-prominent" @click="createFeed">{{ t('Create a link', 'Crear un enlace') }}</button>
       <ul v-if="feeds.length" class="feeds">
         <li v-for="f in feeds" :key="f.id">
-          <span><b>{{ f.name }}</b><span class="footnote secondary"> · {{ f.last_fetch ? t('last read', 'leído') + ' ' + new Date(f.last_fetch * 1000).toLocaleString(locale) : t('never read', 'sin leer aún') }}</span></span>
+          <span><b>{{ f.name }}</b><span v-if="f.calendars?.includes('grade')" class="footnote secondary"> · Grade</span><span class="footnote secondary"> · {{ f.last_fetch ? t('last read', 'leído') + ' ' + new Date(f.last_fetch * 1000).toLocaleString(locale) : t('never read', 'sin leer aún') }}</span></span>
           <button type="button" class="btn btn-plain small danger" @click="revokeFeed(f)">{{ t('Stop', 'Desactivar') }}</button>
         </li>
       </ul>
@@ -503,6 +512,7 @@ async function copy(text) {
 .swatches button.on { box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 4px var(--label); }
 .feeds { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .feeds li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
+.block { display: block; margin-top: 2px; font-weight: 400; }
 
 @media (max-width: 820px) {
   .cal { padding: 14px 16px 100px; }

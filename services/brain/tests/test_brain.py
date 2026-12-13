@@ -298,7 +298,7 @@ def test_mcp_over_http(client):
     names = {t["name"] for t in tools}
     assert names == {"task_context", "changes_since", "events", "host_status", "request_action",
                      "overview", "open", "video_frames", "search", "write", "edit", "move", "delete",
-                     "capture", "describe_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_calendar", "save_event", "escrow", "save_session", "request_access"}
+                     "capture", "describe_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_calendar", "save_event", "grade_change", "escrow", "save_session", "request_access"}
 
     def call(name, args):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()
@@ -1939,3 +1939,507 @@ def test_custody_keeps_a_code_from_the_owner(client, monkeypatch, tmp_path):
     clock[0] += 3 * 3600
     err, out = call(alfred["token"], {"request": rid})
     assert err and "expired" in out
+
+
+# ── Grade integration (phase 3) ──
+
+def _sample_grade_snapshot(today_date=None, generated_at="2026-12-13T18:00:00Z"):
+    from datetime import date, datetime, timedelta, timezone
+
+    d0 = today_date or date.today()
+    # Local start-of-day encoded as UTC ISO-8601, exactly like Swift's JSONEncoder.
+    def local_iso(d, h=0, m=0):
+        return datetime(d.year, d.month, d.day, h, m).astimezone().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    exam_day = d0 + timedelta(days=3)
+    quiz_day = d0 + timedelta(days=1)
+    free_day = d0 + timedelta(days=5)
+    override_day = d0 + timedelta(days=7)  # same weekday as d0, next week
+    apple_wd = ((d0.weekday() + 1) % 7) + 1
+    free_wd = ((free_day.weekday() + 1) % 7) + 1
+
+    return {
+        "version": 1,
+        "generatedAt": generated_at,
+        "hasStudy": True,
+        "allowsChanges": True,
+        "study": {
+            "name": "Ingeniería Informática",
+            "institution": "UDC",
+            "studyType": "Grado",
+            "years": 4,
+            "termsPerYear": 2,
+            "termName": "Cuatrimestre",
+            "yearName": "Curso",
+            "usesCredits": True,
+        },
+        "record": {
+            "average": 8.45,
+            "passedCredits": 60,
+            "totalCredits": 90,
+            "completedCount": 10,
+            "passedCount": 10,
+            "totalCount": 12,
+            "usesCredits": True,
+            "byYear": [
+                {"year": 1, "label": "1º Curso", "average": 8.45, "passedCredits": 60, "totalCredits": 60,
+                 "completedCount": 10, "passedCount": 10, "totalCount": 10},
+                {"year": 2, "label": "2º Curso", "average": None, "passedCredits": 0, "totalCredits": 30,
+                 "completedCount": 0, "passedCount": 0, "totalCount": 2},
+            ],
+        },
+        "courses": [
+            {
+                "year": 2,
+                "label": "2º Curso",
+                "subjects": [
+                    {
+                        "id": "11111111-1111-1111-1111-111111111111",
+                        "name": "Algoritmos",
+                        "year": 2,
+                        "yearLabel": "2º Curso",
+                        "term": 3,
+                        "relativeTerm": 1,
+                        "termLabel": "1º Cuatrimestre",
+                        "ectsCredits": 6,
+                        "isPerTerm": True,
+                        "isSingleGrade": False,
+                        "isUndecided": False,
+                        "rounding": "0.1",
+                        "hasHonors": False,
+                        "annotations": "Bring calculator to exam.",
+                        "activeSession": "ordinary",
+                        "ordinary": {
+                            "session": "ordinary",
+                            "label": "Ordinaria",
+                            "examDate": local_iso(exam_day, 9, 0),
+                            "examEndDate": local_iso(exam_day, 11, 30),
+                            "isNotPresented": False,
+                            "worst": 2.7,
+                            "best": 9.7,
+                            "threshold": 5.0,
+                            "status": "possible",
+                            "neededAverage": 3.29,
+                            "enteredCount": 1,
+                            "leafCount": 2,
+                            "isComplete": False,
+                            "verdict": "Possible",
+                            "evaluation": {
+                                "kind": "group",
+                                "name": "Evaluación",
+                                "children": [
+                                    {"kind": "grade", "name": "Control 1", "weight": 0.3, "category": "quiz",
+                                     "grade": {"value": 9.0, "outOf": 10, "normalized": 9.0, "carriedOver": False, "locked": False}},
+                                    {"kind": "grade", "name": "Examen final", "weight": 0.7, "isFinalExam": True,
+                                     "category": "exam", "date": local_iso(exam_day, 9, 0), "minimum": "4/10"},
+                                ],
+                            },
+                        },
+                        "extraordinary": None,
+                    },
+                    {
+                        "id": "22222222-2222-2222-2222-222222222222",
+                        "name": "Sistemas Operativos",
+                        "year": 2,
+                        "yearLabel": "2º Curso",
+                        "term": 3,
+                        "relativeTerm": 1,
+                        "termLabel": "1º Cuatrimestre",
+                        "ectsCredits": 6,
+                        "isPerTerm": True,
+                        "isSingleGrade": False,
+                        "isUndecided": False,
+                        "rounding": "0.1",
+                        "hasHonors": False,
+                        "annotations": "",
+                        "activeSession": "ordinary",
+                        "ordinary": {
+                            "session": "ordinary",
+                            "label": "Ordinaria",
+                            "examDate": None,
+                            "examEndDate": None,
+                            "isNotPresented": False,
+                            "worst": 7.5,
+                            "best": 7.5,
+                            "threshold": 5.0,
+                            "status": "guaranteed",
+                            "neededAverage": None,
+                            "enteredCount": 1,
+                            "leafCount": 1,
+                            "isComplete": True,
+                            "verdict": "Passed",
+                            "evaluation": {"kind": "grade", "name": "Nota", "weight": 1.0,
+                                           "grade": {"value": 7.5, "outOf": 10, "normalized": 7.5, "carriedOver": False, "locked": False}},
+                        },
+                        "extraordinary": None,
+                    },
+                ],
+            }
+        ],
+        "dates": [
+            {
+                "id": "11111111-1111-1111-1111-111111111111/grade.Control 2",
+                "subjectID": "11111111-1111-1111-1111-111111111111",
+                "subjectName": "Algoritmos",
+                "year": 2,
+                "termLabel": "1º Cuatrimestre",
+                "title": "Control 2",
+                "date": local_iso(quiz_day, 10, 0),
+                "endDate": None,
+                "kind": "quiz",
+                "isGraded": False,
+            },
+            {
+                "id": "11111111-1111-1111-1111-111111111111/exam.ordinary",
+                "subjectID": "11111111-1111-1111-1111-111111111111",
+                "subjectName": "Algoritmos",
+                "year": 2,
+                "termLabel": "1º Cuatrimestre",
+                "title": "Examen · Ordinaria",
+                "date": local_iso(exam_day, 9, 0),
+                "endDate": local_iso(exam_day, 11, 30),
+                "kind": "exam",
+                "isGraded": False,
+            },
+        ],
+        "activeScheduleID": "sched-1",
+        "schedules": [
+            {
+                "id": "sched-1",
+                "name": "1º Cuatrimestre",
+                "startDate": local_iso(d0 - timedelta(days=10), 0, 0),
+                "endDate": local_iso(d0 + timedelta(days=30), 0, 0),
+                "classes": [
+                    {
+                        "id": "cls-1",
+                        "subjectID": "11111111-1111-1111-1111-111111111111",
+                        "title": "Algoritmos",
+                        "label": "Teoría",
+                        "weekday": apple_wd,
+                        "weekdayName": "Hoy",
+                        "startMinutes": 9 * 60,
+                        "endMinutes": 11 * 60,
+                        "timeText": "09:00 – 11:00",
+                        "room": "Aula 2.1",
+                        "from": None,
+                        "until": None,
+                    },
+                    {
+                        "id": "cls-free",
+                        "subjectID": "22222222-2222-2222-2222-222222222222",
+                        "title": "Sistemas Operativos",
+                        "label": "Prácticas",
+                        "weekday": free_wd,
+                        "weekdayName": "Festivo",
+                        "startMinutes": 12 * 60,
+                        "endMinutes": 14 * 60,
+                        "timeText": "12:00 – 14:00",
+                        "room": "Lab 3",
+                        "from": None,
+                        "until": None,
+                    },
+                ],
+                "freeDays": [
+                    {"name": "Puente", "start": local_iso(free_day, 0, 0), "end": local_iso(free_day, 0, 0)},
+                ],
+                "overrides": [
+                    {
+                        "occurrenceID": f"cls-1/{override_day.isoformat()}",
+                        "classTitle": "Algoritmos",
+                        "day": override_day.isoformat(),
+                        "isCancelled": False,
+                        "start": local_iso(override_day, 15, 0),
+                        "end": None,
+                        "room": "Aula 4.0",
+                        "note": "Moved to afternoon",
+                    }
+                ],
+            }
+        ],
+        "archives": [],
+    }
+
+
+def _mock_grade_transport(state: dict):
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        auth = request.headers.get("authorization", "")
+        if auth != f"Bearer {state['token']}":
+            return httpx.Response(401, json={"error": "unauthorized"})
+        if state.get("offline"):
+            raise httpx.ConnectError("LaLiga blocked Cloudflare IP")
+        if request.method == "GET" and request.url.path == "/api/snapshot":
+            state["fetches"] = state.get("fetches", 0) + 1
+            if request.headers.get("if-none-match") == state["etag"]:
+                return httpx.Response(304)
+            return httpx.Response(200, json=state["snapshot"], headers={"ETag": state["etag"]})
+        if request.method == "POST" and request.url.path == "/mcp":
+            body = json.loads(request.content.decode())
+            params = body.get("params") or {}
+            tool = params.get("name")
+            args = params.get("arguments") or {}
+            state.setdefault("calls", []).append((tool, args))
+            if tool == "list_changes":
+                return httpx.Response(200, json={
+                    "jsonrpc": "2.0", "id": body.get("id", 1),
+                    "result": {"content": [{"type": "text", "text": json.dumps({"changes": state.get("changes", [])})}]},
+                })
+            if state.get("reject_write"):
+                return httpx.Response(200, json={
+                    "jsonrpc": "2.0", "id": body.get("id", 1),
+                    "result": {"isError": True, "content": [{"type": "text", "text": state["reject_write"]}]},
+                })
+            op_id = f"op-{len(state['calls'])}"
+            summary = f"{tool}: {args.get('subject') or args.get('name', '')}"
+            return httpx.Response(200, json={
+                "jsonrpc": "2.0", "id": body.get("id", 1),
+                "result": {"content": [{"type": "text", "text": json.dumps({
+                    "queued": True, "id": op_id, "change": summary,
+                    "note": "Grade applies it on next sync.",
+                })}]},
+            })
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+def test_grade_fetch_etag_cache_and_stale_fallback(client):
+    from app import main
+
+    owner = {"cookie": "session=ok"}
+    state = {"token": "grt_secret_1234567890", "etag": '"v1"', "snapshot": _sample_grade_snapshot()}
+    main.brains.grade._transport = _mock_grade_transport(state)
+
+    # Bad token on first connect is rejected and not saved.
+    bad = client.put("/api/grade", headers=owner, json={"token": "grt_wrong", "url": "https://grade.test"})
+    assert bad.status_code == 400 and "rejected" in bad.json()["detail"].lower()
+    assert client.get("/api/grade", headers=owner).json()["configured"] is False
+
+    # Valid token connects, fetches snapshot, never leaks raw token.
+    st = client.put("/api/grade", headers=owner, json={"token": state["token"], "url": "https://grade.test"}).json()
+    assert st["configured"] is True and st["study_name"] == "Ingeniería Informática"
+    assert st["subjects_count"] == 2 and st["dates_count"] == 2 and st["classes_count"] == 2
+    assert state["token"] not in json.dumps(st) and st["token_hint"].startswith("grt_se")
+
+    # Sync with unchanged ETag gets 304 and stays clean.
+    st2 = client.post("/api/grade/sync", headers=owner).json()
+    assert st2["last_error"] is None and state["fetches"] == 2
+
+    # LaLiga blocks Cloudflare → sync falls back to cached snapshot and records warning.
+    state["offline"] = True
+    st3 = client.post("/api/grade/sync", headers=owner).json()
+    assert st3["study_name"] == "Ingeniería Informática" and st3["last_error"] is not None
+
+    # Open through MCP still answers using cached snapshot with stale banner.
+    tok = client.post("/api/grants", headers=owner, json={"name": "Alfred", "allow": ["**"], "grade": "read"}).json()["token"]
+    res = rpc(client, tok, "tools/call", {"name": "open", "arguments": {"path": "grade:"}}).json()["result"]
+    assert not res.get("isError")
+    text = res["content"][0]["text"]
+    assert "Ingeniería Informática" in text and "cached Grade snapshot" in text and state["token"] not in text
+
+    # Disconnect cleans up.
+    assert client.delete("/api/grade", headers=owner).status_code == 200
+    assert client.get("/api/grade", headers=owner).json()["configured"] is False
+
+
+def test_grade_open_search_overview_events_and_task_context(client):
+    from app import main
+
+    owner = {"cookie": "session=ok"}
+    state = {"token": "grt_valid_token_9999", "etag": '"v1"', "snapshot": _sample_grade_snapshot()}
+    main.brains.grade._transport = _mock_grade_transport(state)
+    client.put("/api/grade", headers=owner, json={"token": state["token"], "url": "https://grade.test"})
+
+    tok = client.post("/api/grants", headers=owner, json={"name": "Alfred", "allow": ["**"], "grade": "read"}).json()["token"]
+
+    def call(name, args):
+        res = rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res.get("isError", False), res["content"][0]["text"]
+
+    # Overview, dates (EN + ES), schedule (EN + ES), record (EN + ES), subject (fuzzy + missing).
+    err, txt = call("open", {"path": "grade:"})
+    assert not err and "Ingeniería Informática" in txt and "Algoritmos · Teoría" in txt and "8.45" in txt
+    err, txt = call("open", {"path": "grade:dates"})
+    assert not err and "Control 2" in txt and "Examen · Ordinaria" in txt
+    assert call("open", {"path": "grade:fechas"}) == (False, txt)
+    err, txt = call("open", {"path": "grade:schedule"})
+    assert not err and "1º Cuatrimestre" in txt and "Aula 2.1" in txt and "Puente" in txt and "Aula 4.0" in txt
+    assert call("open", {"path": "grade:horario"}) == (False, txt)
+    err, txt = call("open", {"path": "grade:record"})
+    assert not err and "8.45" in txt and "60 / 90 ECTS" in txt and "Sistemas Operativos" in txt
+    assert call("open", {"path": "grade:expediente"}) == (False, txt)
+    err, txt = call("open", {"path": "grade:algorit"})
+    assert not err and "# Algoritmos" in txt and "needs **3.29**" in txt and "Bring calculator" in txt and "Control 1" in txt
+    err, txt = call("open", {"path": "grade:NoSuchSubject"})
+    assert err and "not found" in txt and "Algoritmos" in txt
+
+    # Search includes Grade subjects & dates.
+    err, txt = call("search", {"query": "Algoritmos"})
+    assert not err and "## Grade" in txt and "`grade:Algoritmos`" in txt
+    err, txt = call("search", {"query": "Control", "path": "grade:"})
+    assert not err and "Control 2" in txt
+
+    # Overview, events and task_context surface Grade compactly.
+    err, ov = call("overview", {})
+    assert not err and "Grade:" in ov and "Algoritmos" in ov
+    err, ev = call("events", {})
+    assert not err and "## Grade" in ev and "Algoritmos · Teoría" in ev and "Control 2" in ev
+    err, tc = call("task_context", {"task": "plan my study routine for the exam", "mode": "planning"})
+    assert not err and "## Grade" in tc and "Algoritmos" in tc
+
+
+def test_grade_calendar_expansion_conflicts_and_ics_feed(client):
+    from datetime import date, timedelta
+    from app import main
+
+    owner = {"cookie": "session=ok"}
+    d0 = date.today()
+    state = {"token": "grt_cal_token_1234", "etag": '"v1"', "snapshot": _sample_grade_snapshot(d0)}
+    main.brains.grade._transport = _mock_grade_transport(state)
+    client.put("/api/grade", headers=owner, json={"token": state["token"], "url": "https://grade.test"})
+
+    # Create Rutina calendar with a study block clashing with today's 09:00-11:00 Algoritmos class.
+    client.post("/api/calendars", headers=owner, json={"title": "Rutina", "color": "purple"})
+    client.post("/api/calendar/events", headers=owner, json={
+        "calendar": "Rutina", "title": "Bloque proyectos", "kind": "study",
+        "start": f"{d0.isoformat()} 09:30", "end": "10:30",
+    })
+
+    # Calendar view merges Rutina + Grade, detects conflict, respects freeDays and single-day overrides.
+    v = client.get("/api/calendar", headers=owner, params={"start": d0.isoformat(), "days": 10}).json()
+    cal_titles = {c["title"] for c in v["calendars"]}
+    assert {"Rutina", "Grade"} <= cal_titles
+    today_ev = v["days"][d0.isoformat()]
+    assert any(e["title"] == "Algoritmos · Teoría" and e["virtual"] for e in today_ev["events"])
+    assert len(today_ev["conflicts"]) == 1  # Bloque proyectos overlaps Algoritmos class
+
+    # Free day has NO Sistemas Operativos class.
+    free_iso = (d0 + timedelta(days=5)).isoformat()
+    assert not any("Sistemas Operativos" in e["title"] for e in v["days"][free_iso]["events"])
+
+    # Override day (+7d): Algoritmos moved to 15:00-17:00 in Aula 4.0 (duration preserved = 2h).
+    ov_iso = (d0 + timedelta(days=7)).isoformat()
+    ov_cls = [e for e in v["days"][ov_iso]["events"] if "Algoritmos" in e["title"]]
+    assert len(ov_cls) == 1 and ov_cls[0]["start"].endswith("T15:00") and ov_cls[0]["end"].endswith("T17:00")
+    assert ov_cls[0]["location"] == "Aula 4.0" and "Moved to afternoon" in ov_cls[0]["notes"]
+
+    # Default .ics feed leaves Grade OUT (no duplicates with Grade's own Apple Calendar subscriptions).
+    f_default = client.post("/api/calendar/feeds", headers=owner, json={"name": "TPCloud"}).json()
+    ics_default = client.get("/cal/" + f_default["url"].rsplit("/", 1)[1]).text
+    assert "Bloque proyectos" in ics_default and "Algoritmos" not in ics_default
+
+    # Opt-in .ics feed includes Grade when `include_grade=True`.
+    f_with = client.post("/api/calendar/feeds", headers=owner, json={"name": "All", "include_grade": True}).json()
+    ics_with = client.get("/cal/" + f_with["url"].rsplit("/", 1)[1]).text
+    assert "Bloque proyectos" in ics_with and "Algoritmos" in ics_with and "Examen" in ics_with
+
+
+def test_grade_writes_calendar_editing_and_pending_overlay(client):
+    from datetime import date, timedelta
+    from app import main
+
+    owner = {"cookie": "session=ok"}
+    d0 = date.today()
+    snap = _sample_grade_snapshot(d0, generated_at="2026-12-13T18:00:00Z")
+    state = {"token": "grt_write_token_1234", "etag": '"v1"', "snapshot": snap}
+    main.brains.grade._transport = _mock_grade_transport(state)
+    client.put("/api/grade", headers=owner, json={"token": state["token"], "url": "https://grade.test"})
+
+    tok = client.post("/api/grants", headers=owner, json={"name": "Alfred", "allow": ["**"], "write": "write", "grade": "write"}).json()["token"]
+
+    def call(name, args):
+        res = rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res.get("isError", False), res["content"][0]["text"]
+
+    # 1. AI edits Grade exam date directly through `save_event` (as Miguel asked: "me cambiaron la fecha del examen").
+    new_exam_day = (d0 + timedelta(days=6)).isoformat()
+    err, out = call("save_event", {
+        "id": "gr_d_11111111-1111-1111-1111-111111111111/exam.ordinary",
+        "start": f"{new_exam_day} 10:30",
+        "end": "12:30",
+    })
+    assert not err and "Queued in Grade" in out
+    assert state["calls"][-1] == ("set_date", {
+        "subject": "Algoritmos", "sitting": "ordinary",
+        "date": f"{new_exam_day}T10:30", "end": f"{new_exam_day}T12:30",
+    })
+
+    # Calendar immediately reflects the moved exam (pending overlay) before Grade app syncs!
+    err, cal_txt = call("calendar", {"start": d0.isoformat(), "days": 8})
+    assert not err and f"## " in cal_txt and "10:30–12:30 · **Algoritmos · Examen · Ordinaria**" in cal_txt
+    old_exam_day = (d0 + timedelta(days=3)).isoformat()
+    v = client.get("/api/calendar", headers=owner, params={"start": d0.isoformat(), "days": 8}).json()
+    assert not any("Examen" in e["title"] for e in v["days"][old_exam_day]["events"])
+    assert any("Examen" in e["title"] and e["start"].endswith("T10:30") for e in v["days"][new_exam_day]["events"])
+
+    # 2. AI cancels today's class via `save_event` (scope='this', delete=True) → disappears from today's calendar immediately.
+    err, out = call("save_event", {"id": f"gr_c_cls-1@{d0.isoformat()}", "delete": True, "scope": "this"})
+    assert not err and "Queued in Grade" in out
+    assert state["calls"][-1] == ("change_class", {"subject": "Algoritmos", "date": d0.isoformat(), "cancelled": True})
+    v2 = client.get("/api/calendar", headers=owner, params={"start": d0.isoformat(), "days": 2}).json()
+    assert not any(e["title"] == "Algoritmos · Teoría" for e in v2["days"][d0.isoformat()]["events"])
+
+    # 3. `grade_change` tool forwards set_grade and list_changes.
+    err, out = call("grade_change", {"action": "set_grade", "params": {"subject": "Algoritmos", "item": "Control 2", "value": 8.5}})
+    assert not err and "Queued in Grade" in out
+    assert state["calls"][-1] == ("set_grade", {"subject": "Algoritmos", "item": "Control 2", "value": 8.5})
+
+    # 4. REST panel PATCH on a Grade date ID containing `/` works cleanly.
+    moved_again = (d0 + timedelta(days=8)).isoformat()
+    r = client.patch("/api/calendar/events/gr_d_11111111-1111-1111-1111-111111111111%2Fexam.ordinary",
+                     headers=owner, json={"start": f"{moved_again} 16:00", "end": "18:00"})
+    assert r.status_code == 200, r.text
+    assert state["calls"][-1][0] == "set_date"
+
+    # 5. Once Grade publishes a newer snapshot, pending entries are pruned automatically.
+    assert client.get("/api/grade", headers=owner).json()["pending_count"] > 0
+    state["snapshot"] = _sample_grade_snapshot(d0, generated_at="2026-12-13T19:00:00Z")
+    state["etag"] = '"v2"'
+    st_after = client.post("/api/grade/sync", headers=owner).json()
+    assert st_after["pending_count"] == 0
+
+
+def test_grade_permissions_and_request_access(client):
+    from datetime import date
+    from app import main
+
+    owner = {"cookie": "session=ok"}
+    d0 = date.today()
+    state = {"token": "grt_perm_token_5678", "etag": '"v1"', "snapshot": _sample_grade_snapshot(d0)}
+    main.brains.grade._transport = _mock_grade_transport(state)
+    client.put("/api/grade", headers=owner, json={"token": state["token"], "url": "https://grade.test"})
+
+    no_grade = client.post("/api/grants", headers=owner, json={"name": "Coder", "allow": ["projects/**"], "write": "write"}).json()
+    reader = client.post("/api/grants", headers=owner, json={"name": "Reader", "allow": ["**"], "grade": "read"}).json()
+
+    def call(tok, name, args):
+        res = rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res.get("isError", False), res["content"][0]["text"]
+
+    # No Grade access: refused on open('grade:'), grade_change, and hidden from calendar/overview.
+    err, txt = call(no_grade["token"], "open", {"path": "grade:"})
+    assert err and "doesn't include Grade" in txt
+    err, txt = call(no_grade["token"], "grade_change", {"action": "list_changes"})
+    assert err and "doesn't include Grade" in txt
+    err, ov = call(no_grade["token"], "overview", {})
+    assert not err and "Grade:" not in ov
+
+    # Read-only Grade access: reads fine, can list_changes, refused on writes and save_event on Grade.
+    err, txt = call(reader["token"], "open", {"path": "grade:"})
+    assert not err and "Algoritmos" in txt
+    err, txt = call(reader["token"], "grade_change", {"action": "list_changes"})
+    assert not err
+    err, txt = call(reader["token"], "grade_change", {"action": "set_grade", "params": {"subject": "Algoritmos", "item": "Control 1", "value": 10}})
+    assert err and "doesn't let you change Grade" in txt
+    err, txt = call(reader["token"], "save_event", {"id": "gr_d_11111111-1111-1111-1111-111111111111/exam.ordinary", "start": f"{d0.isoformat()} 10:00"})
+    assert err and "doesn't let you change Grade" in txt
+
+    # AI requests Grade write access → owner approves → immediately allowed.
+    err, txt = call(reader["token"], "request_access", {"what": "grade", "value": "write", "reason": "Reschedule the Algoritmos exam."})
+    assert not err and "Request sent" in txt
+    props = client.get("/api/proposals", headers=owner).json()
+    req = next(p for p in props if p["path"] == "grade:write")
+    assert client.post(f"/api/requests/{req['id']}/approve", headers=owner, json={"duration": "hour"}).status_code == 200
+    err, txt = call(reader["token"], "grade_change", {"action": "set_date", "params": {"subject": "Algoritmos", "date": f"{d0.isoformat()}T11:00"}})
+    assert not err and "Queued in Grade" in txt

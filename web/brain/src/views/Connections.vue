@@ -17,12 +17,16 @@ const grants = ref([])
 const loading = ref(true)
 const detail = ref(null)
 const activity = ref([])
-const blankAccess = () => ({ allow: [], deny: [], ceiling: 'normal', write: 'append', system: false, files: [], repos: [], albums: [], deletes: [], custody: false })
+const blankAccess = () => ({ allow: [], deny: [], ceiling: 'normal', write: 'append', system: false, files: [], repos: [], albums: [], deletes: [], custody: false, grade: 'none' })
 const edit = reactive({ name: '', access: blankAccess() })
 const busy = ref(false)
 const creating = ref(false)
 const created = ref(null)
 const form = reactive({ name: '', kind: 'claude-code', access: { ...blankAccess(), allow: ['projects/**', 'topics/**', 'udc/**'] } })
+const grade = ref({ configured: false, url: 'https://mcp.grade.migueltaibo.com' })
+const gradeOpen = ref(false)
+const gradeBusy = ref(false)
+const gradeForm = reactive({ token: '', url: 'https://mcp.grade.migueltaibo.com' })
 
 const active = computed(() => grants.value.filter(g => g.active))
 const revoked = computed(() => grants.value.filter(g => !g.active).slice(0, 10))
@@ -45,6 +49,8 @@ function summary(g) {
   if (g.files?.length) parts.push(t(`files: ${g.files.join(', ')}`, `archivos: ${g.files.join(', ')}`))
   if (g.repos?.length) parts.push(t(`repos: ${g.repos.join(', ')}`, `repos: ${g.repos.join(', ')}`))
   if (g.custody) parts.push(t('custody', 'custodia'))
+  if (g.grade === 'read') parts.push(t('Grade (read)', 'Grade (leer)'))
+  if (g.grade === 'write') parts.push(t('Grade (edit)', 'Grade (editar)'))
   if (g.albums?.length) parts.push(t(`albums: ${g.albums.join(', ')}`, `álbumes: ${g.albums.join(', ')}`))
   if (g.elevations?.length) parts.push(t(`${g.elevations.length} temporary`, `${g.elevations.length} temporales`))
   return parts.join(' · ')
@@ -54,13 +60,64 @@ function lastUse(g) {
 }
 
 async function load() {
-  try { grants.value = await get('/grants') } finally { loading.value = false }
+  try {
+    const [g, gr] = await Promise.all([get('/grants'), get('/grade').catch(() => ({ configured: false, url: 'https://mcp.grade.migueltaibo.com' }))])
+    grants.value = g
+    grade.value = gr
+  } finally { loading.value = false }
+}
+
+const gradeSubtitle = computed(() => {
+  const gr = grade.value
+  if (!gr?.configured) return t('Not connected · paste a personal token from Grade', 'Sin conectar · pega un token personal de Grade')
+  const bits = []
+  if (gr.study_name) bits.push(gr.study_name)
+  if (gr.subjects_count) bits.push(t(`${gr.subjects_count} subjects`, `${gr.subjects_count} asignaturas`))
+  if (gr.fetched_at) bits.push(t(`synced ${ago(gr.fetched_at * 1000)}`, `actualizado ${ago(gr.fetched_at * 1000)}`))
+  if (gr.last_error) bits.push(t('sync warning', 'aviso de sincronización'))
+  return bits.join(' · ') || gr.token_hint
+})
+
+function openGrade() {
+  gradeForm.token = ''
+  gradeForm.url = grade.value?.url || 'https://mcp.grade.migueltaibo.com'
+  gradeOpen.value = true
+}
+
+async function saveGrade() {
+  gradeBusy.value = true
+  try {
+    grade.value = await send('PUT', '/grade', { token: gradeForm.token.trim() || null, url: gradeForm.url.trim() || null })
+    gradeForm.token = ''
+    toast(grade.value.last_error ? t('Saved (sync failed: cached/retry later)', 'Guardado (falló la sincronización; reintenta luego)') : t('Grade connected', 'Grade conectado'), grade.value.last_error ? 'warning' : undefined)
+    if (!grade.value.last_error) gradeOpen.value = false
+  } catch (e) {
+    toast(e.message, 'warning')
+  } finally { gradeBusy.value = false }
+}
+
+async function syncGrade() {
+  gradeBusy.value = true
+  try {
+    grade.value = await send('POST', '/grade/sync')
+    toast(grade.value.last_error ? grade.value.last_error : t('Synced', 'Actualizado'), grade.value.last_error ? 'warning' : undefined)
+  } catch (e) {
+    toast(e.message, 'warning')
+  } finally { gradeBusy.value = false }
+}
+
+async function disconnectGrade() {
+  if (!(await confirmDestructive(t('Disconnect Grade?', '¿Desconectar Grade?'), t('The token and cached snapshot will be removed from the Brain. Grade itself isn’t touched.', 'Se borran el token y la caché del Brain. Grade no se toca.'), t('Disconnect', 'Desconectar')))) return
+  await send('DELETE', '/grade')
+  grade.value = { configured: false, url: 'https://mcp.grade.migueltaibo.com' }
+  gradeOpen.value = false
+  toast(t('Disconnected', 'Desconectado'))
 }
 
 async function open(g) {
   detail.value = g
   Object.assign(edit, { name: g.name, access: { allow: [...g.allow], deny: [...g.deny], ceiling: g.ceiling, write: g.write, system: g.system,
-    files: [...(g.files || [])], repos: [...(g.repos || [])], albums: [...(g.albums || [])], deletes: [...(g.deletes || [])], custody: !!g.custody } })
+    files: [...(g.files || [])], repos: [...(g.repos || [])], albums: [...(g.albums || [])], deletes: [...(g.deletes || [])], custody: !!g.custody, grade: g.grade || 'none' } })
   activity.value = []
   activity.value = await get(`/activity?grant=${g.id}&limit=60`)
 }
@@ -139,6 +196,7 @@ const ACTIONS = {
   files_list: ['Listed files', 'Listó archivos'], files_search: ['Searched files', 'Buscó archivos'], files_read: ['Read a file', 'Leyó un archivo'],
   repos: ['Listed repos', 'Listó repos'], repo_read: ['Read code', 'Leyó código'], repo_search: ['Searched code', 'Buscó en el código'],
   repo_log: ['Read a repo’s history', 'Leyó el historial de un repo'], upcoming: ['Checked deadlines', 'Miró las entregas'],
+  grade_read: ['Read Grade', 'Leyó Grade'], grade_write: ['Changed Grade', 'Editó Grade'],
 }
 const actionName = a => t(...(ACTIONS[a] || [a, a]))
 
@@ -164,6 +222,11 @@ onMounted(async () => {
     </ListSection>
     <ListSection v-else-if="!loading" :footer="t('Nothing connected yet. Connect Claude Code or another tool with a token, or add the MCP address as a connector in claude.ai, ChatGPT or Gemini.', 'Aún no hay nada conectado. Conecta Claude Code u otra herramienta con un token, o añade la dirección MCP como conector en claude.ai, ChatGPT o Gemini.')">
       <ListRow icon="link" tint="purple" :title="t('Connect an AI', 'Conectar una IA')" clickable chevron @click="startCreate" />
+    </ListSection>
+
+    <ListSection :header="t('Connected services', 'Servicios conectados')" :footer="t('Paste a personal token from Grade so your AIs and Brain calendar see your grades, exams and classes (control per AI inside each connection).', 'Pega un token personal de Grade para que tus IA y el calendario del Brain vean tus notas, exámenes y clases (se controla por IA dentro de cada conexión).')" icons>
+      <ListRow icon="calendar" tint="indigo" title="Grade" :subtitle="gradeSubtitle"
+        :value="grade.configured ? t('Connected', 'Conectado') : t('Off', 'No')" small-subtitle clickable chevron @click="openGrade" />
     </ListSection>
 
     <ListSection v-if="revoked.length" :header="t('Disconnected', 'Desconectadas')" icons>
@@ -216,6 +279,34 @@ onMounted(async () => {
         <div v-for="s in snippets" :key="s.name" class="code"><div class="code-head"><span>{{ s.name }}</span><button type="button" class="btn btn-plain small" @click="copy(s.code)">{{ t('Copy', 'Copiar') }}</button></div><pre>{{ s.code }}</pre></div>
       </template>
     </Sheet>
+
+    <!-- Grade integration -->
+    <Sheet v-model:open="gradeOpen" title="Grade" confirmable :can-confirm="!!gradeForm.token.trim() || grade.configured" :busy="gradeBusy" @confirm="saveGrade">
+      <p class="footnote secondary pad">{{ t('In Grade → Cuenta → Datos → Conectar con IA → Avanzado → Crear token personal, create a token named «Brain» and paste it here. It is stored server-side and never shown to AIs.', 'En Grade → Cuenta → Datos → Conectar con IA → Avanzado → Crear token personal, crea un token llamado «Brain» y pégalo aquí. Se guarda en el servidor y nunca se muestra a las IA.') }}</p>
+      <div v-if="grade.configured" class="grade-meta">
+        <p v-if="grade.study_name"><b>{{ grade.study_name }}</b><span v-if="grade.institution" class="secondary"> · {{ grade.institution }}</span></p>
+        <p class="footnote secondary">
+          {{ t('Token', 'Token') }}: <code>{{ grade.token_hint }}</code>
+          <template v-if="grade.fetched_at"> · {{ t('synced', 'actualizado') }} {{ ago(grade.fetched_at * 1000) }}</template>
+          <template v-if="grade.pending_count"> · {{ grade.pending_count }} {{ t('pending sync to Grade', 'pendientes de aplicar en Grade') }}</template>
+        </p>
+        <p v-if="grade.last_error" class="callout danger">{{ grade.last_error }}</p>
+        <div class="grade-actions">
+          <button type="button" class="btn btn-glass small" :disabled="gradeBusy" @click="syncGrade"><Icon name="refresh" :size="14" />{{ t('Refresh now', 'Actualizar ahora') }}</button>
+        </div>
+      </div>
+      <label class="field">
+        <span>{{ grade.configured ? t('Replace personal token (optional)', 'Cambiar token personal (opcional)') : t('Personal token', 'Token personal') }}</span>
+        <input v-model="gradeForm.token" type="password" autocomplete="off" placeholder="grt_…" />
+      </label>
+      <label class="field">
+        <span>{{ t('Worker address', 'Dirección del Worker') }}</span>
+        <input v-model="gradeForm.url" placeholder="https://mcp.grade.migueltaibo.com" />
+      </label>
+      <ListSection v-if="grade.configured">
+        <ListRow :title="t('Disconnect Grade', 'Desconectar Grade')" destructive centered clickable @click="disconnectGrade" />
+      </ListSection>
+    </Sheet>
   </div>
 </template>
 
@@ -238,4 +329,7 @@ onMounted(async () => {
 .code { margin: 0 0 12px; border-radius: 14px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); overflow: hidden; }
 .code-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 0 14px; font-size: 12.5px; font-weight: 600; color: var(--label-2); }
 .code pre { margin: 0; padding: 6px 14px 12px; white-space: pre-wrap; word-break: break-all; font: 12.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; color: var(--label); user-select: all; }
+.grade-meta { margin: 0 0 16px; padding: 12px 14px; border-radius: 14px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); display: flex; flex-direction: column; gap: 6px; }
+.grade-meta p { margin: 0; }
+.grade-actions { display: flex; gap: 8px; margin-top: 4px; }
 </style>

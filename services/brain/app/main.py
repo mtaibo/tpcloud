@@ -25,6 +25,7 @@ from . import notes as N
 from .access import Access
 from .auth import get_current_user
 from .brain import Brains, BrainError, Conflict, Denied, NotFound, _is_task_inbox, _is_task_row, _UNSET
+from .grade import GRADE_CAL_ID, GradeError
 from .oauth import OAuth, OAuthError
 from .sources import SourceError
 from .vault import VaultError
@@ -89,6 +90,11 @@ async def source_error(request: Request, exc: SourceError):
 
 @app.exception_handler(VaultError)
 async def vault_error(request: Request, exc: VaultError):
+    return JSONResponse({"detail": str(exc)}, status_code=400)
+
+
+@app.exception_handler(GradeError)
+async def grade_error(request: Request, exc: GradeError):
     return JSONResponse({"detail": str(exc)}, status_code=400)
 
 
@@ -338,6 +344,7 @@ class GrantIn(BaseModel):
     repos: list[str] | None = None
     albums: list[str] | None = None
     custody: bool = False
+    grade: str = "none"
 
 
 class GrantPatch(BaseModel):
@@ -354,6 +361,7 @@ class GrantPatch(BaseModel):
     deletes: list[str] | None = None
     albums: list[str] | None = None
     custody: bool | None = None
+    grade: str | None = None
 
 
 @app.get("/api/grants")
@@ -369,7 +377,8 @@ def create_grant(body: GrantIn, access: Access = Depends(owner)):
     try:
         g = brains.grants.create(access.owner, body.name, kind=body.kind, allow=body.allow, deny=body.deny,
                                  ceiling=body.ceiling, write=body.write, system=body.system, share=body.share,
-                                 expires=body.expires, files=body.files, repos=body.repos, albums=body.albums, custody=body.custody)
+                                 expires=body.expires, files=body.files, repos=body.repos, albums=body.albums,
+                                 custody=body.custody, grade=body.grade)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return g.public() | {"token": brains.grants.new_token(access.owner, g.id)}
@@ -1013,22 +1022,33 @@ def calendars_change(body: CalendarIn, access: Access = Depends(owner)):
 
 
 @app.get("/api/calendar")
-def calendar_view(start: str | None = None, days: int = Query(7, ge=1, le=62), access: Access = Depends(owner)):
+async def calendar_view(start: str | None = None, days: int = Query(7, ge=1, le=62), access: Access = Depends(owner)):
+    if brains.grade.is_configured(access.owner):
+        try:
+            await brains.grade.fetch(access.owner)
+        except GradeError:
+            pass
     return brain_of(access).calendar_view(access, start, days)
 
 
 @app.post("/api/calendar/events")
-def calendar_add(body: EventIn, access: Access = Depends(owner)):
+async def calendar_add(body: EventIn, access: Access = Depends(owner)):
+    if (body.calendar or "").strip().lower() in ("grade", "grade:"):
+        return await brains.grade.save_calendar_event(access.owner, None, _event_changes(body), body.scope)
     return brain_of(access).save_event(access, None, body.calendar, _event_changes(body))
 
 
-@app.patch("/api/calendar/events/{event_id}")
-def calendar_change(event_id: str, body: EventIn, access: Access = Depends(owner)):
+@app.patch("/api/calendar/events/{event_id:path}")
+async def calendar_change(event_id: str, body: EventIn, access: Access = Depends(owner)):
+    if event_id.startswith(("gr_d_", "gr_c_")):
+        return await brains.grade.save_calendar_event(access.owner, event_id, _event_changes(body), body.scope)
     return brain_of(access).save_event(access, event_id, body.calendar, _event_changes(body), body.scope)
 
 
-@app.delete("/api/calendar/events/{event_id}")
-def calendar_delete(event_id: str, scope: str | None = None, access: Access = Depends(owner)):
+@app.delete("/api/calendar/events/{event_id:path}")
+async def calendar_delete(event_id: str, scope: str | None = None, access: Access = Depends(owner)):
+    if event_id.startswith(("gr_d_", "gr_c_")):
+        return await brains.grade.save_calendar_event(access.owner, event_id, None, scope, delete=True)
     return brain_of(access).save_event(access, event_id, None, None, scope, delete=True)
 
 
@@ -1047,7 +1067,8 @@ def calendar_undo(change_id: int, access: Access = Depends(owner)):
 
 class FeedIn(BaseModel):
     name: str = "TPCloud"
-    calendars: list[str] = []   # note ids; empty = every calendar
+    calendars: list[str] = []   # note ids; empty = every Brain calendar (Grade only if included)
+    include_grade: bool = False
 
 
 def _feed_links(token: str) -> dict:
@@ -1063,7 +1084,10 @@ def calendar_feeds(access: Access = Depends(owner)):
 @app.post("/api/calendar/feeds")
 def calendar_feed_new(body: FeedIn, access: Access = Depends(owner)):
     """A private subscription link (shown only now): whoever has it sees those calendars."""
-    feed, token = brain_of(access).calendar.new_feed(access.owner, body.name, body.calendars)
+    cals = list(body.calendars or [])
+    if body.include_grade and GRADE_CAL_ID not in cals:
+        cals = (["*", GRADE_CAL_ID] if not cals else [*cals, GRADE_CAL_ID])
+    feed, token = brain_of(access).calendar.new_feed(access.owner, body.name, cals)
     return feed.__dict__ | _feed_links(token)
 
 
@@ -1074,7 +1098,7 @@ def calendar_feed_revoke(feed_id: str, access: Access = Depends(owner)):
 
 
 @app.api_route("/cal/{name}", methods=["GET", "HEAD", "OPTIONS"])
-def calendar_feed(name: str, request: Request):
+async def calendar_feed(name: str, request: Request):
     """The feed itself, for Apple Calendar and the like (they can't sign in: the link is the key).
     Calendar apps check a link before subscribing (HEAD or OPTIONS first): both are answered."""
     if request.method == "OPTIONS":
@@ -1084,11 +1108,58 @@ def calendar_feed(name: str, request: Request):
     if probe is None:
         raise HTTPException(404, "No such calendar.")
     owner_, feed = probe
+    if GRADE_CAL_ID in (feed.calendars or []) and brains.grade.is_configured(owner_):
+        try:
+            await brains.grade.fetch(owner_)
+        except GradeError:
+            pass
     body = brains.get(owner_).feed_ics(feed)
     headers = {"Cache-Control": "no-cache", "Content-Disposition": f'inline; filename="{name if name.endswith(".ics") else name + ".ics"}"'}
     if request.method == "HEAD":
         return PlainTextResponse("", media_type="text/calendar; charset=utf-8", headers=headers | {"Content-Length": str(len(body.encode()))})
     return PlainTextResponse(body, media_type="text/calendar; charset=utf-8", headers=headers)
+
+
+# ── Grade integration (personal token kept server-side; never exposed to AIs) ──
+
+class GradeIn(BaseModel):
+    token: str | None = None
+    url: str | None = None
+
+
+@app.get("/api/grade")
+def grade_status(access: Access = Depends(owner)):
+    return brains.grade.status(access.owner)
+
+
+@app.put("/api/grade")
+async def grade_save(body: GradeIn, access: Access = Depends(owner)):
+    was_configured = brains.grade.is_configured(access.owner)
+    brains.grade.configure(access.owner, body.token, body.url)
+    try:
+        await brains.grade.fetch(access.owner, force=True)
+    except GradeError as e:
+        if "rejected" in str(e).lower() and not was_configured:
+            brains.grade.disconnect(access.owner)
+            raise HTTPException(400, str(e))
+    return brains.grade.status(access.owner)
+
+
+@app.post("/api/grade/sync")
+async def grade_sync(access: Access = Depends(owner)):
+    if not brains.grade.is_configured(access.owner):
+        raise HTTPException(400, "Grade isn't connected yet.")
+    try:
+        await brains.grade.fetch(access.owner, force=True)
+    except GradeError:
+        pass
+    return brains.grade.status(access.owner)
+
+
+@app.delete("/api/grade")
+def grade_disconnect(access: Access = Depends(owner)):
+    brains.grade.disconnect(access.owner)
+    return {"disconnected": True}
 
 
 # ── custody: codes kept from the owner (no endpoint here ever returns one) ──

@@ -117,6 +117,16 @@ const writeHelp = computed(() => ({
   propose: t('Its changes wait for you in Requests.', 'Sus cambios te esperan en Peticiones.'),
   write: t('Writes and changes notes, records and events; each change can be undone.', 'Escribe y cambia notas, registros y eventos; cada cambio se puede deshacer.'),
 }[model.value.write]))
+const gradeOptions = computed(() => [
+  { value: 'none', label: t('Off', 'No') },
+  { value: 'read', label: t('Read', 'Leer') },
+  { value: 'write', label: t('Read & edit', 'Leer y editar') },
+])
+const gradeHelp = computed(() => ({
+  none: t('Cannot see Grade or its calendar.', 'No ve Grade ni su calendario.'),
+  read: t('Sees grades, dates and timetable (grade: and Calendar).', 'Ve notas, fechas y horario (grade: y Calendario).'),
+  write: t('Also queues edits to Grade (grades, exam dates and classes, undoable in Grade).', 'También puede cambiar notas, fechas de exámenes y clases en Grade (se puede deshacer allí).'),
+}[model.value.grade || 'none']))
 const privateOn = computed({ get: () => model.value.ceiling === 'private', set: v => { model.value.ceiling = v ? 'private' : 'normal' } })
 
 // Advanced: the raw patterns, one per line.
@@ -163,6 +173,10 @@ const rawAllow = raw('allow'), rawDeny = raw('deny'), rawFiles = raw('files'), r
       <ListRow icon="pages" tint="gray" :title="t('Change the manual for AIs', 'Cambiar el manual para IA')" :subtitle="t('The rules every AI reads first', 'Las reglas que toda IA lee primero')" small-subtitle>
         <template #trailing><Toggle v-model="model.system" /></template>
       </ListRow>
+    </ListSection>
+
+    <ListSection :header="'Grade'">
+      <div class="seg"><Segmented :model-value="model.grade || 'none'" :options="gradeOptions" @update:model-value="v => { model.grade = v }" /><p class="footnote secondary">{{ gradeHelp }}</p></div>
     </ListSection>
 
     <ListSection :header="t('Store folders it may read', 'Carpetas de Store que puede leer')" :footer="t('Besides each branch’s own Brain/<branch> folder.', 'Además de la carpeta Brain/<rama> de cada rama.')" icons>

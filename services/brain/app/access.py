@@ -120,6 +120,11 @@ class Access:
         short = name.split("/", 1)[-1]
         return allowed(name, self.grant.repos) or allowed(short, self.grant.repos)
 
+    def can_grade(self, write: bool = False) -> bool:
+        if self.grant is None:
+            return True
+        return self.grant.grade == "write" if write else self.grant.grade in ("read", "write")
+
     def can_delete(self, path: str) -> bool:
         """Whether this caller may delete a note: the owner always; an AI that writes, for inbox captures
         and for whatever the owner gave it to delete (`deletes`, asked for with `request_access`)."""
@@ -172,4 +177,8 @@ class Access:
         if g.albums:
             repos += (f" Photos: you see the last 24 hours of the library (`photos`) and may add them to "
                       f"{', '.join(g.albums)} (`add_to_album`).")
+        if g.grade == "read":
+            repos += " Grade: you may read grades, dates and timetable (`open('grade:')`, also in `calendar`)."
+        elif g.grade == "write":
+            repos += " Grade: you may read (`open('grade:')`, `calendar`) and change grades, dates and classes (`grade_change`, or `save_event` on Grade events)."
         return f"Access: {g.name}. Branches: {allow}{deny}. {private} {writes}{system}{files}{repos}"
