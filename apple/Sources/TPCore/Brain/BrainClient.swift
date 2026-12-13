@@ -57,6 +57,34 @@ public struct BrainClient: Sendable {
         let _: Response = try await client.post("/api/requests/\(id)/approve", body: Body(duration: duration))
     }
 
+    /// Adds an entry to a series, or updates the one with the same `key` (the server answers
+    /// `added`, `corrected` or `unchanged`), so sending the same record again is harmless.
+    @discardableResult
+    public func logRecord(_ record: HealthRecord, source: String) async throws -> String? {
+        struct Body: Encodable {
+            let note: String
+            let data: [String: RecordValue]
+            let at: String
+            let key: String
+            let source: String
+        }
+        struct Response: Decodable { let action: String? }
+        let response: Response = try await client.post(
+            "/api/records",
+            body: Body(note: record.note, data: record.data, at: record.at, key: record.key, source: source)
+        )
+        return response.action
+    }
+
+    /// Removes the entry a source sent under `key` (absent is fine).
+    public func deleteRecord(note: String, key: String, source: String) async throws {
+        struct Response: Decodable { let action: String? }
+        let _: Response = try await client.delete(
+            "/api/records/by-key",
+            query: ["note": note, "key": key, "source": source]
+        )
+    }
+
     public func rejectProposal(id: String) async throws {
         struct Response: Decodable { let rejected: String? }
         let _: Response = try await client.post("/api/proposals/\(id)/reject")

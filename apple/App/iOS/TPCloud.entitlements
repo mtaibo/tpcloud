@@ -7,6 +7,13 @@
 	<array>
 		<string>group.com.migueltaibo.tpcloud</string>
 	</array>
+	<!-- Reads Health data (never writes) and gets woken when new samples land. -->
+	<key>com.apple.developer.healthkit</key>
+	<true/>
+	<key>com.apple.developer.healthkit.access</key>
+	<array/>
+	<key>com.apple.developer.healthkit.background-delivery</key>
+	<true/>
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)com.migueltaibo.tpcloud.shared</string>

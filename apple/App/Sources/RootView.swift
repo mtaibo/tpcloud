@@ -95,6 +95,9 @@ struct RootView: View {
             #if os(iOS)
             guard phase == .active else { return }
             FinderLocations.refresh()
+            if case .signedIn = session.state {
+                HealthSync.shared.sync(reason: "foreground")
+            }
             if case .signedIn(let profile) = session.state, icloudSync.autoSyncOnOpen, !icloudSync.folders.isEmpty {
                 Task { await icloudSync.syncAll(storeClient: storeClient, rootPath: "users/\(profile.email)") }
             }

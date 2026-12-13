@@ -6,6 +6,7 @@ private enum MoreDestination: Hashable {
     case brain
     #if os(iOS)
     case filesBridge
+    case health
     #endif
     case account
     case networks
@@ -84,6 +85,21 @@ struct MoreView: View {
                                 .foregroundStyle(.blue)
                         }
                     }
+
+                    NavigationLink(value: MoreDestination.health) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Health")
+                                    .font(.body.weight(.medium))
+                                Text("Weight, workouts, sleep & activity to Brain")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "heart.fill")
+                                .foregroundStyle(.pink)
+                        }
+                    }
                     #endif
                 }
 
@@ -130,6 +146,8 @@ struct MoreView: View {
                         rootPath: "users/\(profile.email)",
                         icloudSync: icloudSync
                     )
+                case .health:
+                    HealthSyncView()
                 #endif
                 case .account: AccountView(accountClient: accountClient)
                 case .networks: NetworksView(networks: networks)

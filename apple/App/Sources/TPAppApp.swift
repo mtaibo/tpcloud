@@ -21,6 +21,11 @@ struct TPAppApp: App {
         #if os(macOS)
         Task { @MainActor in WindowSnapshots.startIfAsked() }
         #endif
+        #if os(iOS)
+        // Health's background delivery needs its observer queries installed at every launch,
+        // including the ones iOS makes in the background to hand over new samples.
+        HealthSync.shared.activate()
+        #endif
     }
 
     var body: some Scene {
