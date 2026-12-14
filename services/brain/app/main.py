@@ -27,7 +27,7 @@ from .auth import get_current_user
 from .brain import Brains, BrainError, Conflict, Denied, NotFound, _is_task_inbox, _is_task_row, _UNSET
 from .grade import GRADE_CAL_ID, GradeError
 from .oauth import OAuth, OAuthError
-from .sources import SourceError
+from .sources import MAX_UPLOAD, SourceConflict, SourceError, clean_store_file_path
 from .vault import VaultError
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
@@ -85,7 +85,15 @@ async def oauth_error(request: Request, exc: OAuthError):
 
 @app.exception_handler(SourceError)
 async def source_error(request: Request, exc: SourceError):
-    return JSONResponse({"detail": str(exc)}, status_code=404 if str(exc).startswith(("Not found", "No ")) else 400)
+    if isinstance(exc, SourceConflict):
+        status = 409
+    elif str(exc).startswith(("Not found", "No ")):
+        status = 404
+    elif "too big" in str(exc).lower():
+        status = 413
+    else:
+        status = 400
+    return JSONResponse({"detail": str(exc)}, status_code=status)
 
 
 @app.exception_handler(VaultError)
@@ -341,6 +349,7 @@ class GrantIn(BaseModel):
     share: bool = False
     expires: float | None = None
     files: list[str] | None = None
+    files_write: list[str] | None = None
     repos: list[str] | None = None
     albums: list[str] | None = None
     custody: bool = False
@@ -357,6 +366,7 @@ class GrantPatch(BaseModel):
     share: bool | None = None
     expires: float | None = Field(default=None)
     files: list[str] | None = None
+    files_write: list[str] | None = None
     repos: list[str] | None = None
     deletes: list[str] | None = None
     albums: list[str] | None = None
@@ -377,7 +387,8 @@ def create_grant(body: GrantIn, access: Access = Depends(owner)):
     try:
         g = brains.grants.create(access.owner, body.name, kind=body.kind, allow=body.allow, deny=body.deny,
                                  ceiling=body.ceiling, write=body.write, system=body.system, share=body.share,
-                                 expires=body.expires, files=body.files, repos=body.repos, albums=body.albums,
+                                 expires=body.expires, files=body.files, files_write=body.files_write,
+                                 repos=body.repos, albums=body.albums,
                                  custody=body.custody, grade=body.grade)
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -780,6 +791,118 @@ def set_purpose(body: PurposeIn, access: Access = Depends(owner)):
 @app.put("/api/branch-folders")
 def set_branch_folder(body: FolderIn, access: Access = Depends(owner)):
     return brain_of(access).link_folder(access, body.branch, body.folder, body.linked).__dict__
+
+
+# ── AI binary upload to Store (grant-authenticated, bypasses gateway session like /mcp) ──
+
+async def _grant_access(request: Request) -> tuple[Access, object]:
+    auth = request.headers.get("authorization", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    grant = brains.grants.by_token(token)
+    if grant is None or not await owners.exists(grant.owner):
+        raise HTTPException(
+            401,
+            "Valid Brain grant token required.",
+            headers={"WWW-Authenticate": f'Bearer realm="brain", resource_metadata="{oauth.resource_metadata_url}"'},
+        )
+    access = Access(owner=grant.owner, grant=grant, ip=client_ip(request))
+    return access, brains.get(grant.owner)
+
+
+@app.post("/files/upload")
+async def grant_upload_file(
+    request: Request,
+    path: str = Query(default=""),
+    overwrite: bool = Query(default=False),
+    mtime: float | None = Query(default=None),
+    purpose: str | None = Query(default=None),
+):
+    """Upload a binary file into the owner's Store using a Brain grant Bearer token.
+
+    Accepts either `multipart/form-data` (field `file`, plus optional form fields `path`,
+    `overwrite`, `mtime`, `purpose`; if `path` ends with `/`, the uploaded filename is appended)
+    or a raw binary body with `?path=<Store destination>`. Scoped by the grant's `files_write`
+    patterns and capped at MAX_UPLOAD (50 MB).
+    """
+    access, brain = await _grant_access(request)
+    ctype = (request.headers.get("content-type") or "").lower()
+    raw_cl = request.headers.get("content-length")
+    if raw_cl and raw_cl.isdigit() and int(raw_cl) > MAX_UPLOAD + (1024 * 1024 if ctype.startswith("multipart/form-data") else 0):
+        raise HTTPException(413, f"File is too big (max {MAX_UPLOAD // (1024 * 1024)} MB).")
+
+    target = path
+    do_overwrite = overwrite
+    file_mtime = mtime
+    file_purpose = purpose
+
+    if ctype.startswith("multipart/form-data"):
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            raise HTTPException(400, "Send the file in the `file` multipart field.")
+        if not target and form.get("path"):
+            target = str(form.get("path"))
+        if not do_overwrite and form.get("overwrite") is not None:
+            do_overwrite = str(form.get("overwrite")).strip().lower() in ("1", "true", "yes")
+        if file_mtime is None and form.get("mtime") not in (None, ""):
+            try:
+                file_mtime = float(str(form.get("mtime")))
+            except ValueError:
+                raise HTTPException(400, "mtime must be a Unix timestamp.")
+        if not file_purpose and form.get("purpose"):
+            file_purpose = str(form.get("purpose"))
+        fname = Path(getattr(upload, "filename", "") or "").name
+        if target.strip().endswith("/"):
+            if not fname:
+                raise HTTPException(400, "Give a filename in `path` or the uploaded file.")
+            target = target.strip() + fname
+        elif not target.strip() and fname:
+            target = fname
+        clean, _, _ = clean_store_file_path(target)
+        if not brain.file_write_allowed(access, clean):
+            top = clean.split("/", 1)[0]
+            raise Denied(f"Your access doesn't let you upload to `store:{clean}` "
+                         f"(ask with `request_access(what='files_write', value='{top}/**')`).")
+        buf = bytearray()
+        while chunk := await upload.read(1024 * 1024):
+            if len(buf) + len(chunk) > MAX_UPLOAD:
+                raise HTTPException(413, f"File is too big (max {MAX_UPLOAD // (1024 * 1024)} MB).")
+            buf.extend(chunk)
+        data = bytes(buf)
+    else:
+        clean, _, _ = clean_store_file_path(target)
+        if not brain.file_write_allowed(access, clean):
+            top = clean.split("/", 1)[0]
+            raise Denied(f"Your access doesn't let you upload to `store:{clean}` "
+                         f"(ask with `request_access(what='files_write', value='{top}/**')`).")
+        buf = bytearray()
+        async for chunk in request.stream():
+            if len(buf) + len(chunk) > MAX_UPLOAD:
+                raise HTTPException(413, f"File is too big (max {MAX_UPLOAD // (1024 * 1024)} MB).")
+            buf.extend(chunk)
+        data = bytes(buf)
+
+    res = await brains.files.upload(access.owner, clean, data, mtime=file_mtime, overwrite=do_overwrite)
+    brain._log(access, "file_upload", [f"store:{res['path']}"],
+               f"{res['size']} B" + (" (replaced)" if res["overwritten"] else ""))
+    described = False
+    describe_error = None
+    if file_purpose and file_purpose.strip():
+        try:
+            brain.describe_file(access, res["path"], file_purpose)
+            described = True
+        except BrainError as e:
+            describe_error = str(e)
+    out = {
+        "path": res["path"],
+        "store_path": f"store:{res['path']}",
+        "size": res["size"],
+        "overwritten": res["overwritten"],
+        "described": described,
+    }
+    if describe_error:
+        out["describe_error"] = describe_error
+    return out
 
 
 # ── share links (public) and their management ──

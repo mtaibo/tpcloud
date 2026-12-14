@@ -35,6 +35,8 @@ STORE_SERVICE_URL = os.getenv("STORE_SERVICE_URL", "")
 INTERNAL_KEY = os.getenv("TPCLOUD_INTERNAL_KEY", "")
 FETCH_EVERY = 15 * 60
 MAX_FILE = 40 * 1024 * 1024
+MAX_UPLOAD = 50 * 1024 * 1024
+MAX_MCP_UPLOAD = 10 * 1024 * 1024
 TEXT_EXT = {".txt", ".md", ".c", ".h", ".py", ".java", ".s", ".ml", ".hs", ".js", ".ts", ".rs", ".go", ".sh", ".nix",
             ".json", ".yaml", ".yml", ".toml", ".csv", ".html", ".css", ".xml", ".tex", ".sql", ".kt", ".swift", ".cpp",
             ".hpp", ".lua", ".vue", ".ini", ".cfg", ".conf", ".log", ".org", ".rst"}
@@ -66,6 +68,35 @@ VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm"}
 
 class SourceError(Exception):
     pass
+
+
+class SourceConflict(SourceError):
+    pass
+
+
+def clean_store_file_path(path: str) -> tuple[str, str, str]:
+    """Validate and split a Store file destination into `(clean_path, folder, filename)`.
+
+    Rejects empty paths, traversal (`..`, `.`), backslashes, control characters, empty segments
+    and dot-prefixed names (which Store hides from listings).
+    """
+    raw = (path or "").strip()
+    if raw.startswith("store:"):
+        raw = raw[len("store:"):].strip()
+    clean = raw.strip("/")
+    if not clean:
+        raise SourceError("Give a destination file path in Store, e.g. 'UDC/Q3/SO/Teoria/Tema1.pdf'.")
+    if "\\" in clean or any(ord(c) < 32 for c in clean):
+        raise SourceError("Invalid Store file path.")
+    parts = clean.split("/")
+    if any(not p or p in (".", "..") or p.startswith(".") for p in parts):
+        raise SourceError("Invalid Store file path (no empty segments, '..' or hidden '.' names).")
+    if clean in ("shared", "photos") or parts[0] == "photos":
+        raise SourceError("Cannot upload directly to that Store path.")
+    folder, _, name = clean.rpartition("/")
+    if not name or len(clean) > 500:
+        raise SourceError("Invalid Store file path.")
+    return clean, folder, name
 
 
 def allowed(path: str, patterns: list[str]) -> bool:
@@ -199,6 +230,48 @@ class Files:
         if text is not None:
             cached.write_text(text, encoding="utf-8")
         return text, facts
+
+    async def upload(self, owner: str, path: str, data: bytes, *, mtime: float | None = None,
+                     overwrite: bool = False) -> dict:
+        """Upload one file into the owner's Store (auto-creating missing subfolders).
+
+        Refuses to overwrite an existing file unless `overwrite=True`, and never overwrites a folder.
+        """
+        if not self.available:
+            raise SourceError("Files aren't available: Store isn't on in this network.")
+        clean, folder, name = clean_store_file_path(path)
+        if len(data) > MAX_UPLOAD:
+            raise SourceError(f"File is too big (max {MAX_UPLOAD // (1024 * 1024)} MB).")
+        try:
+            entries = await self.list(owner, folder)
+        except SourceError as e:
+            if str(e) == "Not found.":
+                entries = []
+            else:
+                raise
+        existing = next((e for e in entries if e["name"] == name), None)
+        if existing is not None:
+            if existing.get("type") == "directory":
+                raise SourceError(f"`store:{clean}` is a folder, not a file.")
+            if not overwrite:
+                raise SourceConflict(f"`store:{clean}` already exists. Pass overwrite=true to replace it.")
+        params: dict = {"path": self.store_path(owner, folder)}
+        if mtime is not None:
+            params["mtime"] = float(mtime)
+        r = await self.client.post(
+            f"{STORE_SERVICE_URL}/api/files/upload",
+            params=params,
+            files={"files": (name, data, "application/octet-stream")},
+            headers=self._headers(owner),
+            timeout=120,
+        )
+        if r.status_code >= 400:
+            try:
+                detail = r.json().get("detail")
+            except ValueError:
+                detail = r.text[:200]
+            raise SourceError(f"Store answered {r.status_code}: {detail}")
+        return {"path": clean, "folder": folder, "name": name, "size": len(data), "overwritten": existing is not None}
 
 
     # ── photos: the library's last hours and albums, for an AI given an album (see Grant.albums) ──
@@ -533,4 +606,5 @@ class Repos:
         return names
 
 
-__all__ = ["Files", "Repos", "SourceError", "allowed"]
+__all__ = ["Files", "Repos", "SourceError", "SourceConflict", "allowed",
+           "MAX_UPLOAD", "MAX_MCP_UPLOAD", "clean_store_file_path"]

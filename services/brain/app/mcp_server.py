@@ -8,6 +8,8 @@ notes never reach an AI.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import functools
 import inspect
 import json
@@ -33,7 +35,7 @@ from .brain import _UNSET as _UNSET_ARG, Brains, BrainError, Conflict, Denied
 from . import branchfiles as BF
 from . import records as R
 from .grade import GradeError, WRITE_ACTIONS as GRADE_WRITE_ACTIONS
-from .sources import IMAGE_EXT, VIDEO_EXT, SourceError
+from .sources import IMAGE_EXT, MAX_MCP_UPLOAD, VIDEO_EXT, SourceError, clean_store_file_path
 from .vault import VaultError
 
 INSTRUCTIONS = """This server is the user's second brain: one place with their context (who they are, how they
@@ -47,7 +49,8 @@ repos and `grade:` for Grade subjects/dates/schedule/record), `search` searches 
 and `events` / `host_status` / `request_action` expose live status and owner-approved host/TPHome actions.
 Numbers that recur (a weigh-in, a meal, a gym set) are records attached to a note: `logs` lists the series and
 reads them, `log` adds or corrects an entry. An access given a photo album sees the last 24 hours of photos
-(`photos`) and puts them there (`add_to_album`). The owner's calendars (routine blocks, appointments, Grade
+(`photos`) and puts them there (`add_to_album`). An access allowed to upload to Store folders can save files with
+`upload_file` (or HTTP `POST /brain/files/upload` with its Bearer token for larger binaries). The owner's calendars (routine blocks, appointments, Grade
 exams and classes, any event) are read with `calendar`, created with `save_calendar` and filled or edited with
 `save_event` (and `grade_change` for Grade grades, dates and classes). Look here before answering anything
 about the user or their work.
@@ -597,7 +600,7 @@ def build(brains: Brains) -> MCPServer:
             folders = {l["folder"] for l in links}
             if branch is None and access.grant is not None:
                 # Folders the grant was given by pattern ('UDC/**'), from the part before any wildcard.
-                for pattern in access.grant.files:
+                for pattern in (*access.grant.files, *access.grant.files_write):
                     fixed = re.split(r"[*?]", pattern if pattern != "*" else "", 1)[0].strip("/")
                     folders.add(fixed.rsplit("/", 1)[0] if not pattern.endswith(("/**", "/*")) and "*" in pattern else fixed)
             folders = sorted(folders, key=len)
@@ -704,6 +707,50 @@ def build(brains: Brains) -> MCPServer:
         and every listing shows it next to the file from then on."""
         access, brain = access_of(ctx)
         return brain.describe_file(access, path, purpose).text()
+
+    @tool(annotations=WRITE)
+    async def upload_file(
+        ctx: Context,
+        path: Annotated[str, Field(description="Destination path in Store, e.g. 'store:UDC/Q3/SO/Teoria/Tema1_Procesos_Diapositivas.pdf' or 'Brain/projects/tpcloud/report.md'. Missing subfolders are created automatically.")],
+        text: Annotated[str | None, Field(description="UTF-8 text content (for markdown, code, CSV, JSON, plain text). Give either `text` or `content_base64`, not both.")] = None,
+        content_base64: Annotated[str | None, Field(description="Base64-encoded binary content (up to 10 MB decoded). For larger binaries from scripts/shell (e.g. UDCOnline PDFs), POST directly to `/brain/files/upload?path=...` with your Bearer token (up to 50 MB).")] = None,
+        overwrite: Annotated[bool, Field(description="Replace the file if one already exists at that path (default False).")] = False,
+        purpose: Annotated[str | None, Field(description="Optional one-line description of what the file is for; if it lands inside a branch's Store folders, also recorded under `## Files` (`describe_file`).")] = None,
+        mtime: Annotated[float | None, Field(description="Optional Unix timestamp for the file's modification time (e.g. Moodle's timemodified).")] = None,
+    ) -> str:
+        """Upload a file into the owner's Store (only inside folders your access has upload permission for;
+        never deletes files). For large binaries downloaded by scripts, use HTTP `POST /brain/files/upload`
+        with your Bearer token so binary bytes don't travel through the model."""
+        access, brain = access_of(ctx)
+        if (text is None) == (content_base64 is None):
+            raise BrainError("Pass either `text` or `content_base64` (exactly one).")
+        clean, _, _ = clean_store_file_path(path)
+        if not brain.file_write_allowed(access, clean):
+            top = clean.split("/", 1)[0]
+            raise Denied(f"Your access doesn't let you upload to `store:{clean}` "
+                         f"(ask with `request_access(what='files_write', value='{top}/**')`).")
+        if text is not None:
+            data = text.encode("utf-8")
+        else:
+            try:
+                data = base64.b64decode("".join(content_base64.split()), validate=True)
+            except (binascii.Error, ValueError):
+                raise BrainError("`content_base64` isn't valid base64.") from None
+        if len(data) > MAX_MCP_UPLOAD:
+            raise BrainError(f"File is too big for `upload_file` ({size(len(data))}; max {MAX_MCP_UPLOAD // (1024 * 1024)} MB). "
+                             "Use HTTP `POST /brain/files/upload` with your Bearer token (up to 50 MB).")
+        res = await brains.files.upload(access.owner, clean, data, mtime=mtime, overwrite=overwrite)
+        brain._log(access, "file_upload", [f"store:{res['path']}"],
+                   f"{res['size']} B" + (" (replaced)" if res["overwritten"] else ""))
+        note = ""
+        if purpose and purpose.strip():
+            try:
+                brain.describe_file(access, res["path"], purpose)
+                note = " Described in its branch's `## Files`."
+            except BrainError as e:
+                note = f" (Uploaded, but couldn't record its description: {e})"
+        verb = "Replaced" if res["overwritten"] else "Uploaded"
+        return f"{verb} `store:{res['path']}` ({size(res['size'])}).{note}"
 
     @tool(annotations=READ)
     def tasks(
@@ -1242,9 +1289,9 @@ def build(brains: Brains) -> MCPServer:
     @tool(annotations=WRITE)
     def request_access(
         ctx: Context,
-        what: Annotated[str, Field(description="What you need: 'branch' (a folder you can't see or write), 'private' (private notes), 'write' (to write more than you may now), 'system' (to change the manual), 'files' (a Store folder outside the branches), 'repo', 'delete' (to delete notes beyond inbox captures), 'album' (to put recent photos in a photo album), or 'grade' (to read or edit Grade).")],
+        what: Annotated[str, Field(description="What you need: 'branch' (a folder you can't see or write), 'private' (private notes), 'write' (to write more than you may now), 'system' (to change the manual), 'files' (a Store folder to read), 'files_write' (a Store folder to upload files to), 'repo', 'delete' (to delete notes beyond inbox captures), 'album' (to put recent photos in a photo album), or 'grade' (to read or edit Grade).")],
         reason: Annotated[str, Field(description="Why, in a sentence or two: the user reads it before deciding.")],
-        value: Annotated[str | None, Field(description="For 'branch': the folder, e.g. 'me/**'. For 'write': append, propose or write. For 'files': a Store folder, e.g. 'UDC/**'. For 'repo': e.g. 'udc-so'. For 'delete': a note or folder pattern, e.g. 'projects/dotfiles/files/**'. For 'album': its exact name, e.g. 'Comida diaria'. For 'grade': 'read' or 'write'.")] = None,
+        value: Annotated[str | None, Field(description="For 'branch': the folder, e.g. 'me/**'. For 'write': append, propose or write. For 'files' or 'files_write': a Store folder, e.g. 'UDC/**'. For 'repo': e.g. 'udc-so'. For 'delete': a note or folder pattern, e.g. 'projects/dotfiles/files/**'. For 'album': its exact name, e.g. 'Comida diaria'. For 'grade': 'read' or 'write'.")] = None,
     ) -> str:
         """Ask the user for a permission your access doesn't have. They decide in the brain's panel
         (for an hour, a day or for good). Only when the task really needs it."""

@@ -312,7 +312,7 @@ class Brain:
                 "as images, videos as frames, PDFs as text; `video_frames` looks closer at a stretch of a video, "
                 "frame by frame), `repo:<name>/<path>` a repo's file, `grade:` (and `grade:dates`, `grade:schedule`, `grade:record`, `grade:<subject>`) reads Grade when your access allows it. `search` looks in notes, files, Grade and repos at "
                 "once. Change notes with `write` and `edit` (checked against the structure above), `capture` when "
-                "unsure where something goes, `tasks` and `save_task` for pending work, `monitors` and `save_monitor` for what to check in the morning review, `logs` and `log` for records (numbers attached to a note: weigh-ins, meals, gym sets), `calendar`, `save_calendar` and `save_event` for the owner's calendars (routine blocks, appointments, Grade exams/classes, any event; never write a schedule as text), `grade_change` for Grade edits (grades, exam dates, classes), `photos` and `add_to_album` when your access has a photo album, `save_session` when the "
+                "unsure where something goes, `upload_file` to put files into Store folders you may write (or HTTP `POST /brain/files/upload` with your token for large binaries), `tasks` and `save_task` for pending work, `monitors` and `save_monitor` for what to check in the morning review, `logs` and `log` for records (numbers attached to a note: weigh-ins, meals, gym sets), `calendar`, `save_calendar` and `save_event` for the owner's calendars (routine blocks, appointments, Grade exams/classes, any event; never write a schedule as text), `grade_change` for Grade edits (grades, exam dates, classes), `photos` and `add_to_album` when your access has a photo album, `save_session` when the "
                 "owner says «guarda el progreso», `events` / `host_status` / `request_action` for live status and "
                 "owner-approved actions, `request_access` for what your access doesn't allow."]
         self._log(access, "overview")
@@ -829,7 +829,7 @@ class Brain:
             return False
         if access.can_file(path):
             return True
-        if is_dir and access.grant is not None and any(p.strip("/").startswith(path + "/") for p in access.grant.files):
+        if is_dir and access.grant is not None and any(p.strip("/").startswith(path + "/") for p in (*access.grant.files, *access.grant.files_write)):
             return True  # a folder on the way to (or holding) one its own patterns allow
         if is_dir and path == BF.STORE_ROOT:
             return True  # the top of the mirrored tree
@@ -839,6 +839,16 @@ class Brain:
             if is_dir and link["folder"].startswith(path + "/"):
                 return True  # a folder on the way to one it may see
         return False
+
+    def file_write_allowed(self, access: Access, path: str, hidden: list[str] | None = None) -> bool:
+        """Whether the caller may upload a file to `path` in Store: the owner always; an AI only
+        when its grant's `files_write` patterns cover `path` and the path isn't hidden."""
+        if access.is_owner:
+            return True
+        path = path.strip().strip("/")
+        if not path or self.hidden.covers(self.owner, path, hidden):
+            return False
+        return access.can_file_write(path)
 
     def file_notes(self, access: Access) -> dict[str, str]:
         """{path: purpose} from the `## Files` section of every folder note the caller sees."""
@@ -2090,10 +2100,11 @@ class Brain:
             kind, value = "delete", value.strip().strip("/")
             if ".." in value.split("/"):
                 raise BrainError("Not a valid pattern.")
-        elif what in ("files", "repo"):
+        elif what in ("files", "files_write", "upload", "repo"):
             if not value or not value.strip():
                 raise BrainError("Say which folder (e.g. 'UDC/**') or repo (e.g. 'udc-so').")
-            kind, value = ("files" if what == "files" else "repos"), value.strip().strip("/")
+            kind = "repos" if what == "repo" else ("files" if what == "files" else "files_write")
+            value = value.strip().strip("/")
             if ".." in value.split("/"):
                 raise BrainError("Not a valid pattern.")
         elif what == "album":
@@ -2106,7 +2117,7 @@ class Brain:
                 raise BrainError("For grade, value is 'read' or 'write'.")
             kind, value = "grade", v
         else:
-            raise BrainError("what is branch, private, write, system, files, repo, delete, album or grade.")
+            raise BrainError("what is branch, private, write, system, files, files_write, repo, delete, album or grade.")
         pending = [p for p in self.grants.proposals(self.owner) if p["kind"] == "access" and p["grant_id"] == g.id
                    and p["path"] == f"{kind}:{value}"]
         if pending:

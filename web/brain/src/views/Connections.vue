@@ -17,7 +17,7 @@ const grants = ref([])
 const loading = ref(true)
 const detail = ref(null)
 const activity = ref([])
-const blankAccess = () => ({ allow: [], deny: [], ceiling: 'normal', write: 'append', system: false, files: [], repos: [], albums: [], deletes: [], custody: false, grade: 'none' })
+const blankAccess = () => ({ allow: [], deny: [], ceiling: 'normal', write: 'append', system: false, files: [], files_write: [], repos: [], albums: [], deletes: [], custody: false, grade: 'none' })
 const edit = reactive({ name: '', access: blankAccess() })
 const busy = ref(false)
 const creating = ref(false)
@@ -47,6 +47,7 @@ function summary(g) {
   if (g.ceiling === 'private') parts.push(t('private too', 'también privadas'))
   if (g.system) parts.push(t('may edit the rules', 'puede editar las reglas'))
   if (g.files?.length) parts.push(t(`files: ${g.files.join(', ')}`, `archivos: ${g.files.join(', ')}`))
+  if (g.files_write?.length) parts.push(t(`upload: ${g.files_write.join(', ')}`, `subir: ${g.files_write.join(', ')}`))
   if (g.repos?.length) parts.push(t(`repos: ${g.repos.join(', ')}`, `repos: ${g.repos.join(', ')}`))
   if (g.custody) parts.push(t('custody', 'custodia'))
   if (g.grade === 'read') parts.push(t('Grade (read)', 'Grade (leer)'))
@@ -117,7 +118,7 @@ async function disconnectGrade() {
 async function open(g) {
   detail.value = g
   Object.assign(edit, { name: g.name, access: { allow: [...g.allow], deny: [...g.deny], ceiling: g.ceiling, write: g.write, system: g.system,
-    files: [...(g.files || [])], repos: [...(g.repos || [])], albums: [...(g.albums || [])], deletes: [...(g.deletes || [])], custody: !!g.custody, grade: g.grade || 'none' } })
+    files: [...(g.files || [])], files_write: [...(g.files_write || [])], repos: [...(g.repos || [])], albums: [...(g.albums || [])], deletes: [...(g.deletes || [])], custody: !!g.custody, grade: g.grade || 'none' } })
   activity.value = []
   activity.value = await get(`/activity?grant=${g.id}&limit=60`)
 }
@@ -194,6 +195,7 @@ const ACTIONS = {
   write: ['Wrote', 'Escribió'], propose: ['Proposed a change', 'Propuso un cambio'], request_access: ['Asked for access', 'Pidió acceso'],
   access_given: ['Was given access', 'Recibió acceso'], connect: ['Connected', 'Se conectó'],
   files_list: ['Listed files', 'Listó archivos'], files_search: ['Searched files', 'Buscó archivos'], files_read: ['Read a file', 'Leyó un archivo'],
+  file_upload: ['Uploaded a file', 'Subió un archivo'],
   repos: ['Listed repos', 'Listó repos'], repo_read: ['Read code', 'Leyó código'], repo_search: ['Searched code', 'Buscó en el código'],
   repo_log: ['Read a repo’s history', 'Leyó el historial de un repo'], upcoming: ['Checked deadlines', 'Miró las entregas'],
   grade_read: ['Read Grade', 'Leyó Grade'], grade_write: ['Changed Grade', 'Editó Grade'],

@@ -15,7 +15,7 @@ import { folderNote } from '../paths.js'
 // sub-folders), private notes, writing, the manual, Store folders, repos and photo albums. The
 // patterns underneath (`projects/**`, `udc/so/**` kept out…) are what the brain checks; «Advanced»
 // shows them for anything the switches don't cover.
-const model = defineModel({ type: Object, required: true }) // { allow, deny, ceiling, write, system, files, repos, albums, deletes }
+const model = defineModel({ type: Object, required: true }) // { allow, deny, ceiling, write, system, files, files_write, repos, albums, deletes }
 
 const tree = ref([])
 const storeFolders = ref(null)
@@ -96,13 +96,33 @@ const subtitle = e => {
 
 // ── lists of names (Store folders, repos, albums) ──
 function setIn(key, value, on) {
-  const list = model.value[key]
+  const list = model.value[key] || []
   model.value[key] = on ? [...list.filter(x => x !== value), value] : list.filter(x => x !== value)
 }
-const storeOn = f => model.value.files.some(p => p === '**' || p === `${f}/**` || p === f)
-const setStore = (f, on) => { model.value.files = on ? [...model.value.files.filter(p => !inside(p, f)), `${f}/**`] : model.value.files.filter(p => !inside(p, f)) }
+const storeOptions = computed(() => [
+  { value: 'none', label: t('Off', 'No') },
+  { value: 'read', label: t('Read', 'Leer') },
+  { value: 'write', label: t('Upload', 'Subir') },
+])
+const hasStore = (list, f) => (list || []).some(p => p === '**' || p === `${f}/**` || p === f)
+const storeMode = f => (hasStore(model.value.files_write, f) ? 'write' : hasStore(model.value.files, f) ? 'read' : 'none')
+function setStoreMode(f, mode) {
+  const files = (model.value.files || []).filter(p => !inside(p, f))
+  const fw = (model.value.files_write || []).filter(p => !inside(p, f))
+  if (mode === 'read') {
+    model.value.files = [...files, `${f}/**`]
+    model.value.files_write = fw
+  } else if (mode === 'write') {
+    model.value.files = [...files, `${f}/**`]
+    model.value.files_write = [...fw, `${f}/**`]
+  } else {
+    model.value.files = files
+    model.value.files_write = fw
+  }
+}
 const allRepos = computed({ get: () => model.value.repos.includes('*'), set: v => { model.value.repos = v ? ['*'] : [] } })
-const extraFiles = computed(() => model.value.files.filter(p => !(storeFolders.value || []).some(f => p === `${f}/**` || p === f)))
+const extraFiles = computed(() => (model.value.files || []).filter(p => !(storeFolders.value || []).some(f => p === `${f}/**` || p === f)))
+const extraFilesWrite = computed(() => (model.value.files_write || []).filter(p => !(storeFolders.value || []).some(f => p === `${f}/**` || p === f)))
 const extraAlbums = computed(() => model.value.albums.filter(a => !(albums.value || []).some(x => x.name === a)))
 
 const writeOptions = computed(() => [
@@ -131,10 +151,10 @@ const privateOn = computed({ get: () => model.value.ceiling === 'private', set: 
 
 // Advanced: the raw patterns, one per line.
 const raw = key => computed({
-  get: () => model.value[key].join('\n'),
+  get: () => (model.value[key] || []).join('\n'),
   set: v => { model.value[key] = v.split('\n').map(s => s.trim()).filter(Boolean) },
 })
-const rawAllow = raw('allow'), rawDeny = raw('deny'), rawFiles = raw('files'), rawRepos = raw('repos'), rawDeletes = raw('deletes')
+const rawAllow = raw('allow'), rawDeny = raw('deny'), rawFiles = raw('files'), rawFilesWrite = raw('files_write'), rawRepos = raw('repos'), rawDeletes = raw('deletes')
 </script>
 
 <template>
@@ -179,14 +199,17 @@ const rawAllow = raw('allow'), rawDeny = raw('deny'), rawFiles = raw('files'), r
       <div class="seg"><Segmented :model-value="model.grade || 'none'" :options="gradeOptions" @update:model-value="v => { model.grade = v }" /><p class="footnote secondary">{{ gradeHelp }}</p></div>
     </ListSection>
 
-    <ListSection :header="t('Store folders it may read', 'Carpetas de Store que puede leer')" :footer="t('Besides each branch’s own Brain/<branch> folder.', 'Además de la carpeta Brain/<rama> de cada rama.')" icons>
+    <ListSection :header="t('Store folders', 'Carpetas de Store')" :footer="t('Upload includes reading and never deletes files. Besides each branch’s own Brain/<branch> folder.', 'Subir incluye leer y nunca borra archivos. Además de la carpeta Brain/<rama> de cada rama.')" icons>
       <p v-if="storeFolders === null" class="footnote tertiary loading">…</p>
       <p v-else-if="!storeFolders.length" class="footnote tertiary loading">{{ t('Store isn’t reachable from here.', 'No se llega al Store desde aquí.') }}</p>
-      <ListRow v-for="f in storeFolders || []" :key="f" icon="folder" tint="blue" :title="f">
-        <template #trailing><Toggle :model-value="storeOn(f)" @update:model-value="v => setStore(f, v)" /></template>
+      <ListRow v-for="f in storeFolders || []" :key="f" icon="folder" :tint="storeMode(f) === 'write' ? 'green' : 'blue'" :title="f">
+        <template #trailing><Segmented class="store-seg" :model-value="storeMode(f)" :options="storeOptions" @update:model-value="v => setStoreMode(f, v)" /></template>
       </ListRow>
-      <ListRow v-for="p in extraFiles" :key="p" icon="folder" tint="gray" :title="p">
+      <ListRow v-for="p in extraFiles" :key="'r:' + p" icon="folder" tint="gray" :title="p" :subtitle="t('Read', 'Leer')" small-subtitle>
         <template #trailing><button type="button" class="btn btn-plain small danger" @click="setIn('files', p, false)">{{ t('Remove', 'Quitar') }}</button></template>
+      </ListRow>
+      <ListRow v-for="p in extraFilesWrite" :key="'w:' + p" icon="folder" tint="green" :title="p" :subtitle="t('Read & upload', 'Leer y subir')" small-subtitle>
+        <template #trailing><button type="button" class="btn btn-plain small danger" @click="setIn('files_write', p, false)">{{ t('Remove', 'Quitar') }}</button></template>
       </ListRow>
     </ListSection>
 
@@ -224,7 +247,8 @@ const rawAllow = raw('allow'), rawDeny = raw('deny'), rawFiles = raw('files'), r
     <div v-if="advanced" class="adv">
       <label class="field"><span>{{ t('Branches it sees', 'Ramas que ve') }}</span><textarea v-model="rawAllow" rows="3" placeholder="projects/**" /></label>
       <label class="field"><span>{{ t('Kept from it, even inside those', 'Vetadas, aunque estén dentro') }}</span><textarea v-model="rawDeny" rows="2" placeholder="projects/fichaje/**" /></label>
-      <label class="field"><span>{{ t('Store folders', 'Carpetas de Store') }}</span><textarea v-model="rawFiles" rows="2" placeholder="UDC/**" /></label>
+      <label class="field"><span>{{ t('Store folders (read)', 'Carpetas de Store (leer)') }}</span><textarea v-model="rawFiles" rows="2" placeholder="UDC/**" /></label>
+      <label class="field"><span>{{ t('Store folders (upload)', 'Carpetas de Store (subir)') }}</span><textarea v-model="rawFilesWrite" rows="2" placeholder="UDC/**" /></label>
       <label class="field"><span>Repos</span><textarea v-model="rawRepos" rows="2" placeholder="udc-*" /></label>
       <label class="field"><span>{{ t('Notes it may delete', 'Notas que puede borrar') }}</span><textarea v-model="rawDeletes" rows="2" /></label>
     </div>
@@ -243,6 +267,7 @@ const rawAllow = raw('allow'), rawDeny = raw('deny'), rawFiles = raw('files'), r
 .sub-title { flex: 1; font-size: 15px; }
 .seg { padding: 12px 16px; border-bottom: 0.5px solid var(--separator); }
 .seg .footnote { margin-top: 8px; padding: 0 2px; }
+.store-seg :deep(button) { min-height: 26px; padding: 0 9px; font-size: 12.5px; }
 .loading { padding: 12px 16px; }
 .btn.small { height: 28px; padding: 0 10px; font-size: 13px; }
 .danger { color: var(--red); }

@@ -110,7 +110,12 @@ class Access:
     def can_file(self, path: str) -> bool:
         from .sources import allowed
 
-        return self.grant is None or allowed(path, self.grant.files)
+        return self.grant is None or allowed(path, self.grant.files) or allowed(path, self.grant.files_write)
+
+    def can_file_write(self, path: str) -> bool:
+        from .sources import allowed
+
+        return self.grant is None or allowed(path, self.grant.files_write)
 
     def can_repo(self, name: str) -> bool:
         from .sources import allowed
@@ -169,6 +174,9 @@ class Access:
         system = " You may edit the manual (`manual/`)." if g.system else ""
         files = (" Files: those of the branches you can see (each has `Brain/<branch>` in Store, plus any folder it's given)"
                  + (f", and {', '.join(g.files)}." if g.files else "."))
+        if g.files_write:
+            files += (f" You may upload files to: {', '.join(g.files_write)} "
+                      "(`upload_file`, or HTTP `POST /brain/files/upload` with your token for larger binaries).")
         repos = f" Repos you may read: {', '.join(g.repos)}." if g.repos else " No repos."
         if g.deletes:
             repos += f" You may delete: {', '.join(g.deletes)}."

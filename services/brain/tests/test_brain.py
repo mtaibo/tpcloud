@@ -298,7 +298,7 @@ def test_mcp_over_http(client):
     names = {t["name"] for t in tools}
     assert names == {"task_context", "changes_since", "events", "host_status", "request_action",
                      "overview", "open", "video_frames", "search", "write", "edit", "move", "delete",
-                     "capture", "describe_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_calendar", "save_event", "grade_change", "escrow", "save_session", "request_access"}
+                     "capture", "describe_file", "upload_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_calendar", "save_event", "grade_change", "escrow", "save_session", "request_access"}
 
     def call(name, args):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()
@@ -2504,3 +2504,255 @@ def test_grade_set_schedule_class_bounds_and_reset_override(client):
     v_reset = client.get("/api/calendar", headers=owner, params={"start": next_wk, "days": 1}).json()
     cls_reset = [e for e in v_reset["days"][next_wk]["events"] if "Algoritmos · Teoría" in e["title"]]
     assert len(cls_reset) == 1 and cls_reset[0]["start"].endswith("T09:00") and cls_reset[0]["location"] == "Aula 2.1"
+
+
+def _fake_store(monkeypatch, main, initial: dict[str, bytes] | None = None, dirs: set[str] | None = None):
+    """In-memory Store transport supporting /api/files/list, /download and /upload."""
+    import email
+    import httpx
+    from app import sources
+
+    monkeypatch.setattr(sources, "STORE_SERVICE_URL", "http://store")
+    monkeypatch.setattr(sources, "INTERNAL_KEY", "k")
+    stored: dict[str, bytes] = dict(initial or {})
+    mtimes: dict[str, float] = {k: 1000.0 for k in stored}
+    extra_dirs: set[str] = set(dirs or set())
+    prefix = f"users/{OWNER}"
+
+    def _rel(store_p: str) -> str:
+        if store_p == prefix:
+            return ""
+        if store_p.startswith(prefix + "/"):
+            return store_p[len(prefix) + 1:]
+        return store_p
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["x-tpcloud-internal-key"] == "k"
+        assert request.headers["x-tpcloud-internal-user"] == OWNER
+        store_p = request.url.params.get("path", "")
+        rel = _rel(store_p).strip("/")
+
+        if request.url.path == "/api/files/list":
+            seen_dirs: set[str] = set()
+            entries = []
+            for d in extra_dirs:
+                parent, _, name = d.rpartition("/")
+                if parent == rel and name not in seen_dirs:
+                    seen_dirs.add(name)
+                    entries.append({"name": name, "type": "directory", "size": None, "modified": 1000.0})
+            for p, data in stored.items():
+                if rel and not p.startswith(rel + "/"):
+                    continue
+                rest = p[len(rel) + 1:] if rel else p
+                if "/" in rest:
+                    sub = rest.split("/", 1)[0]
+                    if sub not in seen_dirs:
+                        seen_dirs.add(sub)
+                        entries.append({"name": sub, "type": "directory", "size": None, "modified": 1000.0})
+                else:
+                    entries.append({"name": rest, "type": "file", "size": len(data), "modified": mtimes.get(p, 1000.0)})
+            return httpx.Response(200, json={"path": store_p, "entries": entries})
+
+        if request.url.path == "/api/files/download":
+            if rel not in stored:
+                return httpx.Response(404, json={"detail": "Not found"})
+            return httpx.Response(200, content=stored[rel])
+
+        if request.url.path == "/api/files/upload":
+            raw_ct = request.headers.get("content-type", "")
+            msg = email.message_from_bytes(f"Content-Type: {raw_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode() + request.content)
+            uploaded = []
+            mt = request.url.params.get("mtime")
+            for part in msg.walk():
+                fname = part.get_filename()
+                if not fname:
+                    continue
+                payload = part.get_payload(decode=True) or b""
+                dest = f"{rel}/{fname}" if rel else fname
+                stored[dest] = payload
+                mtimes[dest] = float(mt) if mt is not None else 2000.0
+                uploaded.append(fname)
+            return httpx.Response(200, json={"uploaded": uploaded})
+
+        return httpx.Response(404)
+
+    main.brains.files.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return stored, mtimes
+
+
+def test_store_upload_mcp_and_permissions(client, monkeypatch):
+    import base64
+    import app.main as main
+    from app import sources
+
+    owner = {"cookie": "session=ok"}
+    stored, mtimes = _fake_store(monkeypatch, main, initial={"UDC/Q3/SO/existing.txt": b"old"})
+
+    # Link UDC/Q3/SO to branch udc/so so `purpose` writes into udc/so/so.md ## Files.
+    assert client.put("/api/note", headers=owner, json={
+        "path": "udc/so/so.md",
+        "content": "---\ntitle: Sistemas Operativos\ntype: topic\nsummary: SO course.\nsources: ['store:UDC/Q3/SO']\n---\n\n# Sistemas Operativos\n",
+    }).status_code == 200
+
+    # Read-only files grant CANNOT upload.
+    ro = client.post("/api/grants", headers=owner, json={"name": "Reader", "allow": ["udc/**"], "write": "write", "files": ["UDC/**"]}).json()
+    # Grant with files_write CAN upload (and implicitly read).
+    wr = client.post("/api/grants", headers=owner, json={"name": "Muse", "allow": ["udc/**"], "write": "write", "files_write": ["UDC/**"]}).json()
+
+    def call(tok, name, args):
+        res = rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res.get("isError", False), "".join(c.get("text", "") for c in res["content"])
+
+    # 1. Read-only grant is refused and pointed to request_access.
+    err, txt = call(ro["token"], "upload_file", {"path": "store:UDC/Q3/SO/a.txt", "text": "hi"})
+    assert err and "files_write" in txt and "request_access" in txt
+    assert "UDC/Q3/SO/a.txt" not in stored
+
+    # 2. Reader asks for files_write → owner approves → immediately allowed.
+    err, txt = call(ro["token"], "request_access", {"what": "files_write", "value": "UDC/Q3/SO/**", "reason": "Upload new UDCOnline PDFs."})
+    assert not err and "Request sent" in txt
+    props = client.get("/api/proposals", headers=owner).json()
+    req = next(p for p in props if p["path"] == "files_write:UDC/Q3/SO/**")
+    assert client.post(f"/api/requests/{req['id']}/approve", headers=owner, json={"duration": "hour"}).status_code == 200
+    err, txt = call(ro["token"], "upload_file", {"path": "UDC/Q3/SO/notes.txt", "text": "Tema 1"})
+    assert not err and stored["UDC/Q3/SO/notes.txt"] == b"Tema 1"
+
+    # 3. Binary base64 upload + mtime + purpose auto-describes in branch note.
+    pdf_bytes = b"%PDF-1.4\nfake pdf bytes"
+    err, txt = call(wr["token"], "upload_file", {
+        "path": "store:UDC/Q3/SO/Teoria/Tema1_Procesos_Diapositivas.pdf",
+        "content_base64": base64.b64encode(pdf_bytes).decode(),
+        "mtime": 1734100000.0,
+        "purpose": "Diapositivas del Tema 1 (procesos)",
+    })
+    assert not err and "Uploaded" in txt and "## Files" in txt
+    assert stored["UDC/Q3/SO/Teoria/Tema1_Procesos_Diapositivas.pdf"] == pdf_bytes
+    assert mtimes["UDC/Q3/SO/Teoria/Tema1_Procesos_Diapositivas.pdf"] == 1734100000.0
+    so_note = client.get("/api/note", headers=owner, params={"path": "udc/so/so.md"}).json()["text"]
+    assert "UDC/Q3/SO/Teoria/Tema1_Procesos_Diapositivas.pdf" in so_note
+    assert "Diapositivas del Tema 1 (procesos)" in so_note
+
+    # 4. files_write implies read (`open` works even though `files` is empty).
+    err, txt = call(wr["token"], "open", {"path": "store:UDC/Q3/SO/existing.txt"})
+    assert not err and "old" in txt
+
+    # 5. Overwrite protection: default False refuses; True replaces.
+    err, txt = call(wr["token"], "upload_file", {"path": "UDC/Q3/SO/existing.txt", "text": "new"})
+    assert err and "already exists" in txt and stored["UDC/Q3/SO/existing.txt"] == b"old"
+    err, txt = call(wr["token"], "upload_file", {"path": "UDC/Q3/SO/existing.txt", "text": "new", "overwrite": True})
+    assert not err and "Replaced" in txt and stored["UDC/Q3/SO/existing.txt"] == b"new"
+
+    # 6. Hidden paths, outside-pattern paths, traversal, dotfiles, bad base64, and size limits are blocked.
+    assert client.put("/api/files/hidden", headers=owner, json={"path": "UDC/Q3/SO/Secret", "hidden": True}).status_code == 200
+    err, _ = call(wr["token"], "upload_file", {"path": "UDC/Q3/SO/Secret/a.txt", "text": "nope"})
+    assert err and "UDC/Q3/SO/Secret/a.txt" not in stored
+    err, _ = call(wr["token"], "upload_file", {"path": "Personal/a.txt", "text": "nope"})
+    assert err
+    err, _ = call(wr["token"], "upload_file", {"path": "UDC/../Personal/a.txt", "text": "nope"})
+    assert err
+    err, _ = call(wr["token"], "upload_file", {"path": "UDC/Q3/.hidden", "text": "nope"})
+    assert err
+    err, txt = call(wr["token"], "upload_file", {"path": "UDC/Q3/bad.bin", "content_base64": "not-base64!!!"})
+    assert err and "base64" in txt
+    err, _ = call(wr["token"], "upload_file", {"path": "UDC/Q3/both.txt", "text": "a", "content_base64": "YQ=="})
+    assert err
+    monkeypatch.setattr(main.mcp_server, "MAX_MCP_UPLOAD", 16)
+    err, txt = call(wr["token"], "upload_file", {"path": "UDC/Q3/big.txt", "text": "x" * 32})
+    assert err and "/brain/files/upload" in txt
+    assert sources.MAX_UPLOAD > 0
+
+
+def test_store_upload_http_endpoint(client, monkeypatch):
+    import app.main as main
+    from app import sources
+
+    owner = {"cookie": "session=ok"}
+    stored, mtimes = _fake_store(monkeypatch, main, dirs={"UDC/Q3/SO/Teoria"})
+    assert client.put("/api/note", headers=owner, json={
+        "path": "udc/so/so.md",
+        "content": "---\ntitle: Sistemas Operativos\ntype: topic\nsummary: SO course.\nsources: ['store:UDC/Q3/SO']\n---\n\n# Sistemas Operativos\n",
+    }).status_code == 200
+
+    ro = client.post("/api/grants", headers=owner, json={"name": "Reader", "allow": ["udc/**"], "files": ["UDC/**"]}).json()
+    muse = client.post("/api/grants", headers=owner, json={"name": "Muse", "allow": ["udc/**"], "write": "write", "files_write": ["UDC/**"]}).json()
+
+    # 1. No token / bad token → 401.
+    r = client.post("/files/upload", params={"path": "UDC/Q3/SO/a.pdf"}, content=b"pdf")
+    assert r.status_code == 401
+    r = client.post("/files/upload", headers={"Authorization": "Bearer tpb_invalid"}, params={"path": "UDC/Q3/SO/a.pdf"}, content=b"pdf")
+    assert r.status_code == 401
+
+    # 2. Read-only grant → 403.
+    r = client.post("/files/upload", headers={"Authorization": f"Bearer {ro['token']}"}, params={"path": "UDC/Q3/SO/a.pdf"}, content=b"pdf")
+    assert r.status_code == 403
+
+    # 3. Raw binary upload with mtime + purpose → 200, saved in Store and described in branch.
+    payload = b"%PDF-1.7\n" + b"\x00\x01\x02" * 500
+    r = client.post(
+        "/files/upload",
+        headers={"Authorization": f"Bearer {muse['token']}", "Content-Type": "application/pdf"},
+        params={"path": "UDC/Q3/SO/Teoria/Tema2_Hilos_Diapositivas.pdf", "mtime": 1734200000, "purpose": "Tema 2: hilos"},
+        content=payload,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body == {
+        "path": "UDC/Q3/SO/Teoria/Tema2_Hilos_Diapositivas.pdf",
+        "store_path": "store:UDC/Q3/SO/Teoria/Tema2_Hilos_Diapositivas.pdf",
+        "size": len(payload),
+        "overwritten": False,
+        "described": True,
+    }
+    assert stored["UDC/Q3/SO/Teoria/Tema2_Hilos_Diapositivas.pdf"] == payload
+    assert mtimes["UDC/Q3/SO/Teoria/Tema2_Hilos_Diapositivas.pdf"] == 1734200000.0
+    act = client.get("/api/activity", headers=owner, params={"grant": muse["id"]}).json()
+    assert any(a["action"] == "file_upload" and "store:UDC/Q3/SO/Teoria/Tema2_Hilos_Diapositivas.pdf" in a["paths"] for a in act)
+
+    # 4. Duplicate without overwrite → 409; with overwrite=true → 200 (replaced).
+    r = client.post(
+        "/files/upload",
+        headers={"Authorization": f"Bearer {muse['token']}"},
+        params={"path": "UDC/Q3/SO/Teoria/Tema2_Hilos_Diapositivas.pdf"},
+        content=b"v2",
+    )
+    assert r.status_code == 409
+    r = client.post(
+        "/files/upload",
+        headers={"Authorization": f"Bearer {muse['token']}"},
+        params={"path": "UDC/Q3/SO/Teoria/Tema2_Hilos_Diapositivas.pdf", "overwrite": "true"},
+        content=b"v2",
+    )
+    assert r.status_code == 200 and r.json()["overwritten"] is True
+    assert stored["UDC/Q3/SO/Teoria/Tema2_Hilos_Diapositivas.pdf"] == b"v2"
+
+    # 5. Multipart form upload into folder path (trailing '/') appends filename.
+    r = client.post(
+        "/files/upload",
+        headers={"Authorization": f"Bearer {muse['token']}"},
+        data={"path": "UDC/Q3/SO/Practicas/", "purpose": "Enunciado P1"},
+        files={"file": ("P1_Enunciado.pdf", b"%PDF-P1", "application/pdf")},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["path"] == "UDC/Q3/SO/Practicas/P1_Enunciado.pdf"
+    assert r.json()["described"] is True
+    assert stored["UDC/Q3/SO/Practicas/P1_Enunciado.pdf"] == b"%PDF-P1"
+
+    # 6. Uploading onto an existing directory → 400.
+    r = client.post(
+        "/files/upload",
+        headers={"Authorization": f"Bearer {muse['token']}"},
+        params={"path": "UDC/Q3/SO/Teoria", "overwrite": "true"},
+        content=b"nope",
+    )
+    assert r.status_code == 400
+
+    # 7. Exceeding MAX_UPLOAD → 413.
+    monkeypatch.setattr(main, "MAX_UPLOAD", 32)
+    monkeypatch.setattr(sources, "MAX_UPLOAD", 32)
+    r = client.post(
+        "/files/upload",
+        headers={"Authorization": f"Bearer {muse['token']}"},
+        params={"path": "UDC/Q3/SO/huge.bin"},
+        content=b"x" * 64,
+    )
+    assert r.status_code == 413

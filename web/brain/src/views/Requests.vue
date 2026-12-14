@@ -37,6 +37,7 @@ function what(p) {
     write: t(`Write: ${value}`, `Escribir: ${value}`),
     system: t('Change the manual for AIs (manual/)', 'Cambiar el manual para IAs (manual/)'),
     files: t(`Read your files in ${value}`, `Leer tus archivos de ${value}`),
+    files_write: t(`Upload files to ${value}`, `Subir archivos a ${value}`),
     repos: t(`Read the repo ${value}`, `Leer el repo ${value}`),
     albums: t(`Put recent photos in the album ${value}`, `Meter fotos recientes en el álbum ${value}`),
     delete: t(`Delete notes in ${value}`, `Borrar notas de ${value}`),
