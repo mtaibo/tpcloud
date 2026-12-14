@@ -110,12 +110,18 @@ class Access:
     def can_file(self, path: str) -> bool:
         from .sources import allowed
 
-        return self.grant is None or allowed(path, self.grant.files) or allowed(path, self.grant.files_write)
+        return (self.grant is None or allowed(path, self.grant.files)
+                or allowed(path, self.grant.files_write) or allowed(path, self.grant.files_delete))
 
     def can_file_write(self, path: str) -> bool:
         from .sources import allowed
 
-        return self.grant is None or allowed(path, self.grant.files_write)
+        return self.grant is None or allowed(path, self.grant.files_write) or allowed(path, self.grant.files_delete)
+
+    def can_file_delete(self, path: str) -> bool:
+        from .sources import allowed
+
+        return self.grant is None or allowed(path, self.grant.files_delete)
 
     def can_repo(self, name: str) -> bool:
         from .sources import allowed
@@ -175,8 +181,10 @@ class Access:
         files = (" Files: those of the branches you can see (each has `Brain/<branch>` in Store, plus any folder it's given)"
                  + (f", and {', '.join(g.files)}." if g.files else "."))
         if g.files_write:
-            files += (f" You may upload files to: {', '.join(g.files_write)} "
-                      "(`upload_file`, or HTTP `POST /brain/files/upload` with your token for larger binaries).")
+            files += (f" You may upload and move/rename Store files in: {', '.join(g.files_write)} "
+                      "(`upload_file`, `move_file`, or HTTP `POST /brain/files/upload` with your token for larger binaries).")
+        if g.files_delete:
+            files += f" You may also permanently delete Store files and folders in: {', '.join(g.files_delete)} (`delete_file`)."
         repos = f" Repos you may read: {', '.join(g.repos)}." if g.repos else " No repos."
         if g.deletes:
             repos += f" You may delete: {', '.join(g.deletes)}."

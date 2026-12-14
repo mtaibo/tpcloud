@@ -273,6 +273,108 @@ class Files:
             raise SourceError(f"Store answered {r.status_code}: {detail}")
         return {"path": clean, "folder": folder, "name": name, "size": len(data), "overwritten": existing is not None}
 
+    async def _post_json(self, owner: str, route: str, payload: dict) -> dict:
+        if not self.available:
+            raise SourceError("Files aren't available: Store isn't on in this network.")
+        r = await self.client.post(f"{STORE_SERVICE_URL}{route}", json=payload, headers=self._headers(owner), timeout=120)
+        if r.status_code == 404:
+            raise SourceError("Not found.")
+        if r.status_code >= 400:
+            try:
+                detail = r.json().get("detail")
+            except ValueError:
+                detail = r.text[:200]
+            raise SourceError(f"Store answered {r.status_code}: {detail}")
+        return r.json()
+
+    async def _entry(self, owner: str, clean: str) -> dict | None:
+        folder, _, name = clean.rpartition("/")
+        try:
+            entries = await self.list(owner, folder)
+        except SourceError as e:
+            if str(e) == "Not found.":
+                return None
+            raise
+        return next((e for e in entries if e["name"] == name), None)
+
+    async def mkdir(self, owner: str, folder: str) -> None:
+        """Ensure a Store folder exists (parents created; already existing is fine)."""
+        folder = folder.strip("/")
+        if not folder:
+            return
+        try:
+            await self._post_json(owner, "/api/files/mkdir", {"path": self.store_path(owner, folder)})
+        except SourceError as e:
+            if "Already exists" not in str(e):
+                raise
+
+    async def move(self, owner: str, src: str, dst: str) -> dict:
+        """Move or rename a Store file or folder from `src` to `dst`. Never overwrites an existing target."""
+        if not self.available:
+            raise SourceError("Files aren't available: Store isn't on in this network.")
+        src_clean, src_folder, src_name = clean_store_file_path(src)
+        dst_clean, dst_folder, dst_name = clean_store_file_path(dst)
+        if src_clean == dst_clean:
+            raise SourceError("Source and destination are the same.")
+        if dst_clean.startswith(src_clean + "/"):
+            raise SourceError("Cannot move a folder into itself.")
+        existing_src = await self._entry(owner, src_clean)
+        if existing_src is None:
+            raise SourceError(f"Not found: `store:{src_clean}`.")
+        if await self._entry(owner, dst_clean) is not None:
+            raise SourceConflict(f"`store:{dst_clean}` already exists.")
+
+        if src_folder == dst_folder:
+            await self._post_json(owner, "/api/files/rename",
+                                  {"path": self.store_path(owner, src_clean), "new_name": dst_name})
+        else:
+            if dst_folder:
+                await self.mkdir(owner, dst_folder)
+            if src_name == dst_name:
+                await self._post_json(owner, "/api/files/move",
+                                      {"path": self.store_path(owner, src_clean), "dest_dir": self.store_path(owner, dst_folder)})
+            else:
+                # Moving to another folder AND renaming: avoid colliding with an unrelated item of the same name.
+                mid_dst = f"{dst_folder}/{src_name}" if dst_folder else src_name
+                if await self._entry(owner, mid_dst) is None:
+                    await self._post_json(owner, "/api/files/move",
+                                          {"path": self.store_path(owner, src_clean), "dest_dir": self.store_path(owner, dst_folder)})
+                    await self._post_json(owner, "/api/files/rename",
+                                          {"path": self.store_path(owner, mid_dst), "new_name": dst_name})
+                else:
+                    mid_src = f"{src_folder}/{dst_name}" if src_folder else dst_name
+                    if await self._entry(owner, mid_src) is not None:
+                        raise SourceConflict(f"Name collision moving `store:{src_clean}` to `store:{dst_clean}`: rename first.")
+                    await self._post_json(owner, "/api/files/rename",
+                                          {"path": self.store_path(owner, src_clean), "new_name": dst_name})
+                    await self._post_json(owner, "/api/files/move",
+                                          {"path": self.store_path(owner, mid_src), "dest_dir": self.store_path(owner, dst_folder)})
+        return {"from": src_clean, "to": dst_clean, "type": existing_src.get("type") or "file"}
+
+    async def delete(self, owner: str, path: str) -> dict:
+        """Permanently delete a Store file or folder (recursive for folders)."""
+        if not self.available:
+            raise SourceError("Files aren't available: Store isn't on in this network.")
+        clean, _, _ = clean_store_file_path(path)
+        existing = await self._entry(owner, clean)
+        if existing is None:
+            raise SourceError(f"Not found: `store:{clean}`.")
+        r = await self.client.delete(
+            f"{STORE_SERVICE_URL}/api/files",
+            params={"path": self.store_path(owner, clean)},
+            headers=self._headers(owner),
+            timeout=120,
+        )
+        if r.status_code == 404:
+            raise SourceError(f"Not found: `store:{clean}`.")
+        if r.status_code >= 400:
+            try:
+                detail = r.json().get("detail")
+            except ValueError:
+                detail = r.text[:200]
+            raise SourceError(f"Store answered {r.status_code}: {detail}")
+        return {"path": clean, "type": existing.get("type") or "file"}
+
 
     # ── photos: the library's last hours and albums, for an AI given an album (see Grant.albums) ──
 

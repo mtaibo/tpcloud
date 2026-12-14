@@ -298,7 +298,7 @@ def test_mcp_over_http(client):
     names = {t["name"] for t in tools}
     assert names == {"task_context", "changes_since", "events", "host_status", "request_action",
                      "overview", "open", "video_frames", "search", "write", "edit", "move", "delete",
-                     "capture", "describe_file", "upload_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_calendar", "save_event", "grade_change", "escrow", "save_session", "request_access"}
+                     "capture", "describe_file", "upload_file", "move_file", "delete_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_calendar", "save_event", "grade_change", "escrow", "save_session", "request_access"}
 
     def call(name, args):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()
@@ -2574,6 +2574,90 @@ def _fake_store(monkeypatch, main, initial: dict[str, bytes] | None = None, dirs
                 uploaded.append(fname)
             return httpx.Response(200, json={"uploaded": uploaded})
 
+        if request.url.path == "/api/files/mkdir":
+            d = _rel(json.loads(request.content.decode())["path"]).strip("/")
+            if d in extra_dirs or any(p == d or p.startswith(d + "/") for p in stored):
+                return httpx.Response(400, json={"detail": "Already exists"})
+            parts = d.split("/")
+            for i in range(1, len(parts) + 1):
+                extra_dirs.add("/".join(parts[:i]))
+            return httpx.Response(200, json={"created": d})
+
+        if request.url.path == "/api/files/rename":
+            body = json.loads(request.content.decode())
+            src = _rel(body["path"]).strip("/")
+            new_name = body["new_name"]
+            parent = src.rpartition("/")[0]
+            dst = f"{parent}/{new_name}" if parent else new_name
+            if dst in stored or dst in extra_dirs or any(p.startswith(dst + "/") for p in stored):
+                return httpx.Response(400, json={"detail": "Already exists"})
+            if src in stored:
+                stored[dst] = stored.pop(src)
+                mtimes[dst] = mtimes.pop(src, 1000.0)
+                return httpx.Response(200, json={"renamed": src})
+            moved_any = False
+            for k in list(stored):
+                if k.startswith(src + "/"):
+                    nk = dst + k[len(src):]
+                    stored[nk] = stored.pop(k)
+                    mtimes[nk] = mtimes.pop(k, 1000.0)
+                    moved_any = True
+            for d in list(extra_dirs):
+                if d == src or d.startswith(src + "/"):
+                    extra_dirs.remove(d)
+                    extra_dirs.add(dst + d[len(src):])
+                    moved_any = True
+            if not moved_any:
+                return httpx.Response(404, json={"detail": "Not found"})
+            return httpx.Response(200, json={"renamed": src})
+
+        if request.url.path == "/api/files/move":
+            body = json.loads(request.content.decode())
+            src = _rel(body["path"]).strip("/")
+            dest_dir = _rel(body["dest_dir"]).strip("/")
+            name = src.rsplit("/", 1)[-1]
+            dst = f"{dest_dir}/{name}" if dest_dir else name
+            if dst in stored or dst in extra_dirs or any(p.startswith(dst + "/") for p in stored):
+                return httpx.Response(400, json={"detail": "Item already exists at destination"})
+            if src in stored:
+                stored[dst] = stored.pop(src)
+                mtimes[dst] = mtimes.pop(src, 1000.0)
+                return httpx.Response(200, json={"moved": dst})
+            moved_any = False
+            for k in list(stored):
+                if k.startswith(src + "/"):
+                    nk = dst + k[len(src):]
+                    stored[nk] = stored.pop(k)
+                    mtimes[nk] = mtimes.pop(k, 1000.0)
+                    moved_any = True
+            for d in list(extra_dirs):
+                if d == src or d.startswith(src + "/"):
+                    extra_dirs.remove(d)
+                    extra_dirs.add(dst + d[len(src):])
+                    moved_any = True
+            if not moved_any:
+                return httpx.Response(404, json={"detail": "Source not found"})
+            return httpx.Response(200, json={"moved": dst})
+
+        if request.method == "DELETE" and request.url.path == "/api/files":
+            if rel in stored:
+                del stored[rel]
+                mtimes.pop(rel, None)
+                return httpx.Response(200, json={"deleted": store_p})
+            removed = False
+            for k in list(stored):
+                if k.startswith(rel + "/"):
+                    del stored[k]
+                    mtimes.pop(k, None)
+                    removed = True
+            for d in list(extra_dirs):
+                if d == rel or d.startswith(rel + "/"):
+                    extra_dirs.remove(d)
+                    removed = True
+            if not removed:
+                return httpx.Response(404, json={"detail": "Not found"})
+            return httpx.Response(200, json={"deleted": store_p})
+
         return httpx.Response(404)
 
     main.brains.files.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -2756,3 +2840,104 @@ def test_store_upload_http_endpoint(client, monkeypatch):
         content=b"x" * 64,
     )
     assert r.status_code == 413
+
+
+def test_store_move_and_delete_permissions(client, monkeypatch):
+    import app.main as main
+
+    owner = {"cookie": "session=ok"}
+    stored, _ = _fake_store(
+        monkeypatch,
+        main,
+        initial={
+            "UDC/Q3/SO/raw.pdf": b"pdf1",
+            "UDC/Q3/SO/old/a.txt": b"a",
+            "UDC/Q3/SO/old/b.txt": b"b",
+            "UDC/Q3/SO/kept.txt": b"keep",
+            "UDC/Q3/HiddenWrap/secret.txt": b"shh",
+            "Personal/private.txt": b"mine",
+            "OldStuff/junk.txt": b"bye",
+        },
+    )
+    assert client.put("/api/files/hidden", headers=owner, json={"path": "UDC/Q3/HiddenWrap/secret.txt", "hidden": True}).status_code == 200
+
+    ro = client.post("/api/grants", headers=owner, json={"name": "Reader", "files": ["UDC/**"]}).json()
+    writer = client.post("/api/grants", headers=owner, json={"name": "Organiser", "files_write": ["UDC/**"]}).json()
+
+    def call(tok, name, args):
+        res = rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res.get("isError", False), "".join(c.get("text", "") for c in res["content"])
+
+    # 1. Read-only grant cannot move or delete.
+    err, txt = call(ro["token"], "move_file", {"path": "UDC/Q3/SO/raw.pdf", "to": "UDC/Q3/SO/Teoria/Tema1.pdf"})
+    assert err and "files_write" in txt
+    err, txt = call(ro["token"], "delete_file", {"path": "UDC/Q3/SO/raw.pdf"})
+    assert err and "files_delete" in txt
+
+    # 2. files_write grant can move + rename into a new subfolder (auto-mkdir), and move folders,
+    #    cannot overwrite an existing destination, cannot move across into Personal/, cannot touch hidden.
+    err, txt = call(writer["token"], "move_file", {"path": "store:UDC/Q3/SO/raw.pdf", "to": "store:UDC/Q3/SO/Teoria/Tema1.pdf"})
+    assert not err and "Moved file" in txt
+    assert "UDC/Q3/SO/raw.pdf" not in stored and stored["UDC/Q3/SO/Teoria/Tema1.pdf"] == b"pdf1"
+
+    err, txt = call(writer["token"], "move_file", {"path": "UDC/Q3/SO/Teoria/Tema1.pdf", "to": "UDC/Q3/SO/Teoria/Tema1_Procesos.pdf"})
+    assert not err and stored["UDC/Q3/SO/Teoria/Tema1_Procesos.pdf"] == b"pdf1"
+
+    err, txt = call(writer["token"], "move_file", {"path": "UDC/Q3/SO/Teoria/Tema1_Procesos.pdf", "to": "UDC/Q3/SO/kept.txt"})
+    assert err and "already exists" in txt
+
+    err, _ = call(writer["token"], "move_file", {"path": "UDC/Q3/SO/kept.txt", "to": "Personal/kept.txt"})
+    assert err
+    err, _ = call(writer["token"], "move_file", {"path": "UDC/Q3/HiddenWrap", "to": "UDC/Q3/RenamedWrap"})
+    assert err and "UDC/Q3/HiddenWrap/secret.txt" in stored
+
+    # 3. files_write alone STILL cannot delete.
+    err, txt = call(writer["token"], "delete_file", {"path": "UDC/Q3/SO/old"})
+    assert err and "files_delete" in txt and "request_access" in txt
+
+    # 4. Ask for temporary files_delete on UDC/** → approve for 1 hour → can delete files & folders inside UDC/,
+    #    but NOT UDC itself, NOT Personal/, and NOT HiddenWrap (which contains a hidden file).
+    err, txt = call(writer["token"], "request_access", {
+        "what": "files_delete", "value": "UDC/**", "reason": "Clean up old UDC folders while reorganising.",
+    })
+    assert not err and "Request sent" in txt
+    props = client.get("/api/proposals", headers=owner).json()
+    req = next(p for p in props if p["path"] == "files_delete:UDC/**")
+    assert client.post(f"/api/requests/{req['id']}/approve", headers=owner, json={"duration": "hour"}).status_code == 200
+
+    err, txt = call(writer["token"], "delete_file", {"path": "store:UDC/Q3/SO/old"})
+    assert not err and "Deleted folder" in txt
+    assert "UDC/Q3/SO/old/a.txt" not in stored and "UDC/Q3/SO/old/b.txt" not in stored
+
+    err, txt = call(writer["token"], "delete_file", {"path": "UDC/Q3/SO/kept.txt"})
+    assert not err and "Deleted file" in txt and "UDC/Q3/SO/kept.txt" not in stored
+
+    # Cannot delete the UDC root folder itself (UDC/** only matches inside UDC/), Personal/, or ancestor of hidden file.
+    err, _ = call(writer["token"], "delete_file", {"path": "UDC"})
+    assert err
+    err, _ = call(writer["token"], "delete_file", {"path": "Personal/private.txt"})
+    assert err and "Personal/private.txt" in stored
+    err, _ = call(writer["token"], "delete_file", {"path": "UDC/Q3/HiddenWrap"})
+    assert err and "UDC/Q3/HiddenWrap/secret.txt" in stored
+
+    # 5. Revoking the temporary elevation immediately blocks delete_file again!
+    elevs = client.get(f"/api/grants/{writer['id']}/elevations", headers=owner).json()
+    assert len(elevs) == 1
+    assert client.delete(f"/api/elevations/{elevs[0]['id']}", headers=owner).status_code == 200
+    err, _ = call(writer["token"], "delete_file", {"path": "UDC/Q3/SO/Teoria/Tema1_Procesos.pdf"})
+    assert err and "UDC/Q3/SO/Teoria/Tema1_Procesos.pdf" in stored
+
+    # 6. Granting files_delete: ['**'] via PATCH allows deleting a top-level folder (OldStuff), then revoking blocks it.
+    assert client.patch(f"/api/grants/{writer['id']}", headers=owner, json={"files_delete": ["**"]}).status_code == 200
+    err, txt = call(writer["token"], "delete_file", {"path": "OldStuff"})
+    assert not err and "OldStuff/junk.txt" not in stored
+    err, _ = call(writer["token"], "delete_file", {"path": "photos/2026/a.jpg"})
+    assert err
+    assert client.patch(f"/api/grants/{writer['id']}", headers=owner, json={"files_delete": []}).status_code == 200
+    err, _ = call(writer["token"], "delete_file", {"path": "Personal/private.txt"})
+    assert err
+
+    # Audit log recorded both moves and deletes.
+    act = client.get("/api/activity", headers=owner, params={"grant": writer["id"]}).json()
+    actions = {a["action"] for a in act}
+    assert {"file_move", "file_delete"} <= actions

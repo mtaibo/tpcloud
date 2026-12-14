@@ -101,10 +101,10 @@ AUDIT_DAYS = 180
 # Columns added after the first release, put on older databases at start.
 TOKEN_COLUMNS = {"kind": "text not null default 'personal'", "expires": "real", "client_id": "text", "family": "text"}
 GRANT_COLUMNS = {"files": "text not null default '[]'", "files_write": "text not null default '[]'",
-                 "repos": "text not null default '[]'",
+                 "files_delete": "text not null default '[]'", "repos": "text not null default '[]'",
                  "deletes": "text not null default '[]'", "albums": "text not null default '[]'",
                  "custody": "integer not null default 0", "grade": "text not null default 'none'"}
-ELEVATION_KINDS = ("allow", "ceiling", "write", "system", "files", "files_write", "repos", "delete", "albums", "grade")
+ELEVATION_KINDS = ("allow", "ceiling", "write", "system", "files", "files_write", "files_delete", "repos", "delete", "albums", "grade")
 
 
 @dataclass
@@ -121,8 +121,10 @@ class Grant:
     share: bool = False
     # Sources: folders of the owner's Store and repos this grant may read (patterns; empty = none).
     files: list[str] = field(default_factory=list)
-    # Folders of the owner's Store this grant may upload files into (patterns; empty = none). Implies read.
+    # Folders of the owner's Store this grant may upload/move/rename files in (patterns; empty = none). Implies read.
     files_write: list[str] = field(default_factory=list)
+    # Folders of the owner's Store this grant may delete files and folders in (patterns; empty = none). Implies write + read.
+    files_delete: list[str] = field(default_factory=list)
     repos: list[str] = field(default_factory=list)
     # Notes it may delete besides inbox captures (patterns; empty = none), given by the owner on request.
     deletes: list[str] = field(default_factory=list)
@@ -162,6 +164,7 @@ def _row_to_grant(r: sqlite3.Row) -> Grant:
         expires=r["expires"], revoked=r["revoked"],
         files=json.loads(r["files"]) if "files" in r.keys() and r["files"] else [],
         files_write=json.loads(r["files_write"]) if "files_write" in r.keys() and r["files_write"] else [],
+        files_delete=json.loads(r["files_delete"]) if "files_delete" in r.keys() and r["files_delete"] else [],
         repos=json.loads(r["repos"]) if "repos" in r.keys() and r["repos"] else [],
         deletes=json.loads(r["deletes"]) if "deletes" in r.keys() and r["deletes"] else [],
         albums=json.loads(r["albums"]) if "albums" in r.keys() and r["albums"] else [],
@@ -227,7 +230,7 @@ class Grants:
                deny: list[str] | None = None, ceiling: str = "normal", write: str = "none",
                system: bool = False, share: bool = False, expires: float | None = None,
                files: list[str] | None = None, files_write: list[str] | None = None,
-               repos: list[str] | None = None,
+               files_delete: list[str] | None = None, repos: list[str] | None = None,
                albums: list[str] | None = None, custody: bool = False, grade: str = "none") -> Grant:
         if ceiling not in CEILINGS:
             raise ValueError(f"ceiling must be one of {CEILINGS}")
@@ -242,15 +245,15 @@ class Grants:
                   allow=check_patterns(allow if allow is not None else ["projects/**"]),
                   deny=check_patterns(deny or []), ceiling=ceiling, write=write, system=system, share=share,
                   files=check_patterns(files or []), files_write=check_patterns(files_write or []),
-                  repos=check_patterns(repos or []),
+                  files_delete=check_patterns(files_delete or []), repos=check_patterns(repos or []),
                   albums=check_albums(albums or []), custody=bool(custody), grade=grade,
                   created=time.time(), expires=expires)
         with self.lock:
             self.db.execute(
-                "insert into grants (id, owner, name, kind, allow, deny, ceiling, write, system, share, created, expires, files, files_write, repos, albums, custody, grade)"
-                " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "insert into grants (id, owner, name, kind, allow, deny, ceiling, write, system, share, created, expires, files, files_write, files_delete, repos, albums, custody, grade)"
+                " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (g.id, owner, g.name, g.kind, json.dumps(g.allow), json.dumps(g.deny), g.ceiling, g.write,
-                 int(g.system), int(g.share), g.created, g.expires, json.dumps(g.files), json.dumps(g.files_write), json.dumps(g.repos), json.dumps(g.albums), int(g.custody), g.grade),
+                 int(g.system), int(g.share), g.created, g.expires, json.dumps(g.files), json.dumps(g.files_write), json.dumps(g.files_delete), json.dumps(g.repos), json.dumps(g.albums), int(g.custody), g.grade),
             )
             self.db.commit()
         return g
@@ -262,7 +265,7 @@ class Grants:
         cols = {}
         if "name" in changes and changes["name"] is not None:
             cols["name"] = str(changes["name"]).strip()[:80] or g.name
-        for key in ("allow", "deny", "files", "files_write", "repos", "deletes"):
+        for key in ("allow", "deny", "files", "files_write", "files_delete", "repos", "deletes"):
             if changes.get(key) is not None:
                 cols[key] = json.dumps(check_patterns(changes[key]))
         if changes.get("albums") is not None:
@@ -408,7 +411,7 @@ class Grants:
             raise KeyError(grant_id)
         if kind not in ELEVATION_KINDS:
             raise ValueError(f"kind must be one of {ELEVATION_KINDS}")
-        if kind in ("allow", "files", "files_write", "repos", "delete"):
+        if kind in ("allow", "files", "files_write", "files_delete", "repos", "delete"):
             value = check_patterns([value])[0]
         elif kind == "albums":
             value = check_albums([value])[0]
@@ -422,6 +425,7 @@ class Grants:
             changes = {"allow": {"allow": g.allow + ([value] if value not in g.allow else [])},
                        "files": {"files": g.files + ([value] if value not in g.files else [])},
                        "files_write": {"files_write": g.files_write + ([value] if value not in g.files_write else [])},
+                       "files_delete": {"files_delete": g.files_delete + ([value] if value not in g.files_delete else [])},
                        "repos": {"repos": g.repos + ([value] if value not in g.repos else [])},
                        "delete": {"deletes": g.deletes + ([value] if value not in g.deletes else [])},
                        "albums": {"albums": g.albums + ([value] if value not in g.albums else [])},
@@ -452,7 +456,7 @@ class Grants:
         for e in self.elevations(g.id):
             if e["kind"] == "allow" and e["value"] not in g.allow:
                 g.allow = g.allow + [e["value"]]
-            elif e["kind"] in ("files", "files_write", "repos", "albums") and e["value"] not in getattr(g, e["kind"]):
+            elif e["kind"] in ("files", "files_write", "files_delete", "repos", "albums") and e["value"] not in getattr(g, e["kind"]):
                 setattr(g, e["kind"], getattr(g, e["kind"]) + [e["value"]])
             elif e["kind"] == "ceiling":
                 g.ceiling = "private"

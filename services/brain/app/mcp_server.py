@@ -49,8 +49,9 @@ repos and `grade:` for Grade subjects/dates/schedule/record), `search` searches 
 and `events` / `host_status` / `request_action` expose live status and owner-approved host/TPHome actions.
 Numbers that recur (a weigh-in, a meal, a gym set) are records attached to a note: `logs` lists the series and
 reads them, `log` adds or corrects an entry. An access given a photo album sees the last 24 hours of photos
-(`photos`) and puts them there (`add_to_album`). An access allowed to upload to Store folders can save files with
-`upload_file` (or HTTP `POST /brain/files/upload` with its Bearer token for larger binaries). The owner's calendars (routine blocks, appointments, Grade
+(`photos`) and puts them there (`add_to_album`). An access allowed to write Store folders can upload, move or
+rename files with `upload_file` and `move_file` (or HTTP `POST /brain/files/upload` with its Bearer token for
+larger binaries), and permanently delete files or folders with `delete_file` when granted delete access. The owner's calendars (routine blocks, appointments, Grade
 exams and classes, any event) are read with `calendar`, created with `save_calendar` and filled or edited with
 `save_event` (and `grade_change` for Grade grades, dates and classes). Look here before answering anything
 about the user or their work.
@@ -600,7 +601,7 @@ def build(brains: Brains) -> MCPServer:
             folders = {l["folder"] for l in links}
             if branch is None and access.grant is not None:
                 # Folders the grant was given by pattern ('UDC/**'), from the part before any wildcard.
-                for pattern in (*access.grant.files, *access.grant.files_write):
+                for pattern in (*access.grant.files, *access.grant.files_write, *access.grant.files_delete):
                     fixed = re.split(r"[*?]", pattern if pattern != "*" else "", 1)[0].strip("/")
                     folders.add(fixed.rsplit("/", 1)[0] if not pattern.endswith(("/**", "/*")) and "*" in pattern else fixed)
             folders = sorted(folders, key=len)
@@ -751,6 +752,51 @@ def build(brains: Brains) -> MCPServer:
                 note = f" (Uploaded, but couldn't record its description: {e})"
         verb = "Replaced" if res["overwritten"] else "Uploaded"
         return f"{verb} `store:{res['path']}` ({size(res['size'])}).{note}"
+
+    @tool(annotations=WRITE)
+    async def move_file(
+        ctx: Context,
+        path: Annotated[str, Field(description="Current file or folder in Store, e.g. 'store:UDC/Q3/SO/Tema1.pdf' or 'store:UDC/Q3/OldFolder'.")],
+        to: Annotated[str, Field(description="New path in Store (folder and/or new name), e.g. 'store:UDC/Q3/SO/Teoria/Tema1_Procesos_Diapositivas.pdf'. Missing parent folders are created automatically.")],
+    ) -> str:
+        """Move or rename a file or folder in the owner's Store (requires upload/write access on both
+        paths; never overwrites an existing target)."""
+        access, brain = access_of(ctx)
+        src_clean, _, _ = clean_store_file_path(path)
+        dst_clean, _, _ = clean_store_file_path(to)
+        hidden = brain.hidden.list(access.owner)
+        if not brain.file_write_allowed(access, src_clean, hidden):
+            top = src_clean.split("/", 1)[0]
+            raise Denied(f"Your access doesn't let you move `store:{src_clean}` "
+                         f"(ask with `request_access(what='files_write', value='{top}/**')`).")
+        if not brain.file_write_allowed(access, dst_clean, hidden):
+            top = dst_clean.split("/", 1)[0]
+            raise Denied(f"Your access doesn't let you write to `store:{dst_clean}` "
+                         f"(ask with `request_access(what='files_write', value='{top}/**')`).")
+        res = await brains.files.move(access.owner, src_clean, dst_clean)
+        brain._log(access, "file_move", [f"store:{res['from']}", f"store:{res['to']}"], res["type"])
+        kind = "folder" if res["type"] == "directory" else "file"
+        return f"Moved {kind} `store:{res['from']}` → `store:{res['to']}`."
+
+    @tool(annotations=DESTRUCTIVE)
+    async def delete_file(
+        ctx: Context,
+        path: Annotated[str, Field(description="File or folder in Store to delete permanently, e.g. 'store:UDC/Q3/SO/old.pdf' or 'store:UDC/Q3/SO/OldFolder'.")],
+    ) -> str:
+        """Permanently delete a file or folder (including everything inside it) from the owner's Store.
+        Store has no git history, so this cannot be undone — only available in folders explicitly granted
+        delete access (ask with `request_access(what='files_delete', value='<folder>/**')`, which the
+        owner can grant temporarily for an hour or a day)."""
+        access, brain = access_of(ctx)
+        clean, _, _ = clean_store_file_path(path)
+        if not brain.file_delete_allowed(access, clean):
+            top = clean.split("/", 1)[0]
+            raise Denied(f"Your access doesn't let you delete `store:{clean}` "
+                         f"(ask with `request_access(what='files_delete', value='{top}/**')`).")
+        res = await brains.files.delete(access.owner, clean)
+        brain._log(access, "file_delete", [f"store:{res['path']}"], res["type"])
+        kind = "folder" if res["type"] == "directory" else "file"
+        return f"Deleted {kind} `store:{res['path']}` permanently from Store."
 
     @tool(annotations=READ)
     def tasks(
@@ -1289,9 +1335,9 @@ def build(brains: Brains) -> MCPServer:
     @tool(annotations=WRITE)
     def request_access(
         ctx: Context,
-        what: Annotated[str, Field(description="What you need: 'branch' (a folder you can't see or write), 'private' (private notes), 'write' (to write more than you may now), 'system' (to change the manual), 'files' (a Store folder to read), 'files_write' (a Store folder to upload files to), 'repo', 'delete' (to delete notes beyond inbox captures), 'album' (to put recent photos in a photo album), or 'grade' (to read or edit Grade).")],
+        what: Annotated[str, Field(description="What you need: 'branch' (a folder you can't see or write), 'private' (private notes), 'write' (to write more than you may now), 'system' (to change the manual), 'files' (a Store folder to read), 'files_write' (a Store folder to upload/move/rename files in), 'files_delete' (a Store folder to delete files and folders in), 'repo', 'delete' (to delete notes beyond inbox captures), 'album' (to put recent photos in a photo album), or 'grade' (to read or edit Grade).")],
         reason: Annotated[str, Field(description="Why, in a sentence or two: the user reads it before deciding.")],
-        value: Annotated[str | None, Field(description="For 'branch': the folder, e.g. 'me/**'. For 'write': append, propose or write. For 'files' or 'files_write': a Store folder, e.g. 'UDC/**'. For 'repo': e.g. 'udc-so'. For 'delete': a note or folder pattern, e.g. 'projects/dotfiles/files/**'. For 'album': its exact name, e.g. 'Comida diaria'. For 'grade': 'read' or 'write'.")] = None,
+        value: Annotated[str | None, Field(description="For 'branch': the folder, e.g. 'me/**'. For 'write': append, propose or write. For 'files', 'files_write' or 'files_delete': a Store folder, e.g. 'UDC/**' (or '**' for all of Store). For 'repo': e.g. 'udc-so'. For 'delete': a note or folder pattern, e.g. 'projects/dotfiles/files/**'. For 'album': its exact name, e.g. 'Comida diaria'. For 'grade': 'read' or 'write'.")] = None,
     ) -> str:
         """Ask the user for a permission your access doesn't have. They decide in the brain's panel
         (for an hour, a day or for good). Only when the task really needs it."""

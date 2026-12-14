@@ -350,6 +350,7 @@ class GrantIn(BaseModel):
     expires: float | None = None
     files: list[str] | None = None
     files_write: list[str] | None = None
+    files_delete: list[str] | None = None
     repos: list[str] | None = None
     albums: list[str] | None = None
     custody: bool = False
@@ -367,6 +368,7 @@ class GrantPatch(BaseModel):
     expires: float | None = Field(default=None)
     files: list[str] | None = None
     files_write: list[str] | None = None
+    files_delete: list[str] | None = None
     repos: list[str] | None = None
     deletes: list[str] | None = None
     albums: list[str] | None = None
@@ -388,7 +390,7 @@ def create_grant(body: GrantIn, access: Access = Depends(owner)):
         g = brains.grants.create(access.owner, body.name, kind=body.kind, allow=body.allow, deny=body.deny,
                                  ceiling=body.ceiling, write=body.write, system=body.system, share=body.share,
                                  expires=body.expires, files=body.files, files_write=body.files_write,
-                                 repos=body.repos, albums=body.albums,
+                                 files_delete=body.files_delete, repos=body.repos, albums=body.albums,
                                  custody=body.custody, grade=body.grade)
     except ValueError as e:
         raise HTTPException(400, str(e))
