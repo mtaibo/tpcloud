@@ -2443,3 +2443,64 @@ def test_grade_permissions_and_request_access(client):
     assert client.post(f"/api/requests/{req['id']}/approve", headers=owner, json={"duration": "hour"}).status_code == 200
     err, txt = call(reader["token"], "grade_change", {"action": "set_date", "params": {"subject": "Algoritmos", "date": f"{d0.isoformat()}T11:00"}})
     assert not err and "Queued in Grade" in txt
+
+
+def test_grade_set_schedule_class_bounds_and_reset_override(client):
+    from datetime import date, timedelta
+    from app import main
+
+    owner = {"cookie": "session=ok"}
+    d0 = date.today()
+    snap = _sample_grade_snapshot(d0, generated_at="2026-12-14T08:00:00Z")
+    state = {"token": "grt_sched_token_1234", "etag": '"v1"', "snapshot": snap}
+    main.brains.grade._transport = _mock_grade_transport(state)
+    client.put("/api/grade", headers=owner, json={"token": state["token"], "url": "https://grade.test"})
+
+    tok = client.post("/api/grants", headers=owner, json={"name": "Alfred", "allow": ["**"], "write": "write", "grade": "write"}).json()["token"]
+
+    def call(name, args):
+        res = rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res.get("isError", False), res["content"][0]["text"]
+
+    # 1. set_schedule narrows the end_date so next week's class (+7d) disappears immediately,
+    #    and widens start_date retroactively so -21d shows the class.
+    retro = d0 - timedelta(days=21)
+    cut_end = d0 + timedelta(days=6)
+    err, out = call("grade_change", {
+        "action": "set_schedule",
+        "params": {"name": "Q3", "start_date": retro.isoformat(), "end_date": cut_end.isoformat()},
+    })
+    assert not err and "Queued in Grade" in out
+    assert state["calls"][-1] == ("set_schedule", {"name": "Q3", "start_date": retro.isoformat(), "end_date": cut_end.isoformat()})
+
+    v_past = client.get("/api/calendar", headers=owner, params={"start": retro.isoformat(), "days": 2}).json()
+    assert any("Algoritmos · Teoría" in e["title"] for e in v_past["days"][retro.isoformat()]["events"])
+    next_wk = (d0 + timedelta(days=7)).isoformat()
+    v_after = client.get("/api/calendar", headers=owner, params={"start": next_wk, "days": 2}).json()
+    assert not any("Algoritmos · Teoría" in e["title"] for e in v_after["days"][next_wk]["events"])
+
+    # 2. add_class with explicit from/until bounds only expands inside [from, until].
+    wd_name = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"][d0.weekday()]
+    err, out = call("grade_change", {
+        "action": "add_class",
+        "params": {
+            "subject": "Sistemas Operativos", "weekday": wd_name,
+            "start": "16:00", "end": "18:00", "room": "L.0.3", "type": "Laboratorio",
+            "from": d0.isoformat(), "until": d0.isoformat(),
+        },
+    })
+    assert not err and "Queued in Grade" in out
+    v_now = client.get("/api/calendar", headers=owner, params={"start": d0.isoformat(), "days": 1}).json()
+    assert any(e["title"] == "Sistemas Operativos · Laboratorio" and e["location"] == "L.0.3" for e in v_now["days"][d0.isoformat()]["events"])
+    v_prev = client.get("/api/calendar", headers=owner, params={"start": retro.isoformat(), "days": 1}).json()
+    assert not any("Sistemas Operativos · Laboratorio" in e["title"] for e in v_prev["days"][retro.isoformat()]["events"])
+
+    # 3. change_class with reset=True clears an override optimistically.
+    #    Extend end_date again so +7d (which has the Aula 4.0 override in the sample snapshot) is visible.
+    err, _ = call("grade_change", {"action": "set_schedule", "params": {"end_date": (d0 + timedelta(days=14)).isoformat()}})
+    assert not err
+    err, _ = call("grade_change", {"action": "change_class", "params": {"subject": "Algoritmos", "date": next_wk, "reset": True}})
+    assert not err
+    v_reset = client.get("/api/calendar", headers=owner, params={"start": next_wk, "days": 1}).json()
+    cls_reset = [e for e in v_reset["days"][next_wk]["events"] if "Algoritmos · Teoría" in e["title"]]
+    assert len(cls_reset) == 1 and cls_reset[0]["start"].endswith("T09:00") and cls_reset[0]["location"] == "Aula 2.1"

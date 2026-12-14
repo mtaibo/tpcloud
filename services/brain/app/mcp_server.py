@@ -978,13 +978,14 @@ def build(brains: Brains) -> MCPServer:
     @tool(annotations=WRITE)
     async def grade_change(
         ctx: Context,
-        action: Annotated[str, Field(description="Action: 'set_grade' (subject, item, value, out_of?, sitting?), 'set_date' (subject, date, item?, sitting?, end?), 'set_notes' (subject, text), 'add_subject' (name, year, term?, credits?, items?), 'add_class' (subject, weekday, start, end, room?, type?), 'change_class' (subject, date, cancelled?, start?, end?, room?, note?), 'remove_class' (subject, weekday?, from?), or 'list_changes'.")],
-        params: Annotated[dict[str, Any] | None, Field(description="Arguments for the Grade action (local times 'YYYY-MM-DDTHH:MM' or 'HH:MM', null clears a grade or date).")] = None,
+        action: Annotated[str, Field(description="Action: 'set_grade' (subject, item, value, out_of?, sitting?), 'set_date' (subject, date, item?, sitting?, end?), 'set_notes' (subject, text), 'add_subject' (name, year, term?, credits?, items?), 'set_schedule' (start_date?, end_date?, name?, free_days?, schedule?, create?), 'add_class' (subject, weekday, start, end, room?, type?, schedule?, from?, until?), 'change_class' (subject, date, cancelled?, reset?, type?, original_start?, start?, end?, room?, note?), 'remove_class' (subject, weekday?, type?, start?, schedule?, from?), or 'list_changes'.")],
+        params: Annotated[dict[str, Any] | None, Field(description="Arguments for the Grade action (local times 'YYYY-MM-DDTHH:MM' or 'HH:MM', dates 'YYYY-MM-DD', null clears a grade or date).")] = None,
     ) -> str:
         """Change Grade through its MCP Worker: enter/clear a grade, set/reschedule/clear an exam or
-        assignment date, edit subject notes, add a subject, or add/change/cancel/remove classes. Changes
-        are validated by Grade, queued for the Grade app (with undo there), and calendar changes show up
-        immediately in the Brain calendar. Use action='list_changes' to see pending/applied changes."""
+        assignment date, edit subject notes, add a subject, configure timetable validity dates/holidays
+        (`set_schedule`), or add/change/cancel/remove classes. Changes are validated by Grade, queued for
+        the Grade app (with undo there), and calendar changes show up immediately in the Brain calendar.
+        Use action='list_changes' to see pending/applied changes."""
         access, brain = access_of(ctx)
         act = (action or "").strip()
         if act == "list_changes":

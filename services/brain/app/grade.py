@@ -33,6 +33,7 @@ WRITE_ACTIONS = (
     "set_date",
     "set_notes",
     "add_subject",
+    "set_schedule",
     "add_class",
     "change_class",
     "remove_class",
@@ -216,6 +217,19 @@ def _active_schedule(snap: dict, on: date | None = None) -> dict | None:
     return schedules[0]
 
 
+def _find_schedule(snap: dict, query: str | None) -> dict | None:
+    schedules = snap.get("schedules") or []
+    q = (query or "").strip()
+    if not q:
+        return _active_schedule(snap)
+    fq = _fold(q)
+    for sc in schedules:
+        if str(sc.get("id") or "").lower() == q.lower() or _fold(sc.get("name") or "") == fq:
+            return sc
+    partial = [sc for sc in schedules if fq in _fold(sc.get("name") or "")]
+    return partial[0] if len(partial) == 1 else None
+
+
 def _leaves(node: dict | None) -> list[dict]:
     if not node:
         return []
@@ -309,6 +323,47 @@ def _apply_pending(snap: dict, pending: list[dict]) -> dict:
                     })
             dates.sort(key=lambda d: (_parse_iso_local_dt(d.get("date")) or datetime.max, d.get("id") or ""))
 
+        elif tool == "set_schedule":
+            create = bool(args.get("create"))
+            sc = None if create else _find_schedule(s, args.get("schedule"))
+            free_days = None
+            if isinstance(args.get("free_days"), list):
+                free_days = [
+                    {
+                        "name": str(f.get("name") or ""),
+                        "start": str(f.get("start") or ""),
+                        "end": str(f.get("end") or f.get("start") or ""),
+                    }
+                    for f in args["free_days"]
+                    if isinstance(f, dict) and f.get("start")
+                ]
+            if sc is None:
+                if not args.get("start_date") or not args.get("end_date"):
+                    continue
+                new_sc = {
+                    "id": f"pending-{op['id']}",
+                    "name": str(args.get("name") or "Horario").strip() or "Horario",
+                    "startDate": str(args["start_date"]),
+                    "endDate": str(args["end_date"]),
+                    "classes": [],
+                    "freeDays": free_days or [],
+                    "overrides": [],
+                    "_pending": True,
+                }
+                schedules.append(new_sc)
+                if not s.get("activeScheduleID"):
+                    s["activeScheduleID"] = new_sc["id"]
+            else:
+                if args.get("name") is not None:
+                    sc["name"] = str(args["name"]).strip()
+                if args.get("start_date"):
+                    sc["startDate"] = str(args["start_date"])
+                if args.get("end_date"):
+                    sc["endDate"] = str(args["end_date"])
+                if free_days is not None:
+                    sc["freeDays"] = free_days
+                sc["_pending"] = True
+
         elif tool == "change_class":
             day_str = str(args.get("date") or "")
             day = _parse_iso_local_date(day_str)
@@ -319,13 +374,19 @@ def _apply_pending(snap: dict, pending: list[dict]) -> dict:
                 continue
             wd = _apple_weekday(day)
             q = _fold(str(args.get("subject") or ""))
+            lbl_q = _fold(str(args.get("type") or "")) if args.get("type") else None
+            orig_sm = _hhmm_to_minutes(args.get("original_start")) if args.get("original_start") else None
             cls = next((c for c in sc.get("classes") or [] if c.get("weekday") == wd and (
                 _fold(c.get("title") or "") == q or q in _fold(c.get("title") or "")
-            )), None)
+            ) and (lbl_q is None or _fold(c.get("label") or "") == lbl_q)
+              and (orig_sm is None or c.get("startMinutes") == orig_sm)), None)
             if not cls:
                 continue
             occ_id = f"{cls['id']}/{day.isoformat()}"
             overrides = sc.setdefault("overrides", [])
+            if args.get("reset") is True:
+                sc["overrides"] = [o for o in overrides if o.get("occurrenceID") != occ_id]
+                continue
             ov = next((o for o in overrides if o.get("occurrenceID") == occ_id), None)
             if ov is None:
                 ov = {"occurrenceID": occ_id, "classTitle": cls.get("title", ""), "day": day.isoformat(),
@@ -346,9 +407,26 @@ def _apply_pending(snap: dict, pending: list[dict]) -> dict:
             ov["_pending"] = True
 
         elif tool == "add_class":
-            sc = _active_schedule(s)
+            sc = _find_schedule(s, args.get("schedule"))
             if not sc:
-                continue
+                from_d = _parse_iso_local_date(args.get("from"))
+                until_d = _parse_iso_local_date(args.get("until"))
+                if from_d or until_d:
+                    d0 = from_d or date.today()
+                    d1 = until_d or (d0 + timedelta(days=120))
+                    sc = {
+                        "id": f"pending-sched-{op['id']}",
+                        "name": "Horario",
+                        "startDate": d0.isoformat(),
+                        "endDate": max(d0, d1).isoformat(),
+                        "classes": [],
+                        "freeDays": [],
+                        "overrides": [],
+                        "_pending": True,
+                    }
+                    schedules.append(sc)
+                else:
+                    continue
             wd = _WEEKDAY_PARSE.get(_fold(str(args.get("weekday") or "")))
             sm = _hhmm_to_minutes(args.get("start"))
             em = _hhmm_to_minutes(args.get("end"))
@@ -366,23 +444,27 @@ def _apply_pending(snap: dict, pending: list[dict]) -> dict:
                 "endMinutes": em,
                 "timeText": f"{_minutes_to_hhmm(sm)} – {_minutes_to_hhmm(em)}",
                 "room": str(args.get("room") or ""),
-                "from": None,
-                "until": None,
+                "from": args.get("from") or None,
+                "until": args.get("until") or None,
                 "_pending": True,
             })
 
         elif tool == "remove_class":
-            sc = _active_schedule(s)
+            sc = _find_schedule(s, args.get("schedule"))
             if not sc:
                 continue
             q = _fold(str(args.get("subject") or ""))
             wd = _WEEKDAY_PARSE.get(_fold(str(args.get("weekday") or ""))) if args.get("weekday") else None
+            lbl_q = _fold(str(args.get("type") or "")) if args.get("type") else None
+            start_m = _hhmm_to_minutes(args.get("start")) if args.get("start") else None
             from_day = _parse_iso_local_date(args.get("from"))
             kept = []
             for c in sc.get("classes") or []:
                 matches_subj = _fold(c.get("title") or "") == q or q in _fold(c.get("title") or "")
                 matches_wd = wd is None or c.get("weekday") == wd
-                if matches_subj and matches_wd:
+                matches_lbl = lbl_q is None or _fold(c.get("label") or "") == lbl_q
+                matches_start = start_m is None or c.get("startMinutes") == start_m
+                if matches_subj and matches_wd and matches_lbl and matches_start:
                     if from_day:
                         c["until"] = (from_day - timedelta(days=1)).isoformat()
                         c["_pending"] = True
@@ -924,6 +1006,8 @@ class Grade:
                 "room": str(ch.get("location") or ""),
                 "type": title.split(" · ", 1)[1].strip() if " · " in title else "",
             }
+            if isinstance(rep, dict) and rep.get("until"):
+                args["until"] = str(rep["until"])
             res = await self.call_write(owner, "add_class", args)
             return {"action": "queued", "summary": res.get("change") or title, "result": res}
 
