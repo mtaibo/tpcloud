@@ -115,6 +115,17 @@
 		reverse_proxy {$TPCLOUD_AUTH_UPSTREAM:auth:8000}
 	}
 
+	# The public login's trip to the local address for its session goes to http://<name>.local/handoff
+	# (the trust page, see (trust)). Browsers that upgrade http to https by themselves (Safari, Chrome
+	# once https has answered there) land here instead: already on https and trusting the host, so
+	# straight to what the trust page would do next. Without this, /handoff fell through to the
+	# signed-in apps: the local login (or the dashboard), and whatever the login was for (an OAuth
+	# consent) was lost.
+	handle /handoff {
+		header Cache-Control "no-store"
+		redir * /auth/handoff/start?{query} 302
+	}
+
 	# The network card apps read before signing in (id, name, addresses, certificate).
 	handle /.well-known/tpcloud {
 		header Cache-Control "no-store"
