@@ -2190,14 +2190,30 @@ def _mock_grade_transport(state: dict):
                     "jsonrpc": "2.0", "id": body.get("id", 1),
                     "result": {"isError": True, "content": [{"type": "text", "text": state["reject_write"]}]},
                 })
+            if args.get("dry_run") is True:
+                return httpx.Response(200, json={
+                    "jsonrpc": "2.0", "id": body.get("id", 1),
+                    "result": {"content": [{"type": "text", "text": json.dumps({
+                        "dryRun": True,
+                        "change": f"{tool}: preview",
+                        "before": {},
+                        "after": {},
+                        "preservedGrades": state.get("preserved_grades", []),
+                        "lostGrades": state.get("lost_grades", []),
+                        "warnings": [],
+                    })}]},
+                })
             op_id = f"op-{len(state['calls'])}"
             summary = f"{tool}: {args.get('subject') or args.get('name', '')}"
+            payload = {
+                "queued": True, "id": op_id, "change": summary,
+                "note": "Grade applies it on next sync.",
+            }
+            if state.get("lost_grades"):
+                payload["lostGrades"] = state["lost_grades"]
             return httpx.Response(200, json={
                 "jsonrpc": "2.0", "id": body.get("id", 1),
-                "result": {"content": [{"type": "text", "text": json.dumps({
-                    "queued": True, "id": op_id, "change": summary,
-                    "note": "Grade applies it on next sync.",
-                })}]},
+                "result": {"content": [{"type": "text", "text": json.dumps(payload)}]},
             })
         return httpx.Response(404)
 
@@ -2504,6 +2520,107 @@ def test_grade_set_schedule_class_bounds_and_reset_override(client):
     v_reset = client.get("/api/calendar", headers=owner, params={"start": next_wk, "days": 1}).json()
     cls_reset = [e for e in v_reset["days"][next_wk]["events"] if "Algoritmos · Teoría" in e["title"]]
     assert len(cls_reset) == 1 and cls_reset[0]["start"].endswith("T09:00") and cls_reset[0]["location"] == "Aula 2.1"
+
+
+def test_grade_evaluation_editing_and_dry_run(client):
+    from datetime import date
+    from app import main
+
+    owner = {"cookie": "session=ok"}
+    d0 = date.today()
+    snap = _sample_grade_snapshot(d0, generated_at="2026-12-15T08:00:00Z")
+    # Attach stable IDs and recovery rule to Algoritmos evaluation nodes.
+    alg = snap["courses"][0]["subjects"][0]
+    alg["ordinary"]["evaluation"] = {
+        "id": "root",
+        "kind": "group",
+        "name": "Algoritmos",
+        "combination": "weightedAverage",
+        "children": [
+            {
+                "id": "grp-controles",
+                "kind": "group",
+                "name": "Controles",
+                "weight": 0.4,
+                "combination": "weightedAverage",
+                "recovery": "Se guarda para extraordinaria (mejorable)",
+                "children": [
+                    {"id": "item-c1", "kind": "grade", "name": "Control 1", "weight": 0.5,
+                     "grade": {"value": 7.5, "outOf": 10, "normalized": 7.5, "carriedOver": False, "locked": False}},
+                    {"id": "item-c2", "kind": "grade", "name": "Control 2", "weight": 0.5,
+                     "grade": {"value": 6.0, "outOf": 10, "normalized": 6.0, "carriedOver": False, "locked": False}},
+                ],
+            },
+            {"id": "item-exam", "kind": "grade", "name": "Examen final", "weight": 0.6, "isFinalExam": True},
+        ],
+    }
+
+    state = {
+        "token": "grt_eval_token_1234",
+        "etag": '"v1"',
+        "snapshot": snap,
+        "preserved_grades": [{"id": "item-c1", "from": "Control 1", "to": "Prueba 1", "value": 7.5, "outOf": 10}],
+        "lost_grades": [{"id": "item-c2", "name": "Control 2", "value": 6.0, "outOf": 10}],
+    }
+    main.brains.grade._transport = _mock_grade_transport(state)
+    client.put("/api/grade", headers=owner, json={"token": state["token"], "url": "https://grade.test"})
+
+    tok = client.post("/api/grants", headers=owner, json={"name": "Alfred", "allow": ["**"], "write": "write", "grade": "write"}).json()["token"]
+
+    def call(name, args):
+        res = rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res.get("isError", False), res["content"][0]["text"]
+
+    # 1. open('grade:Algoritmos') shows snapshot timestamp, stable item/group IDs, and recovery rules.
+    err, txt = call("open", {"path": "grade:Algoritmos"})
+    assert not err
+    assert "snapshot: 2026-12-15T08:00:00Z" in txt
+    assert "`grp-controles`" in txt and "`item-c1`" in txt
+    assert "recovery: Se guarda para extraordinaria (mejorable)" in txt
+
+    # 2. update_item forwards explicit None for minimum/recovery/absorbed_by so rules can be cleared.
+    err, out = call("grade_change", {
+        "action": "update_item",
+        "params": {
+            "subject": "Algoritmos",
+            "item": "item-c1",
+            "name": "Prueba 1",
+            "minimum": None,
+            "recovery": None,
+            "absorbed_by": None,
+        },
+    })
+    assert not err and "Queued in Grade" in out
+    tool, forwarded = state["calls"][-1]
+    assert tool == "update_item"
+    assert forwarded["minimum"] is None and forwarded["recovery"] is None and forwarded["absorbed_by"] is None
+
+    # 3. dry_run=True returns preview, does NOT queue pending, and does NOT log a write.
+    pending_before = client.get("/api/grade", headers=owner).json()["pending_count"]
+    err, preview = call("grade_change", {
+        "action": "set_evaluation",
+        "params": {
+            "subject": "Algoritmos",
+            "dry_run": True,
+            "evaluation": {"kind": "grade", "name": "Examen único"},
+        },
+    })
+    assert not err and "Grade preview (dry run)" in preview and '"dryRun": true' in preview and "Control 2" in preview
+    assert client.get("/api/grade", headers=owner).json()["pending_count"] == pending_before
+
+    # 4. add_item and remove_item work and report lostGrades when present.
+    err, out = call("grade_change", {
+        "action": "add_item",
+        "params": {"subject": "Algoritmos", "parent": "grp-controles", "item": {"kind": "grade", "name": "Control 3"}, "rebalance": True},
+    })
+    assert not err and "Queued in Grade" in out and state["calls"][-1][0] == "add_item"
+
+    err, out = call("grade_change", {
+        "action": "remove_item",
+        "params": {"subject": "Algoritmos", "item": "item-c2", "rebalance": True},
+    })
+    assert not err and "Queued in Grade" in out and "Lost grades: Control 2 (6.0/10)" in out
+    assert state["calls"][-1][0] == "remove_item"
 
 
 def _fake_store(monkeypatch, main, initial: dict[str, bytes] | None = None, dirs: set[str] | None = None):

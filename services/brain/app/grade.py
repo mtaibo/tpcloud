@@ -33,6 +33,10 @@ WRITE_ACTIONS = (
     "set_date",
     "set_notes",
     "add_subject",
+    "update_item",
+    "add_item",
+    "remove_item",
+    "set_evaluation",
     "set_schedule",
     "add_class",
     "change_class",
@@ -883,7 +887,10 @@ class Grade:
         r = self._row(owner)
         if r is None:
             raise GradeError("Grade isn't connected yet. Paste your Grade personal token in Brain → Connections → Grade.")
-        clean_args = {k: v for k, v in (args or {}).items() if v is not None or k in ("value", "date")}
+        clean_args = {
+            k: v for k, v in (args or {}).items()
+            if v is not None or k in ("value", "date", "minimum", "recovery", "absorbed_by")
+        }
         payload = {
             "jsonrpc": "2.0",
             "id": 1,
@@ -1480,10 +1487,11 @@ class Grade:
             avail = ", ".join(f"`grade:{s['name']}`" for s in _all_subjects(snap))
             raise GradeError(f"Subject '{query}' not found in Grade. Available: {avail or 'none'}.")
 
+        gen = f" · snapshot: {snap['generatedAt']}" if snap.get("generatedAt") else ""
         out = [
             f"# {match['name']}  (`grade:{match['name']}`)",
             f"{match.get('yearLabel', '')} · {match.get('termLabel', '')} · {_fmt_num(match.get('ectsCredits'))} ECTS · "
-            f"active: {match.get('activeSession', 'ordinary')}",
+            f"active: {match.get('activeSession', 'ordinary')}{gen}",
             "",
         ]
         if banner:
@@ -1541,13 +1549,21 @@ def _active_sitting(subject: dict) -> dict:
 def _fmt_eval_node(node: dict, depth: int) -> list[str]:
     indent = "  " * depth
     name = node.get("name") or node.get("kind") or "Item"
+    node_id = f" `{node['id']}`" if node.get("id") else ""
     bits: list[str] = []
+    if node.get("variable"):
+        bits.append(f"var {node['variable']}")
     w = node.get("weight")
     if w is not None:
         pct = w * 100 if w <= 1.0001 else w
         bits.append(f"{_fmt_num(pct)}%")
+    if node.get("combination"):
+        bits.append(str(node["combination"]))
     if node.get("isFinalExam"):
         bits.append("final exam")
+    scale_max = node.get("scaleMax")
+    if scale_max is not None and scale_max != 10:
+        bits.append(f"/{_fmt_num(scale_max)}")
     g = node.get("grade")
     if isinstance(g, dict):
         bits.append(f"**{_fmt_num(g.get('value'))}/{_fmt_num(g.get('outOf'))}**")
@@ -1561,6 +1577,8 @@ def _fmt_eval_node(node: dict, depth: int) -> list[str]:
             bits.append(f"date {dt.strftime('%Y-%m-%d %H:%M')}")
     if node.get("minimum"):
         bits.append(f"min {node['minimum']}")
+    if node.get("recovery"):
+        bits.append(f"recovery: {node['recovery']}")
     if node.get("absorbedBy"):
         bits.append(f"absorbed by {node['absorbedBy']}")
     if node.get("expression"):
@@ -1568,7 +1586,7 @@ def _fmt_eval_node(node: dict, depth: int) -> list[str]:
     if node.get("parentCap") is not None:
         bits.append(f"cap {_fmt_num(node['parentCap'])}")
     suffix = f" ({', '.join(bits)})" if bits else ""
-    lines = [f"{indent}- {name}{suffix}"]
+    lines = [f"{indent}- {name}{node_id}{suffix}"]
     for ch in node.get("children") or []:
         lines.extend(_fmt_eval_node(ch, depth + 1))
     return lines
