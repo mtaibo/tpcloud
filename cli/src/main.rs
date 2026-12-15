@@ -330,6 +330,13 @@ enum BrainAction {
         #[arg(long)]
         to: Option<std::path::PathBuf>,
     },
+    /// Save Store files or a whole folder here, with this computer's brain access (what its AIs may read).
+    Download {
+        /// The file or folder in Store, e.g. 'UDC/Q3/SO' or 'store:UDC/Q3/SO/Teoria/Tema1.pdf'.
+        path: String,
+        /// Where to put them (the current folder when left out). A folder's contents go inside, keeping its layout.
+        to: Option<std::path::PathBuf>,
+    },
     /// The brain as an MCP server over stdio, for AI tools on this computer (what `install` connects them to).
     Mcp,
     /// The old name of `install`.
@@ -465,6 +472,7 @@ fn run() -> Result<()> {
             Some(BrainAction::Revoke { grant }) => client::brain::revoke(&grant),
             Some(BrainAction::Import { bundle }) => client::brain::import(&bundle),
             Some(BrainAction::Sync { to }) => client::brain::sync(to.as_deref()),
+            Some(BrainAction::Download { path, to }) => client::brain::download(&path, to.as_deref()),
             Some(BrainAction::Mcp) => client::brain::mcp(),
             Some(BrainAction::SetupAgents { no_copy }) => client::brain::setup_agents(!no_copy),
         },

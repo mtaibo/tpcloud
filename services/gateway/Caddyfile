@@ -219,8 +219,8 @@
 		}
 	}
 
-	# Brain, the second brain. /brain/mcp is where AIs connect and /brain/files/upload and
-	# /brain/files/download are where they upload and download binary files in Store: they skip the
+	# Brain, the second brain. /brain/mcp is where AIs connect and /brain/files/upload, /list and
+	# /download are where they upload, list and download binary files in Store: they skip the
 	# session check because AI clients bring their own grant token (or OAuth access token), which
 	# brain-api checks on every request (the owner's session is never accepted there, so secret
 	# notes can't reach an AI). So do the OAuth endpoints apps call from their servers (metadata,
@@ -230,7 +230,7 @@
 	redir /brain /brain/ 308
 	handle /brain/* {
 		route {
-			@brain_public path /brain/mcp /brain/mcp/* /brain/files/upload /brain/files/download /brain/oauth/token /brain/oauth/register /brain/oauth/revoke /brain/.well-known/* /brain/cal/* /brain/escrow/*
+			@brain_public path /brain/mcp /brain/mcp/* /brain/files/upload /brain/files/download /brain/files/list /brain/oauth/token /brain/oauth/register /brain/oauth/revoke /brain/.well-known/* /brain/cal/* /brain/escrow/*
 			handle @brain_public {
 				uri strip_prefix /brain
 				header Cache-Control "no-store"

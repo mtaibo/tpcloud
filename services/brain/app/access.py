@@ -180,7 +180,7 @@ class Access:
         system = " You may edit the manual (`manual/`)." if g.system else ""
         files = (" Files: those of the branches you can see (each has `Brain/<branch>` in Store, plus any folder it's given)"
                  + (f", and {', '.join(g.files)}." if g.files else ".")
-                 + " Raw binaries: `download_file` (up to 10 MB) or HTTP `GET /brain/files/download` with your token (up to 50 MB).")
+                 + " Raw binaries: `tpcloud brain download '<store path>' <local folder>` on a computer with the TPCloud CLI (files or whole folders, up to 50 MB each), `download_file` (up to 10 MB) or HTTP `GET /brain/files/download` with your token (up to 50 MB).")
         if g.files_write:
             files += (f" You may upload and move/rename Store files in: {', '.join(g.files_write)} "
                       "(`upload_file`, `move_file`, or HTTP `POST /brain/files/upload` with your token for larger binaries).")

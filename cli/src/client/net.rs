@@ -422,6 +422,50 @@ impl Remote {
         Ok(())
     }
 
+    /// Like `download_to`, but hashing as it streams: when the server names the file's SHA-256
+    /// (`X-SHA256`), a mismatch leaves nothing under `dest`. Gives the size and the hash.
+    pub fn download_checked(&self, path: &str, dest: &std::path::Path) -> Result<(u64, String)> {
+        use std::io::{Read, Write};
+        let res = Self::finish(self.request("GET", path).timeout(Duration::from_secs(24 * 3600)).call())?;
+        let expected = res.header("x-sha256").map(|h| h.trim().to_lowercase());
+        let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let part = dest.with_file_name(format!(".{name}.tpcloud-part"));
+        let result = (|| -> Result<(u64, String)> {
+            let mut out = std::fs::File::create(&part)?;
+            let mut reader = res.into_reader();
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; 1 << 16];
+            let mut total = 0u64;
+            loop {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                out.write_all(&buf[..n])?;
+                total += n as u64;
+            }
+            out.sync_all()?;
+            let got: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            if let Some(want) = &expected {
+                if *want != got {
+                    bail!("the copy doesn't match the server's (SHA-256 {got}, expected {want})");
+                }
+            }
+            Ok((total, got))
+        })();
+        match result {
+            Ok(done) => {
+                std::fs::rename(&part, dest)?;
+                Ok(done)
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&part);
+                Err(err)
+            }
+        }
+    }
+
     /// One file sent as a multipart form, streamed from disk (its size is known, so no chunks).
     pub fn upload_file(&self, path: &str, field: &str, file: &std::path::Path) -> Result<Value> {
         self.post_multipart(path, &[], field, file)

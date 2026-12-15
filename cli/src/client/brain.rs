@@ -264,6 +264,83 @@ pub fn sync_quietly() {
     }
 }
 
+/// `tpcloud brain download <store path> [folder]`: Store files saved here, with this computer's
+/// brain access (the same one its AIs use, so the same folders and the same audit), never asking
+/// for a token. A folder comes down whole, keeping its layout, into `folder` (here when left out);
+/// a file lands in it by its name. Every file is checked against the server's SHA-256.
+pub fn download(path: &str, to: Option<&Path>) -> Result<()> {
+    let cfg = load_config();
+    let Some(token) = cfg["token"].as_str().map(str::to_string) else {
+        bail!("this computer has no brain access yet: `tpcloud brain install`")
+    };
+    let (mut remote, _) = connect()?;
+    remote.token = Some(token);
+    let access_error = |e: anyhow::Error| {
+        if e.to_string().contains("signed out") {
+            anyhow::anyhow!("this computer's brain access doesn't work any more: `tpcloud brain install`")
+        } else {
+            brain_error(e)
+        }
+    };
+    let listing = remote
+        .get(&format!("/brain/files/list?path={}", super::net::query_value(path)))
+        .map_err(access_error)?;
+    let folder = match to {
+        Some(p) if p.is_absolute() => p.to_path_buf(),
+        Some(p) => std::env::current_dir()?.join(p),
+        None => std::env::current_dir()?,
+    };
+    let max = listing["max_size"].as_u64().unwrap_or(u64::MAX);
+    let files = listing["files"].as_array().cloned().unwrap_or_default();
+    if files.is_empty() {
+        ui::done(&format!("Nothing to download in store:{} (or nothing your access can read).", listing["path"].as_str().unwrap_or(path)));
+        return Ok(());
+    }
+    let (mut saved, mut bytes, mut failed) = (0usize, 0u64, Vec::new());
+    for f in &files {
+        let (Some(store), Some(rel)) = (f["path"].as_str(), f["rel"].as_str()) else { continue };
+        if rel.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+            failed.push(format!("{store}: unsafe path"));
+            continue;
+        }
+        if f["size"].as_u64().is_some_and(|s| s > max) {
+            failed.push(format!("{store}: too big ({} MB, max {} MB)", f["size"].as_u64().unwrap_or(0) >> 20, max >> 20));
+            continue;
+        }
+        let dest = folder.join(rel);
+        let result = std::fs::create_dir_all(dest.parent().unwrap_or(&folder)).map_err(anyhow::Error::from).and_then(|_| {
+            remote.download_checked(&format!("/brain/files/download?path={}", super::net::query_value(store)), &dest)
+        });
+        match result {
+            Ok((size, sha)) => {
+                saved += 1;
+                bytes += size;
+                println!("  {} {}  {}", ui::dim(&format!("{:>9}", human(size))), dest.display(), ui::dim(&sha[..12]));
+            }
+            Err(e) => failed.push(format!("{store}: {}", access_error(e))),
+        }
+    }
+    if listing["truncated"] == true {
+        failed.push("the folder has more files than one download takes: download its subfolders one by one".into());
+    }
+    ui::done(&format!("{saved} of {} files saved to {} ({}), SHA-256 checked.", files.len(), folder.display(), human(bytes)));
+    if !failed.is_empty() {
+        for f in &failed {
+            eprintln!("  {f}");
+        }
+        bail!("{} couldn't be downloaded", if failed.len() == 1 { "1 file".to_string() } else { format!("{} files", failed.len()) });
+    }
+    Ok(())
+}
+
+fn human(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{:.0} KB", b as f64 / 1024.0),
+        b => format!("{b} B"),
+    }
+}
+
 /// `tpcloud brain mcp`: the brain as an MCP server over stdio, for local tools (Claude Code,
 /// Codex, Gemini CLI, local models). Each message goes to the network's /brain/mcp with this
 /// computer's grant token (made by `setup-agents`), so the AI gets that grant's access.

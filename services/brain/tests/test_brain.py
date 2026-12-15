@@ -3233,3 +3233,48 @@ def test_store_download_http_endpoint(client, monkeypatch):
     monkeypatch.setattr(main.brains.files, "_entry", _entry_no_size)
     r_stream_over = client.get("/files/download", headers=auth, params={"path": "UDC/Q3/over.bin"})
     assert r_stream_over.status_code == 413
+
+
+def test_store_list_http_endpoint(client, monkeypatch):
+    import app.main as main
+
+    owner = {"cookie": "session=ok"}
+    _fake_store(
+        monkeypatch,
+        main,
+        initial={
+            "UDC/Q3/DS/Teoria/Tema1.pdf": b"%PDF t1",
+            "UDC/Q3/DS/Teoria/Tema6_Patrones.pdf": b"%PDF t6",
+            "UDC/Q3/DS/Ejercicios/E11.java": b"class E11 {}",
+            "UDC/Q3/DS/Secret/hidden.pdf": b"nope",
+            "UDC/Q3/SO/p1.pdf": b"so",
+            "Personal/private.pdf": b"mine",
+        },
+    )
+    assert client.put("/api/files/hidden", headers=owner, json={"path": "UDC/Q3/DS/Secret", "hidden": True}).status_code == 200
+    ro = client.post("/api/grants", headers=owner, json={"name": "Reader", "files": ["UDC/**"]}).json()
+    auth = {"Authorization": f"Bearer {ro['token']}"}
+
+    # No / bad token → 401; outside the grant → 403; nothing given or traversal → 400; missing → 404.
+    assert client.get("/files/list", params={"path": "UDC/Q3/DS"}).status_code == 401
+    assert client.get("/files/list", headers=owner, params={"path": "UDC/Q3/DS"}).status_code == 401
+    assert client.get("/files/list", headers=auth, params={"path": "Personal"}).status_code == 403
+    assert client.get("/files/list", headers=auth, params={"path": ""}).status_code == 400
+    assert client.get("/files/list", headers=auth, params={"path": "UDC/../Personal"}).status_code == 400
+    assert client.get("/files/list", headers=auth, params={"path": "UDC/Q3/Nope"}).status_code == 404
+
+    # A folder: every file below it, recursively, with its path inside the folder; hidden ones left out.
+    r = client.get("/files/list", headers=auth, params={"path": "store:UDC/Q3/DS/"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["type"] == "folder" and body["path"] == "UDC/Q3/DS" and not body["truncated"]
+    rels = sorted(f["rel"] for f in body["files"])
+    assert rels == ["Ejercicios/E11.java", "Teoria/Tema1.pdf", "Teoria/Tema6_Patrones.pdf"]
+    assert all(f["path"] == "UDC/Q3/DS/" + f["rel"] for f in body["files"])
+    assert next(f for f in body["files"] if f["rel"] == "Teoria/Tema1.pdf")["size"] == len(b"%PDF t1")
+
+    # A single file.
+    r = client.get("/files/list", headers=auth, params={"path": "UDC/Q3/SO/p1.pdf"})
+    assert r.status_code == 200 and r.json()["type"] == "file"
+    assert r.json()["files"] == [{"path": "UDC/Q3/SO/p1.pdf", "rel": "p1.pdf", "size": 2, "modified": r.json()["files"][0]["modified"]}]
+    assert client.get("/files/list", headers=auth, params={"path": "UDC/Q3/DS/Secret/hidden.pdf"}).status_code == 403

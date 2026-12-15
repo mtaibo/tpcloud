@@ -61,8 +61,9 @@ Numbers that recur (a weigh-in, a meal, a gym set) are records attached to a not
 reads them, `log` adds or corrects an entry. An access given a photo album sees the last 24 hours of photos
 (`photos`) and puts them there (`add_to_album`). An access allowed to read Store folders can download raw
 binary files (e.g. PDFs with figures, archives, office docs) with `download_file` (up to 10 MB decoded) or
-HTTP `GET /brain/files/download?path=...` with its Bearer token (up to 50 MB). An access allowed to write
-Store folders can upload, move or rename files with `upload_file` and `move_file` (or HTTP
+HTTP `GET /brain/files/download?path=...` with its Bearer token (up to 50 MB); on a computer with the
+TPCloud CLI, `tpcloud brain download '<store path>' <local folder>` saves files or whole folders to disk
+(up to 50 MB each, SHA-256 checked, no token to handle). An access allowed to write Store folders can upload, move or rename files with `upload_file` and `move_file` (or HTTP
 `POST /brain/files/upload` with its Bearer token for larger binaries), and permanently delete files or
 folders with `delete_file` when granted delete access. The owner's calendars (routine blocks, appointments, Grade
 exams and classes, any event) are read with `calendar`, created with `save_calendar` and filled or edited with
@@ -503,7 +504,8 @@ def build(brains: Brains) -> MCPServer:
         text, facts = await brains.files.read(access.owner, path)
         if text is None:
             return (f"{about}\nIt isn't a photo, a text file or a PDF, so it can't be read as text here. "
-                    "Use `download_file` (up to 10 MB) or HTTP `GET /brain/files/download?path=...` "
+                    "Use `download_file` (up to 10 MB), `tpcloud brain download '<store path>' <local folder>` "
+                    "on a computer with the TPCloud CLI, or HTTP `GET /brain/files/download?path=...` "
                     "(up to 50 MB) to download the raw bytes.")
         limit = 20000
         part = text[start:start + limit]
@@ -732,8 +734,9 @@ def build(brains: Brains) -> MCPServer:
         """Download a file's exact raw bytes from the owner's Store as base64 (up to 10 MB decoded),
         along with its size, MIME type and SHA-256 hash. Use this instead of `open` when you need
         the unmodified binary (e.g. a PDF with figures/diagrams, an archive or an office document).
-        For larger binaries (up to 50 MB), or from scripts/shell so binary bytes don't travel
-        through the model, use HTTP `GET /brain/files/download?path=...` with your Bearer token."""
+        To save files or whole folders to disk (up to 50 MB each) without the bytes travelling
+        through the model, run `tpcloud brain download '<store path>' <local folder>` on a computer
+        with the TPCloud CLI; otherwise HTTP `GET /brain/files/download?path=...` with your Bearer token."""
         access, brain = access_of(ctx)
         clean, _, _ = clean_store_file_path(path)
         if not brain.file_allowed(access, clean, is_dir=False):
@@ -746,7 +749,8 @@ def build(brains: Brains) -> MCPServer:
             actual = f"{size(e.size)}; " if e.size is not None else ""
             raise BrainError(
                 f"File is too big for `download_file` ({actual}max {fmt_limit(MAX_MCP_DOWNLOAD)}). "
-                "Use HTTP `GET /brain/files/download?path=...` with your Bearer token "
+                f"On a computer with the TPCloud CLI, run `tpcloud brain download 'store:{clean}' <local folder>`; "
+                "otherwise HTTP `GET /brain/files/download?path=...` with your Bearer token "
                 f"(up to {fmt_limit(MAX_DOWNLOAD)})."
             ) from None
         brain._log(access, "file_download", [f"store:{info['path']}"], f"{info['size']} B")

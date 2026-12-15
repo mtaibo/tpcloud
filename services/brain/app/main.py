@@ -938,6 +938,64 @@ async def grant_download_file(
     return Response(content=data, media_type=info["mime_type"], headers=headers)
 
 
+MAX_LIST_FILES = 5000
+
+
+@app.get("/files/list")
+async def grant_list_files(
+    request: Request,
+    path: str = Query(default=""),
+):
+    """Every file a Brain grant may download under a Store path, with a Bearer token: the folder's
+    tree walked all the way down (or the file itself), each with its path inside the folder. What
+    `tpcloud brain download` fetches; hidden files and folders the grant can't read are left out."""
+    access, brain = await _grant_access(request)
+    raw = (path or "").strip()
+    raw = raw[len("store:"):] if raw.startswith("store:") else raw
+    if not raw.strip("/"):
+        raise HTTPException(400, "Give a Store file or folder, e.g. 'UDC/Q3/SO'.")
+    clean, folder, name = clean_store_file_path(raw)
+    links = brain.branch_folders(access)
+    hidden = brain.hidden.list(access.owner)
+    if not (brain.file_allowed(access, clean, False, links, hidden) or brain.file_allowed(access, clean, True, links, hidden)):
+        top = clean.split("/", 1)[0]
+        raise Denied(f"Your access doesn't let you read `store:{clean}` "
+                     f"(ask with `request_access(what='files', value='{top}/**')`).")
+    entry = next((e for e in await brains.files.list(access.owner, folder) if e["name"] == name), None)
+    if entry is None:
+        raise HTTPException(404, f"Not found: `store:{clean}`.")
+    files: list[dict] = []
+    truncated = False
+    if entry["type"] != "directory":
+        if not brain.file_allowed(access, clean, False, links, hidden):
+            raise Denied(f"Your access doesn't let you read `store:{clean}`.")
+        files.append({"path": clean, "rel": name, "size": entry.get("size"), "modified": entry.get("modified")})
+    else:
+        todo = [clean]
+        while todo:
+            current = todo.pop(0)
+            try:
+                entries = await brains.files.list(access.owner, current)
+            except SourceError:
+                continue
+            for e in entries:
+                if str(e["name"]).startswith("."):
+                    continue
+                is_dir = e["type"] == "directory"
+                if not brain.file_allowed(access, e["path"], is_dir, links, hidden):
+                    continue
+                if is_dir:
+                    todo.append(e["path"])
+                elif len(files) >= MAX_LIST_FILES:
+                    truncated = True
+                else:
+                    files.append({"path": e["path"], "rel": e["path"][len(clean) + 1:],
+                                  "size": e.get("size"), "modified": e.get("modified")})
+    brain._log(access, "files_list", [f"store:{clean}"], f"{len(files)} files")
+    return {"path": clean, "type": "folder" if entry["type"] == "directory" else "file",
+            "files": files, "truncated": truncated, "max_size": MAX_DOWNLOAD}
+
+
 # ── share links (public) and their management ──
 
 @app.get("/b/{token}", response_class=PlainTextResponse)
