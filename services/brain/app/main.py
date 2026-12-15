@@ -17,7 +17,7 @@ import time
 import urllib.parse
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from . import branchfiles as BF, host, mcp_server, orchestrator, owners
@@ -27,7 +27,7 @@ from .auth import get_current_user
 from .brain import Brains, BrainError, Conflict, Denied, NotFound, _is_task_inbox, _is_task_row, _UNSET
 from .grade import GRADE_CAL_ID, GradeError
 from .oauth import OAuth, OAuthError
-from .sources import MAX_UPLOAD, SourceConflict, SourceError, clean_store_file_path
+from .sources import MAX_DOWNLOAD, MAX_UPLOAD, SourceConflict, SourceError, SourceTooBig, clean_store_file_path
 from .vault import VaultError
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
@@ -87,10 +87,10 @@ async def oauth_error(request: Request, exc: OAuthError):
 async def source_error(request: Request, exc: SourceError):
     if isinstance(exc, SourceConflict):
         status = 409
+    elif isinstance(exc, SourceTooBig) or "too big" in str(exc).lower():
+        status = 413
     elif str(exc).startswith(("Not found", "No ")):
         status = 404
-    elif "too big" in str(exc).lower():
-        status = 413
     else:
         status = 400
     return JSONResponse({"detail": str(exc)}, status_code=status)
@@ -795,7 +795,7 @@ def set_branch_folder(body: FolderIn, access: Access = Depends(owner)):
     return brain_of(access).link_folder(access, body.branch, body.folder, body.linked).__dict__
 
 
-# ── AI binary upload to Store (grant-authenticated, bypasses gateway session like /mcp) ──
+# ── AI binary transfer to/from Store (grant-authenticated, bypasses gateway session like /mcp) ──
 
 async def _grant_access(request: Request) -> tuple[Access, object]:
     auth = request.headers.get("authorization", "")
@@ -905,6 +905,37 @@ async def grant_upload_file(
     if describe_error:
         out["describe_error"] = describe_error
     return out
+
+
+@app.get("/files/download")
+async def grant_download_file(
+    request: Request,
+    path: str = Query(default=""),
+):
+    """Download a binary file from the owner's Store using a Brain grant Bearer token.
+
+    Returns the raw file bytes with `Content-Type`, `Content-Disposition`, `Content-Length`
+    and `X-SHA256` headers. Scoped by the grant's readable Store folders (`files`, `files_write`,
+    `files_delete`, or linked branch folders; never hidden files) and capped at MAX_DOWNLOAD (50 MB).
+    """
+    access, brain = await _grant_access(request)
+    clean, _, _ = clean_store_file_path(path)
+    if not brain.file_allowed(access, clean, is_dir=False):
+        top = clean.split("/", 1)[0]
+        raise Denied(f"Your access doesn't let you read `store:{clean}` "
+                     f"(ask with `request_access(what='files', value='{top}/**')`).")
+    data, info = await brains.files.download(access.owner, clean, max_bytes=MAX_DOWNLOAD)
+    brain._log(access, "file_download", [f"store:{info['path']}"], f"{info['size']} B")
+    ascii_name = info["name"].encode("ascii", "replace").decode("ascii").replace('"', "_")
+    utf8_name = urllib.parse.quote(info["name"])
+    headers = {
+        "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name}',
+        "Content-Length": str(info["size"]),
+        "X-SHA256": info["sha256"],
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    }
+    return Response(content=data, media_type=info["mime_type"], headers=headers)
 
 
 # ── share links (public) and their management ──

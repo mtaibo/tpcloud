@@ -219,18 +219,18 @@
 		}
 	}
 
-	# Brain, the second brain. /brain/mcp is where AIs connect and /brain/files/upload is where
-	# they upload binary files to Store: both skip the session check because AI clients bring their
-	# own grant token (or OAuth access token), which brain-api checks on every request (the owner's
-	# session is never accepted there, so secret notes can't reach an AI). So do the OAuth endpoints
-	# apps call from their servers (metadata, registration, tokens), and calendar feeds
-	# (/brain/cal/<token>.ics: calendar apps can't sign in, the private link is the key), and custody
-	# deposit links (/brain/escrow/d/<token>, used once by someone else). /brain/oauth/authorize, the
-	# API and the panel need a session.
+	# Brain, the second brain. /brain/mcp is where AIs connect and /brain/files/upload and
+	# /brain/files/download are where they upload and download binary files in Store: they skip the
+	# session check because AI clients bring their own grant token (or OAuth access token), which
+	# brain-api checks on every request (the owner's session is never accepted there, so secret
+	# notes can't reach an AI). So do the OAuth endpoints apps call from their servers (metadata,
+	# registration, tokens), and calendar feeds (/brain/cal/<token>.ics: calendar apps can't sign
+	# in, the private link is the key), and custody deposit links (/brain/escrow/d/<token>, used
+	# once by someone else). /brain/oauth/authorize, the API and the panel need a session.
 	redir /brain /brain/ 308
 	handle /brain/* {
 		route {
-			@brain_public path /brain/mcp /brain/mcp/* /brain/files/upload /brain/oauth/token /brain/oauth/register /brain/oauth/revoke /brain/.well-known/* /brain/cal/* /brain/escrow/*
+			@brain_public path /brain/mcp /brain/mcp/* /brain/files/upload /brain/files/download /brain/oauth/token /brain/oauth/register /brain/oauth/revoke /brain/.well-known/* /brain/cal/* /brain/escrow/*
 			handle @brain_public {
 				uri strip_prefix /brain
 				header Cache-Control "no-store"

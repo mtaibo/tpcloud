@@ -35,7 +35,17 @@ from .brain import _UNSET as _UNSET_ARG, Brains, BrainError, Conflict, Denied
 from . import branchfiles as BF
 from . import records as R
 from .grade import GradeError, WRITE_ACTIONS as GRADE_WRITE_ACTIONS
-from .sources import IMAGE_EXT, MAX_MCP_UPLOAD, VIDEO_EXT, SourceError, clean_store_file_path
+from .sources import (
+    IMAGE_EXT,
+    MAX_DOWNLOAD,
+    MAX_MCP_DOWNLOAD,
+    MAX_MCP_UPLOAD,
+    VIDEO_EXT,
+    SourceError,
+    SourceTooBig,
+    clean_store_file_path,
+    fmt_limit,
+)
 from .vault import VaultError
 
 INSTRUCTIONS = """This server is the user's second brain: one place with their context (who they are, how they
@@ -49,9 +59,12 @@ repos and `grade:` for Grade subjects/dates/schedule/record), `search` searches 
 and `events` / `host_status` / `request_action` expose live status and owner-approved host/TPHome actions.
 Numbers that recur (a weigh-in, a meal, a gym set) are records attached to a note: `logs` lists the series and
 reads them, `log` adds or corrects an entry. An access given a photo album sees the last 24 hours of photos
-(`photos`) and puts them there (`add_to_album`). An access allowed to write Store folders can upload, move or
-rename files with `upload_file` and `move_file` (or HTTP `POST /brain/files/upload` with its Bearer token for
-larger binaries), and permanently delete files or folders with `delete_file` when granted delete access. The owner's calendars (routine blocks, appointments, Grade
+(`photos`) and puts them there (`add_to_album`). An access allowed to read Store folders can download raw
+binary files (e.g. PDFs with figures, archives, office docs) with `download_file` (up to 10 MB decoded) or
+HTTP `GET /brain/files/download?path=...` with its Bearer token (up to 50 MB). An access allowed to write
+Store folders can upload, move or rename files with `upload_file` and `move_file` (or HTTP
+`POST /brain/files/upload` with its Bearer token for larger binaries), and permanently delete files or
+folders with `delete_file` when granted delete access. The owner's calendars (routine blocks, appointments, Grade
 exams and classes, any event) are read with `calendar`, created with `save_calendar` and filled or edited with
 `save_event` (and `grade_change` for Grade grades, evaluations, dates and classes). Look here before answering anything
 about the user or their work.
@@ -489,7 +502,9 @@ def build(brains: Brains) -> MCPServer:
                                        "frame by frame), call `video_frames` with a start, an end and how many frames.")
         text, facts = await brains.files.read(access.owner, path)
         if text is None:
-            return f"{about}\nIt isn't a photo, a text file or a PDF, so it can't be read here."
+            return (f"{about}\nIt isn't a photo, a text file or a PDF, so it can't be read as text here. "
+                    "Use `download_file` (up to 10 MB) or HTTP `GET /brain/files/download?path=...` "
+                    "(up to 50 MB) to download the raw bytes.")
         limit = 20000
         part = text[start:start + limit]
         more = start + limit < len(text)
@@ -708,6 +723,42 @@ def build(brains: Brains) -> MCPServer:
         and every listing shows it next to the file from then on."""
         access, brain = access_of(ctx)
         return brain.describe_file(access, path, purpose).text()
+
+    @tool(annotations=READ)
+    async def download_file(
+        ctx: Context,
+        path: Annotated[str, Field(description="Path of the file in Store, e.g. 'store:UDC/Q3/SO/Teoria/Tema1.pdf' or 'Brain/projects/tpcloud/report.pdf'.")],
+    ) -> str:
+        """Download a file's exact raw bytes from the owner's Store as base64 (up to 10 MB decoded),
+        along with its size, MIME type and SHA-256 hash. Use this instead of `open` when you need
+        the unmodified binary (e.g. a PDF with figures/diagrams, an archive or an office document).
+        For larger binaries (up to 50 MB), or from scripts/shell so binary bytes don't travel
+        through the model, use HTTP `GET /brain/files/download?path=...` with your Bearer token."""
+        access, brain = access_of(ctx)
+        clean, _, _ = clean_store_file_path(path)
+        if not brain.file_allowed(access, clean, is_dir=False):
+            top = clean.split("/", 1)[0]
+            raise Denied(f"Your access doesn't let you read `store:{clean}` "
+                         f"(ask with `request_access(what='files', value='{top}/**')`).")
+        try:
+            data, info = await brains.files.download(access.owner, clean, max_bytes=MAX_MCP_DOWNLOAD)
+        except SourceTooBig as e:
+            actual = f"{size(e.size)}; " if e.size is not None else ""
+            raise BrainError(
+                f"File is too big for `download_file` ({actual}max {fmt_limit(MAX_MCP_DOWNLOAD)}). "
+                "Use HTTP `GET /brain/files/download?path=...` with your Bearer token "
+                f"(up to {fmt_limit(MAX_DOWNLOAD)})."
+            ) from None
+        brain._log(access, "file_download", [f"store:{info['path']}"], f"{info['size']} B")
+        b64 = base64.b64encode(data).decode("ascii")
+        return (
+            f"path: store:{info['path']}\n"
+            f"size: {info['size']}\n"
+            f"mime_type: {info['mime_type']}\n"
+            f"sha256: {info['sha256']}\n"
+            f"encoding: base64\n\n"
+            f"{b64}"
+        )
 
     @tool(annotations=WRITE)
     async def upload_file(

@@ -298,7 +298,7 @@ def test_mcp_over_http(client):
     names = {t["name"] for t in tools}
     assert names == {"task_context", "changes_since", "events", "host_status", "request_action",
                      "overview", "open", "video_frames", "search", "write", "edit", "move", "delete",
-                     "capture", "describe_file", "upload_file", "move_file", "delete_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_calendar", "save_event", "grade_change", "escrow", "save_session", "request_access"}
+                     "capture", "describe_file", "download_file", "upload_file", "move_file", "delete_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_calendar", "save_event", "grade_change", "escrow", "save_session", "request_access"}
 
     def call(name, args):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()
@@ -3058,3 +3058,178 @@ def test_store_move_and_delete_permissions(client, monkeypatch):
     act = client.get("/api/activity", headers=owner, params={"grant": writer["id"]}).json()
     actions = {a["action"] for a in act}
     assert {"file_move", "file_delete"} <= actions
+
+
+def test_store_download_mcp_and_permissions(client, monkeypatch):
+    import base64
+    import hashlib
+    import app.main as main
+    from app import sources
+
+    owner = {"cookie": "session=ok"}
+    pdf_bytes = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n" + bytes(range(256)) * 4 + b"\n%%EOF\n"
+    expected_sha = hashlib.sha256(pdf_bytes).hexdigest()
+    boundary_ok = b"A" * 32
+    boundary_over = b"B" * 33
+    stored, _ = _fake_store(
+        monkeypatch,
+        main,
+        initial={
+            "UDC/Q3/DS/EffectiveJava_Ch4.pdf": pdf_bytes,
+            "UDC/Q3/SO/Teoria/Tema1.pdf": b"%PDF-1.4\nso",
+            "UDC/Q3/SO/Secret/private.pdf": b"shh",
+            "UDC/Q3/exact.bin": boundary_ok,
+            "UDC/Q3/over.bin": boundary_over,
+            "Personal/bank.pdf": b"secret-bank-data",
+            "Brain/udc/so/diagram.png": b"\x89PNG\r\n\x1a\nfake",
+        },
+        dirs={"UDC/Q3/SO/Teoria"},
+    )
+    assert client.put("/api/note", headers=owner, json={
+        "path": "udc/so/so.md",
+        "content": "---\ntitle: Sistemas Operativos\ntype: topic\nsummary: SO course.\nsources: ['store:UDC/Q3/SO']\n---\n\n# Sistemas Operativos\n",
+    }).status_code == 200
+    assert client.put("/api/files/hidden", headers=owner, json={"path": "UDC/Q3/SO/Secret", "hidden": True}).status_code == 200
+
+    # Grant with explicit files pattern.
+    ro = client.post("/api/grants", headers=owner, json={"name": "Reader", "files": ["UDC/**"]}).json()
+    # Grant with NO `files`, only branch allow (`udc/**`) → sees Brain/udc/** and linked store:UDC/Q3/SO.
+    branch_only = client.post("/api/grants", headers=owner, json={"name": "StudyBot", "allow": ["udc/**"]}).json()
+    # Grant with files_write only (implies read).
+    wr = client.post("/api/grants", headers=owner, json={"name": "Muse", "files_write": ["UDC/**"]}).json()
+
+    def call(tok, name, args):
+        res = rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res.get("isError", False), "".join(c.get("text", "") for c in res["content"])
+
+    # 1. Byte-identical PDF download + exact SHA-256 verification.
+    err, txt = call(ro["token"], "download_file", {"path": "store:UDC/Q3/DS/EffectiveJava_Ch4.pdf"})
+    assert not err, txt
+    header, b64 = txt.split("\n\n", 1)
+    meta = dict(line.split(": ", 1) for line in header.splitlines())
+    assert meta["path"] == "store:UDC/Q3/DS/EffectiveJava_Ch4.pdf"
+    assert meta["size"] == str(len(pdf_bytes))
+    assert meta["mime_type"] == "application/pdf"
+    assert meta["sha256"] == expected_sha
+    assert meta["encoding"] == "base64"
+    decoded = base64.b64decode(b64.strip())
+    assert decoded == pdf_bytes
+    assert hashlib.sha256(decoded).hexdigest() == expected_sha
+
+    # 2. Works without `store:` prefix and with `files_write` (implies read).
+    err, txt = call(wr["token"], "download_file", {"path": "UDC/Q3/SO/Teoria/Tema1.pdf"})
+    assert not err
+    assert base64.b64decode(txt.split("\n\n", 1)[1].strip()) == b"%PDF-1.4\nso"
+
+    # 3. Branch-linked folder & Brain/<branch> folder are downloadable; sibling UDC folders outside branch are refused.
+    err, txt = call(branch_only["token"], "download_file", {"path": "store:UDC/Q3/SO/Teoria/Tema1.pdf"})
+    assert not err and base64.b64decode(txt.split("\n\n", 1)[1].strip()) == b"%PDF-1.4\nso"
+    err, txt = call(branch_only["token"], "download_file", {"path": "store:Brain/udc/so/diagram.png"})
+    assert not err and base64.b64decode(txt.split("\n\n", 1)[1].strip()) == b"\x89PNG\r\n\x1a\nfake"
+    err, txt = call(branch_only["token"], "download_file", {"path": "store:UDC/Q3/DS/EffectiveJava_Ch4.pdf"})
+    assert err and "request_access" in txt
+
+    # 4. Outside granted folders, hidden files, traversal, dotfiles, photos, directories, and missing files are refused.
+    err, txt = call(ro["token"], "download_file", {"path": "Personal/bank.pdf"})
+    assert err and "request_access" in txt and "files" in txt
+    err, _ = call(ro["token"], "download_file", {"path": "UDC/Q3/SO/Secret/private.pdf"})
+    assert err
+    err, _ = call(ro["token"], "download_file", {"path": "UDC/../Personal/bank.pdf"})
+    assert err
+    err, _ = call(ro["token"], "download_file", {"path": "UDC/Q3/.hidden"})
+    assert err
+    err, _ = call(ro["token"], "download_file", {"path": "photos/2026/a.jpg"})
+    assert err
+    err, txt = call(ro["token"], "download_file", {"path": "UDC/Q3/SO/Teoria"})
+    assert err and "folder" in txt
+    err, txt = call(ro["token"], "download_file", {"path": "UDC/Q3/SO/missing.pdf"})
+    assert err and "Not found" in txt
+
+    # 5. Size limit tested at the exact boundary: == MAX_MCP_DOWNLOAD succeeds; +1 fails and points to HTTP endpoint.
+    monkeypatch.setattr(main.mcp_server, "MAX_MCP_DOWNLOAD", 32)
+    err, txt = call(ro["token"], "download_file", {"path": "UDC/Q3/exact.bin"})
+    assert not err
+    assert base64.b64decode(txt.split("\n\n", 1)[1].strip()) == boundary_ok
+    err, txt = call(ro["token"], "download_file", {"path": "UDC/Q3/over.bin"})
+    assert err and "/brain/files/download" in txt and "32 B" in txt
+    assert sources.MAX_DOWNLOAD > sources.MAX_MCP_DOWNLOAD
+
+    # 6. Audit log recorded file_download.
+    act = client.get("/api/activity", headers=owner, params={"grant": ro["id"]}).json()
+    assert any(a["action"] == "file_download" and "store:UDC/Q3/DS/EffectiveJava_Ch4.pdf" in a["paths"] for a in act)
+
+
+def test_store_download_http_endpoint(client, monkeypatch):
+    import hashlib
+    import app.main as main
+    from app import sources
+
+    owner = {"cookie": "session=ok"}
+    pdf_bytes = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n" + b"\x00\xff\x10\x20" * 512
+    expected_sha = hashlib.sha256(pdf_bytes).hexdigest()
+    boundary_ok = b"X" * 32
+    boundary_over = b"Y" * 33
+    stored, _ = _fake_store(
+        monkeypatch,
+        main,
+        initial={
+            "UDC/Q3/DS/Tema1_Introducción.pdf": pdf_bytes,
+            "UDC/Q3/SO/Secret/hidden.pdf": b"nope",
+            "UDC/Q3/exact.bin": boundary_ok,
+            "UDC/Q3/over.bin": boundary_over,
+            "Personal/private.pdf": b"mine",
+        },
+        dirs={"UDC/Q3/DS"},
+    )
+    assert client.put("/api/files/hidden", headers=owner, json={"path": "UDC/Q3/SO/Secret", "hidden": True}).status_code == 200
+
+    ro = client.post("/api/grants", headers=owner, json={"name": "Reader", "files": ["UDC/**"]}).json()
+
+    # 1. No token / bad token / owner session cookie without grant token → 401.
+    assert client.get("/files/download", params={"path": "UDC/Q3/DS/Tema1_Introducción.pdf"}).status_code == 401
+    assert client.get("/files/download", headers={"Authorization": "Bearer tpb_invalid"},
+                      params={"path": "UDC/Q3/DS/Tema1_Introducción.pdf"}).status_code == 401
+    assert client.get("/files/download", headers=owner,
+                      params={"path": "UDC/Q3/DS/Tema1_Introducción.pdf"}).status_code == 401
+
+    # 2. Outside granted folders and hidden files → 403.
+    auth = {"Authorization": f"Bearer {ro['token']}"}
+    assert client.get("/files/download", headers=auth, params={"path": "Personal/private.pdf"}).status_code == 403
+    assert client.get("/files/download", headers=auth, params={"path": "UDC/Q3/SO/Secret/hidden.pdf"}).status_code == 403
+
+    # 3. Invalid paths, directory, and missing file → 400 / 404.
+    assert client.get("/files/download", headers=auth, params={"path": "UDC/../Personal/private.pdf"}).status_code == 400
+    assert client.get("/files/download", headers=auth, params={"path": "UDC/Q3/.hidden"}).status_code == 400
+    assert client.get("/files/download", headers=auth, params={"path": "UDC/Q3/DS"}).status_code == 400
+    assert client.get("/files/download", headers=auth, params={"path": "UDC/Q3/DS/missing.pdf"}).status_code == 404
+
+    # 4. Valid PDF download (including non-ASCII filename & `store:` prefix) → 200, byte-identical + headers + audit.
+    r = client.get("/files/download", headers=auth, params={"path": "store:UDC/Q3/DS/Tema1_Introducción.pdf"})
+    assert r.status_code == 200, r.text
+    assert r.content == pdf_bytes
+    assert hashlib.sha256(r.content).hexdigest() == expected_sha
+    assert r.headers["x-sha256"] == expected_sha
+    assert r.headers["content-type"].startswith("application/pdf")
+    assert "filename*=UTF-8''Tema1_Introducci%C3%B3n.pdf" in r.headers["content-disposition"]
+    assert r.headers["cache-control"] == "no-store"
+    act = client.get("/api/activity", headers=owner, params={"grant": ro["id"]}).json()
+    assert any(a["action"] == "file_download" and "store:UDC/Q3/DS/Tema1_Introducción.pdf" in a["paths"] for a in act)
+
+    # 5. Size limit tested at the exact boundary: == MAX_DOWNLOAD → 200; +1 → 413.
+    monkeypatch.setattr(main, "MAX_DOWNLOAD", 32)
+    monkeypatch.setattr(sources, "MAX_DOWNLOAD", 32)
+    r_ok = client.get("/files/download", headers=auth, params={"path": "UDC/Q3/exact.bin"})
+    assert r_ok.status_code == 200 and r_ok.content == boundary_ok
+    r_over = client.get("/files/download", headers=auth, params={"path": "UDC/Q3/over.bin"})
+    assert r_over.status_code == 413
+
+    # 6. Streaming overflow guard: even if Store listing reports size=None, streaming > MAX_DOWNLOAD → 413.
+    orig_entry = main.brains.files._entry
+
+    async def _entry_no_size(owner_, clean_):
+        entry = await orig_entry(owner_, clean_)
+        return {**entry, "size": None} if entry else None
+
+    monkeypatch.setattr(main.brains.files, "_entry", _entry_no_size)
+    r_stream_over = client.get("/files/download", headers=auth, params={"path": "UDC/Q3/over.bin"})
+    assert r_stream_over.status_code == 413

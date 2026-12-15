@@ -16,6 +16,7 @@ import asyncio
 import base64
 import hashlib
 import io
+import mimetypes
 import os
 import re
 import shutil
@@ -37,6 +38,8 @@ FETCH_EVERY = 15 * 60
 MAX_FILE = 40 * 1024 * 1024
 MAX_UPLOAD = 50 * 1024 * 1024
 MAX_MCP_UPLOAD = 10 * 1024 * 1024
+MAX_DOWNLOAD = 50 * 1024 * 1024
+MAX_MCP_DOWNLOAD = 10 * 1024 * 1024
 TEXT_EXT = {".txt", ".md", ".c", ".h", ".py", ".java", ".s", ".ml", ".hs", ".js", ".ts", ".rs", ".go", ".sh", ".nix",
             ".json", ".yaml", ".yml", ".toml", ".csv", ".html", ".css", ".xml", ".tex", ".sql", ".kt", ".swift", ".cpp",
             ".hpp", ".lua", ".vue", ".ini", ".cfg", ".conf", ".log", ".org", ".rst"}
@@ -74,8 +77,23 @@ class SourceConflict(SourceError):
     pass
 
 
+class SourceTooBig(SourceError):
+    def __init__(self, message: str, *, size: int | None = None, limit: int | None = None):
+        super().__init__(message)
+        self.size = size
+        self.limit = limit
+
+
+def fmt_limit(n: int) -> str:
+    if n >= 1024 * 1024 and n % (1024 * 1024) == 0:
+        return f"{n // (1024 * 1024)} MB"
+    if n >= 1024 and n % 1024 == 0:
+        return f"{n // 1024} KB"
+    return f"{n} B"
+
+
 def clean_store_file_path(path: str) -> tuple[str, str, str]:
-    """Validate and split a Store file destination into `(clean_path, folder, filename)`.
+    """Validate and split a Store file path into `(clean_path, folder, filename)`.
 
     Rejects empty paths, traversal (`..`, `.`), backslashes, control characters, empty segments
     and dot-prefixed names (which Store hides from listings).
@@ -85,14 +103,14 @@ def clean_store_file_path(path: str) -> tuple[str, str, str]:
         raw = raw[len("store:"):].strip()
     clean = raw.strip("/")
     if not clean:
-        raise SourceError("Give a destination file path in Store, e.g. 'UDC/Q3/SO/Teoria/Tema1.pdf'.")
+        raise SourceError("Give a file path in Store, e.g. 'UDC/Q3/SO/Teoria/Tema1.pdf'.")
     if "\\" in clean or any(ord(c) < 32 for c in clean):
         raise SourceError("Invalid Store file path.")
     parts = clean.split("/")
     if any(not p or p in (".", "..") or p.startswith(".") for p in parts):
         raise SourceError("Invalid Store file path (no empty segments, '..' or hidden '.' names).")
     if clean in ("shared", "photos") or parts[0] == "photos":
-        raise SourceError("Cannot upload directly to that Store path.")
+        raise SourceError("Cannot access that Store path directly.")
     folder, _, name = clean.rpartition("/")
     if not name or len(clean) > 500:
         raise SourceError("Invalid Store file path.")
@@ -230,6 +248,57 @@ class Files:
         if text is not None:
             cached.write_text(text, encoding="utf-8")
         return text, facts
+
+    async def download(self, owner: str, path: str, *, max_bytes: int = MAX_DOWNLOAD) -> tuple[bytes, dict]:
+        """Download a Store file's exact raw bytes, enforcing `max_bytes` before and during streaming."""
+        if not self.available:
+            raise SourceError("Files aren't available: Store isn't on in this network.")
+        clean, folder, name = clean_store_file_path(path)
+        existing = await self._entry(owner, clean)
+        if existing is None:
+            raise SourceError(f"Not found: `store:{clean}`.")
+        if existing.get("type") == "directory":
+            raise SourceError(f"`store:{clean}` is a folder, not a file.")
+        reported = existing.get("size")
+        if reported is not None and reported > max_bytes:
+            raise SourceTooBig(f"File is too big (max {fmt_limit(max_bytes)}).", size=reported, limit=max_bytes)
+
+        buf = bytearray()
+        async with self.client.stream(
+            "GET",
+            f"{STORE_SERVICE_URL}/api/files/download",
+            params={"path": self.store_path(owner, clean)},
+            headers=self._headers(owner),
+            timeout=120,
+        ) as r:
+            if r.status_code == 404:
+                raise SourceError(f"Not found: `store:{clean}`.")
+            if r.status_code >= 400:
+                await r.aread()
+                try:
+                    detail = r.json().get("detail")
+                except ValueError:
+                    detail = r.text[:200]
+                raise SourceError(f"Store answered {r.status_code}: {detail}")
+            raw_cl = r.headers.get("content-length")
+            if raw_cl and raw_cl.isdigit() and int(raw_cl) > max_bytes:
+                raise SourceTooBig(f"File is too big (max {fmt_limit(max_bytes)}).", size=int(raw_cl), limit=max_bytes)
+            async for chunk in r.aiter_bytes(1024 * 1024):
+                if len(buf) + len(chunk) > max_bytes:
+                    raise SourceTooBig(f"File is too big (max {fmt_limit(max_bytes)}).", limit=max_bytes)
+                buf.extend(chunk)
+
+        data = bytes(buf)
+        info = {
+            "path": clean,
+            "folder": folder,
+            "name": name,
+            "size": len(data),
+            "modified": existing.get("modified"),
+            "mime_type": mimetypes.guess_type(name)[0] or "application/octet-stream",
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
+        return data, info
 
     async def upload(self, owner: str, path: str, data: bytes, *, mtime: float | None = None,
                      overwrite: bool = False) -> dict:
@@ -708,5 +777,5 @@ class Repos:
         return names
 
 
-__all__ = ["Files", "Repos", "SourceError", "SourceConflict", "allowed",
-           "MAX_UPLOAD", "MAX_MCP_UPLOAD", "clean_store_file_path"]
+__all__ = ["Files", "Repos", "SourceError", "SourceConflict", "SourceTooBig", "allowed",
+           "MAX_UPLOAD", "MAX_MCP_UPLOAD", "MAX_DOWNLOAD", "MAX_MCP_DOWNLOAD", "fmt_limit", "clean_store_file_path"]

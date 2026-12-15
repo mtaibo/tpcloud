@@ -196,6 +196,7 @@ const ACTIONS = {
   write: ['Wrote', 'Escribió'], propose: ['Proposed a change', 'Propuso un cambio'], request_access: ['Asked for access', 'Pidió acceso'],
   access_given: ['Was given access', 'Recibió acceso'], connect: ['Connected', 'Se conectó'],
   files_list: ['Listed files', 'Listó archivos'], files_search: ['Searched files', 'Buscó archivos'], files_read: ['Read a file', 'Leyó un archivo'],
+  file_download: ['Downloaded a file', 'Descargó un archivo'],
   file_upload: ['Uploaded a file', 'Subió un archivo'], file_move: ['Moved a file', 'Movió un archivo'],
   file_delete: ['Deleted from Store', 'Borró del Store'],
   repos: ['Listed repos', 'Listó repos'], repo_read: ['Read code', 'Leyó código'], repo_search: ['Searched code', 'Buscó en el código'],
