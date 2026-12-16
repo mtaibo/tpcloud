@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 112" width="640" height="112" role="img" aria-label="TPCloud — A personal cloud in a single Linux binary.">
+  <text x="0" y="16" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" letter-spacing="0.1">Personal cloud · Single Linux binary · Active</text>
+  <text x="0" y="54" fill="#f2f3f5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="34" font-weight="600" letter-spacing="-0.95">TPCloud</text>
+  <text x="0" y="80" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" letter-spacing="-0.2">A personal cloud in a single Linux binary.</text>
+  <line x1="0" y1="102" x2="640" y2="102" stroke="#282c35" stroke-width="1" />
+  <rect x="0" y="101" width="56" height="2" rx="1" fill="#6895fa" />
+</svg>
