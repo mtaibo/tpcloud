@@ -33,6 +33,9 @@ def _compile(pattern: str) -> re.Pattern:
     pattern = pattern.strip("/")
     if not any(c in pattern for c in "*?"):
         return re.compile(re.escape(pattern) + r"(?:\.md|/.*)?\Z")
+    if pattern.endswith("/**") and not any(c in pattern[:-3] for c in "*?"):
+        # `X/**` is the folder X and everything in it: X itself too (deleting or moving the folder).
+        return re.compile(re.escape(pattern[:-3]) + r"(?:/.*)?\Z")
     out = []
     i = 0
     while i < len(pattern):

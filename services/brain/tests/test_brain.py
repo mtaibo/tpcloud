@@ -3487,3 +3487,13 @@ def test_errors_say_what_to_do_next(client, monkeypatch):
     assert err and "store:UDC/Q3/a.pdf" in txt
     err, txt = call("open", {"path": "repo:udc-alg/x"})
     assert err and "You can't read any repo" in txt
+
+
+def test_a_folder_grant_covers_the_folder_itself(brains):
+    """`X/**` lets an AI delete or move the folder X, not only what's in it (found live: it could empty
+    `Brain/inbox/mcp-livetest/` but not delete it), and never a sibling that only shares the prefix."""
+    assert matches("Brain/inbox/t", ["Brain/inbox/t/**"]) and matches("Brain/inbox/t/a/b", ["Brain/inbox/t/**"])
+    assert not matches("Brain/inbox/tx", ["Brain/inbox/t/**"]) and not matches("Brain/inbox", ["Brain/inbox/t/**"])
+    b = brains.get(OWNER)
+    a, _ = ai(brains, files_delete=["Brain/inbox/t/**"])
+    assert b.file_delete_allowed(a, "Brain/inbox/t") and not b.file_delete_allowed(a, "Brain/inbox")

@@ -883,7 +883,7 @@ def build(brains: Brains, public_url: str = "http://localhost") -> MCPServer:
         clean = clean_store_file_path(path)[0]
         probe = clean + "/x" if folder else clean
         if not brain.file_write_allowed(access, probe):
-            top = clean.split("/", 1)[0]
+            top = clean.rsplit("/", 1)[0] if "/" in clean else clean
             raise Denied(f"Your access doesn't let you upload to `store:{clean}` "
                          f"(ask with `request_access(what='files_write', value='{top}/**')`).")
         if text is not None:
@@ -934,7 +934,7 @@ def build(brains: Brains, public_url: str = "http://localhost") -> MCPServer:
         hidden = brain.hidden.list(access.owner)
         for p_, verb in ((src_clean, "move"), (dst_clean, "write to")):
             if not brain.file_write_allowed(access, p_, hidden):
-                top = p_.split("/", 1)[0]
+                top = p_.rsplit("/", 1)[0] if "/" in p_ else p_
                 raise Denied(f"Your access doesn't let you {verb} `store:{p_}` "
                              f"(ask with `request_access(what='files_write', value='{top}/**')`).")
         res = await brains.files.move(access.owner, src_clean, dst_clean)
@@ -952,7 +952,7 @@ def build(brains: Brains, public_url: str = "http://localhost") -> MCPServer:
         access, brain = access_of(ctx)
         clean, _, _ = clean_store_file_path(path)
         if not brain.file_delete_allowed(access, clean):
-            top = clean.split("/", 1)[0]
+            top = clean
             raise Denied(f"Your access doesn't let you delete `store:{clean}` "
                          f"(ask with `request_access(what='files_delete', value='{top}/**')`).")
         res = await brains.files.delete(access.owner, clean)

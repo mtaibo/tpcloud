@@ -863,7 +863,7 @@ async def grant_upload_file(
             target = fname
         clean, _, _ = clean_store_file_path(target)
         if not brain.file_write_allowed(access, clean):
-            top = clean.split("/", 1)[0]
+            top = clean.rsplit("/", 1)[0] if "/" in clean else clean
             raise Denied(f"Your access doesn't let you upload to `store:{clean}` "
                          f"(ask with `request_access(what='files_write', value='{top}/**')`).")
         buf = bytearray()
@@ -875,7 +875,7 @@ async def grant_upload_file(
     else:
         clean, _, _ = clean_store_file_path(target)
         if not brain.file_write_allowed(access, clean):
-            top = clean.split("/", 1)[0]
+            top = clean.rsplit("/", 1)[0] if "/" in clean else clean
             raise Denied(f"Your access doesn't let you upload to `store:{clean}` "
                          f"(ask with `request_access(what='files_write', value='{top}/**')`).")
         buf = bytearray()
@@ -925,7 +925,7 @@ async def grant_download_file(
     access, brain = await _grant_access(request)
     clean, _, _ = clean_store_file_path(path)
     if not brain.file_allowed(access, clean, is_dir=False):
-        top = clean.split("/", 1)[0]
+        top = clean.rsplit("/", 1)[0] if "/" in clean else clean
         raise Denied(f"Your access doesn't let you read `store:{clean}` "
                      f"(ask with `request_access(what='files', value='{top}/**')`).")
     data, info = await brains.files.download(access.owner, clean, max_bytes=MAX_DOWNLOAD)
@@ -989,7 +989,7 @@ async def grant_list_files(
     links = brain.branch_folders(access)
     hidden = brain.hidden.list(access.owner)
     if not (brain.file_allowed(access, clean, False, links, hidden) or brain.file_allowed(access, clean, True, links, hidden)):
-        top = clean.split("/", 1)[0]
+        top = clean.rsplit("/", 1)[0] if "/" in clean else clean
         raise Denied(f"Your access doesn't let you read `store:{clean}` "
                      f"(ask with `request_access(what='files', value='{top}/**')`).")
     entry = next((e for e in await brains.files.list(access.owner, folder) if e["name"] == name), None)
