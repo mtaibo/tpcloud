@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 138" width="840" height="138" role="img" aria-label="02 Client: Connect from macOS and Linux in three steps: run /get, sign in automatically on Wi-Fi, use daily for TUI, sync and Brain MCP.">
+  <rect x="0.5" y="0.5" width="839" height="137" rx="12" fill="#121317" stroke="#282c35" stroke-width="1" />
+  <rect x="22" y="16" width="34" height="34" rx="8.5" fill="#0a0a0b" stroke="#282c35" stroke-width="1" />
+  <rect x="29.5" y="25" width="19" height="12.5" rx="1.8" fill="none" stroke="#f2f3f5" stroke-width="1.4" />
+  <line x1="27" y1="40.5" x2="51" y2="40.5" stroke="#f2f3f5" stroke-width="1.5" stroke-linecap="round" />
+
+  <text x="68" y="29" fill="#6895fa" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.4">02 CLIENT · MACOS &amp; LINUX</text>
+  <text x="68" y="48" fill="#f2f3f5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" letter-spacing="-0.2">Connect from the computers you work on every day</text>
+
+  <line x1="0.5" y1="66" x2="839.5" y2="66" stroke="#282c35" stroke-width="1" />
+  <line x1="280" y1="66" x2="280" y2="137.5" stroke="#1d2027" stroke-width="1" />
+  <line x1="560" y1="66" x2="560" y2="137.5" stroke="#1d2027" stroke-width="1" />
+
+  <text x="22" y="90" fill="#6895fa" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600">1</text>
+  <text x="38" y="90" fill="#f2f3f5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600">Run /get</text>
+  <text x="22" y="109" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12">Installs the tpcloud CLI and, on Linux,</text>
+  <text x="22" y="124" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12">the native tpcloud-app desktop client.</text>
+
+  <text x="302" y="90" fill="#6895fa" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600">2</text>
+  <text x="318" y="90" fill="#f2f3f5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600">Sign in</text>
+  <text x="302" y="109" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12">Auto-discovers your server on Wi-Fi or</text>
+  <text x="302" y="124" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12">connects via domain and pins its CA.</text>
+
+  <text x="582" y="90" fill="#6895fa" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600">3</text>
+  <text x="598" y="90" fill="#f2f3f5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600">Use daily</text>
+  <text x="582" y="109" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12">Launch the TUI, mount FUSE folders,</text>
+  <text x="582" y="124" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12">or wire Claude and Antigravity to Brain.</text>
+</svg>

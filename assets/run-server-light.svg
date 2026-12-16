@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 138" width="840" height="138" role="img" aria-label="01 Server: Host your cloud on Linux arm64 or x86-64 in three steps: run /install, complete guided setup, stay always online.">
+  <rect x="0.5" y="0.5" width="839" height="137" rx="12" fill="#fafafa" stroke="#d6dae2" stroke-width="1" />
+  <rect x="22" y="16" width="34" height="34" rx="8.5" fill="#ffffff" stroke="#d6dae2" stroke-width="1" />
+  <rect x="29.5" y="24.5" width="19" height="7" rx="1.6" fill="none" stroke="#101113" stroke-width="1.4" />
+  <rect x="29.5" y="34.5" width="19" height="7" rx="1.6" fill="none" stroke="#101113" stroke-width="1.4" />
+  <circle cx="33.2" cy="28" r="1.2" fill="#2457d6" />
+  <circle cx="33.2" cy="38" r="1.2" fill="#101113" />
+
+  <text x="68" y="29" fill="#2457d6" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.4">01 SERVER · LINUX ARM64 / X86-64</text>
+  <text x="68" y="48" fill="#101113" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" letter-spacing="-0.2">Host your cloud on a Raspberry Pi, Linux PC or VPS</text>
+
+  <line x1="0.5" y1="66" x2="839.5" y2="66" stroke="#d6dae2" stroke-width="1" />
+  <line x1="280" y1="66" x2="280" y2="137.5" stroke="#e6e8ee" stroke-width="1" />
+  <line x1="560" y1="66" x2="560" y2="137.5" stroke="#e6e8ee" stroke-width="1" />
+
+  <text x="22" y="90" fill="#2457d6" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600">1</text>
+  <text x="38" y="90" fill="#101113" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600">Run /install</text>
+  <text x="22" y="109" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12">Unpacks the single static binary and</text>
+  <text x="22" y="124" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12">registers tpcloud.service (no Docker).</text>
+
+  <text x="302" y="90" fill="#2457d6" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600">2</text>
+  <text x="318" y="90" fill="#101113" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600">Guided setup</text>
+  <text x="302" y="109" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12">Pick storage disks and enable Store,</text>
+  <text x="302" y="124" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12">Home or Brain in terminal or cloud.local.</text>
+
+  <text x="582" y="90" fill="#2457d6" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600">3</text>
+  <text x="598" y="90" fill="#101113" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600">Always online</text>
+  <text x="582" y="109" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12">Answers over LAN, Tailscale or</text>
+  <text x="582" y="124" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12">Cloudflare Tunnel, with zero open ports.</text>
+</svg>

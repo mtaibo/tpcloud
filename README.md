@@ -87,43 +87,26 @@ TPCloud started in July 2026 as a handful of separate Docker repositories (`tpst
 ## How to run
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/setup-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="./assets/setup-light.svg" />
-  <img alt="TPCloud setup: 01 Server runs on Linux to host your cloud; 02 Client runs on macOS and Linux to connect over LAN or HTTPS." src="./assets/setup-light.svg" width="840" />
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/run-server-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./assets/run-server-light.svg" />
+  <img alt="01 Server: Host your cloud on Linux arm64 or x86-64 in three steps: run /install, complete guided setup, stay always online." src="./assets/run-server-light.svg" width="840" />
 </picture>
-
-<br/>
-
-<sub><strong>01 · Server</strong> &nbsp;·&nbsp; Raspberry Pi, Linux PC or VPS</sub>
 
 ```bash
 curl -fsSL https://tpcloud.migueltaibo.com/install | sh
 ```
 
-<sub><strong>02 · Client</strong> &nbsp;·&nbsp; macOS and Linux</sub>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/run-client-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./assets/run-client-light.svg" />
+  <img alt="02 Client: Connect from macOS and Linux in three steps: run /get, sign in automatically on Wi-Fi, use daily for TUI, sync and Brain MCP." src="./assets/run-client-light.svg" width="840" />
+</picture>
 
 ```bash
 curl -fsSL https://tpcloud.migueltaibo.com/get | sh
 ```
 
-<details>
-<summary>Building from source</summary>
-
-<br/>
-
-```bash
-./cli/build.sh            # Linux server binary (built in container)
-./cli/build-client.sh     # Linux client binary
-./desktop/build.sh        # Linux desktop app
-```
-
-The iPhone and Mac app in [`apple/`](apple/) builds with Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`make test`, `make app`, `make device`).
-
-</details>
-
-<br/>
-
-Downloads, Docker instructions and the full usage guide live at **[tpcloud.migueltaibo.com](https://tpcloud.migueltaibo.com)**. For the complete architecture and story, see **[migueltaibo.com/tpcloud](https://www.migueltaibo.com/tpcloud)**.
+Downloads, alternative setups and the full usage guide live at **[tpcloud.migueltaibo.com](https://tpcloud.migueltaibo.com)**. For the complete architecture and story, see **[migueltaibo.com/tpcloud](https://www.migueltaibo.com/tpcloud)**.
 
 ---
 
