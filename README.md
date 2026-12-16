@@ -86,34 +86,30 @@ TPCloud started in July 2026 as a handful of separate Docker repositories (`tpst
 
 ## How to run
 
-<sub><strong>1 · Server</strong> &nbsp;·&nbsp; Linux arm64 or x86-64 (Raspberry Pi, PC or VPS)</sub>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/setup-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./assets/setup-light.svg" />
+  <img alt="TPCloud setup: 01 Server runs on Linux to host your cloud; 02 Client runs on macOS and Linux to connect over LAN or HTTPS." src="./assets/setup-light.svg" width="840" />
+</picture>
+
+<br/>
+
+<sub><strong>01 · Server</strong> &nbsp;·&nbsp; Raspberry Pi, Linux PC or VPS</sub>
 
 ```bash
 curl -fsSL https://tpcloud.migueltaibo.com/install | sh
 ```
 
-Downloads the single static binary (no Docker or Python needed), installs `tpcloud.service` and launches a guided setup in the terminal or at `http://cloud.local` to configure storage disks, modules (Store, Home, Brain) and how the server is reached (LAN, Tailscale or Cloudflare Tunnel).
-
-<sub><strong>2 · Client</strong> &nbsp;·&nbsp; macOS and Linux</sub>
+<sub><strong>02 · Client</strong> &nbsp;·&nbsp; macOS and Linux</sub>
 
 ```bash
 curl -fsSL https://tpcloud.migueltaibo.com/get | sh
 ```
 
-Installs the `tpcloud` CLI (plus the native desktop app on Linux) and guides you through signing in to your server. Once signed in, run `tpcloud` for the terminal interface, `tpcloud sync add` for synced folders, or `tpcloud brain install` to connect local AI tools.
-
 <details>
-<summary>Docker alternative &amp; building from source</summary>
+<summary>Building from source</summary>
 
 <br/>
-
-<sub><strong>Docker</strong></sub>
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/mtaibo/tpcloud/main/install.sh | bash
-```
-
-<sub><strong>From source</strong></sub>
 
 ```bash
 ./cli/build.sh            # Linux server binary (built in container)
@@ -127,7 +123,7 @@ The iPhone and Mac app in [`apple/`](apple/) builds with Xcode 27 and [XcodeGen]
 
 <br/>
 
-Downloads and full usage guide at **[tpcloud.migueltaibo.com](https://tpcloud.migueltaibo.com)**. Full architecture and story at **[migueltaibo.com/tpcloud](https://www.migueltaibo.com/tpcloud)**.
+Downloads, Docker instructions and the full usage guide live at **[tpcloud.migueltaibo.com](https://tpcloud.migueltaibo.com)**. For the complete architecture and story, see **[migueltaibo.com/tpcloud](https://www.migueltaibo.com/tpcloud)**.
 
 ---
 
