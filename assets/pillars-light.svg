@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 332" width="840" height="332" role="img" aria-label="TPCloud pillars: Sign-in and Gateway, Store and Photos, Home, Second Brain (MCP), and Native clients.">
+  <rect x="0.5" y="0.5" width="839" height="331" rx="12" fill="#fafafa" stroke="#d6dae2" stroke-width="1" />
+
+  <text x="24" y="24" fill="#838894" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.5">PILLAR</text>
+  <text x="232" y="24" fill="#838894" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.5">WHAT YOU GET</text>
+  <line x1="0.5" y1="36" x2="839.5" y2="36" stroke="#d6dae2" stroke-width="1" />
+
+  <text x="24" y="61" fill="#101113" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" letter-spacing="-0.15">Sign-in &amp; Gateway</text>
+  <text x="24" y="78" fill="#2457d6" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">/login · /accounts</text>
+  <text x="232" y="61" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">Single sign-on with Passkeys, password + TOTP and QR approval.</text>
+  <text x="232" y="78" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">Host-only __Host- sessions with strict CSP and HSTS headers.</text>
+  <line x1="24" y1="95" x2="816" y2="95" stroke="#e6e8ee" stroke-width="1" />
+
+  <text x="24" y="120" fill="#101113" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" letter-spacing="-0.15">Store &amp; Photos</text>
+  <text x="24" y="137" fill="#2457d6" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">/store · /photos · /share</text>
+  <text x="232" y="120" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">Self-hosted Drive and iCloud Photos with resumable uploads, PDF viewer,</text>
+  <text x="232" y="137" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">public shares, iPhone background backup and Btrfs/LUKS disk pools.</text>
+  <line x1="24" y1="154" x2="816" y2="154" stroke="#e6e8ee" stroke-width="1" />
+
+  <text x="24" y="179" fill="#101113" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" letter-spacing="-0.15">Home</text>
+  <text x="24" y="196" fill="#2457d6" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">/home · tphome</text>
+  <text x="232" y="179" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">Live SVG floor plan driving custom ESP8266 blinds and BK7231N switches.</text>
+  <text x="232" y="196" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">TPHome's FastAPI backend and Mosquitto broker ship inside the binary.</text>
+  <line x1="24" y1="213" x2="816" y2="213" stroke="#e6e8ee" stroke-width="1" />
+
+  <text x="24" y="238" fill="#101113" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" letter-spacing="-0.15">Second Brain</text>
+  <text x="24" y="255" fill="#2457d6" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">/brain · MCP</text>
+  <text x="232" y="238" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">Git-backed Markdown knowledge base exposed to any AI via OAuth 2.1 or</text>
+  <text x="232" y="255" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">stdio MCP with per-branch permissions, tasks, calendars and Store sync.</text>
+  <line x1="24" y1="272" x2="816" y2="272" stroke="#e6e8ee" stroke-width="1" />
+
+  <text x="24" y="297" fill="#101113" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" letter-spacing="-0.15">Native clients</text>
+  <text x="24" y="314" fill="#2457d6" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">iOS · macOS · Linux · CLI</text>
+  <text x="232" y="297" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">SwiftUI app for iPhone and Mac, Rust/iced app for Linux, and the tpcloud</text>
+  <text x="232" y="314" fill="#525660" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">CLI/TUI with FUSE on-demand folders on Linux and two-way sync on macOS.</text>
+</svg>
