@@ -39,7 +39,6 @@ MAX_FILE = 40 * 1024 * 1024
 MAX_UPLOAD = 50 * 1024 * 1024
 MAX_MCP_UPLOAD = 10 * 1024 * 1024
 MAX_DOWNLOAD = 50 * 1024 * 1024
-MAX_MCP_DOWNLOAD = 10 * 1024 * 1024
 TEXT_EXT = {".txt", ".md", ".c", ".h", ".py", ".java", ".s", ".ml", ".hs", ".js", ".ts", ".rs", ".go", ".sh", ".nix",
             ".json", ".yaml", ".yml", ".toml", ".csv", ".html", ".css", ".xml", ".tex", ".sql", ".kt", ".swift", ".cpp",
             ".hpp", ".lua", ".vue", ".ini", ".cfg", ".conf", ".log", ".org", ".rst"}
@@ -778,4 +777,4 @@ class Repos:
 
 
 __all__ = ["Files", "Repos", "SourceError", "SourceConflict", "SourceTooBig", "allowed",
-           "MAX_UPLOAD", "MAX_MCP_UPLOAD", "MAX_DOWNLOAD", "MAX_MCP_DOWNLOAD", "fmt_limit", "clean_store_file_path"]
+           "MAX_UPLOAD", "MAX_MCP_UPLOAD", "MAX_DOWNLOAD", "fmt_limit", "clean_store_file_path"]

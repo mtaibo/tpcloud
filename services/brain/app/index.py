@@ -61,6 +61,7 @@ class Index:
     def __init__(self, file: Path, vault: Vault):
         self.vault = vault
         self.lock = threading.RLock()
+        self.generation = 0  # goes up on every sync: what caches built from the index key on
         self.db = sqlite3.connect(str(file), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("pragma journal_mode=wal")
@@ -76,6 +77,7 @@ class Index:
     def sync(self, paths: list[str] | None = None) -> None:
         """Bring the index up to date: the given paths, or every file whose mtime changed."""
         with self.lock:
+            self.generation += 1
             known = {r["path"]: r["mtime"] for r in self.db.execute("select path, mtime from notes")}
             if paths is None:
                 present = set(self.vault.files())

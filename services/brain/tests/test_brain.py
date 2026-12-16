@@ -296,9 +296,14 @@ def test_mcp_over_http(client):
     assert init.status_code == 200, init.text
     tools = rpc(client, token, "tools/list").json()["result"]["tools"]
     names = {t["name"] for t in tools}
-    assert names == {"task_context", "changes_since", "events", "host_status", "request_action",
-                     "overview", "open", "video_frames", "search", "write", "edit", "move", "delete",
-                     "capture", "describe_file", "download_file", "upload_file", "move_file", "delete_file", "tasks", "save_task", "check_task", "monitors", "save_monitor", "log", "logs", "photos", "add_to_album", "calendar", "save_calendar", "save_event", "grade_change", "escrow", "save_session", "request_access"}
+    # Only the tools this access can use: no Store writing, photos, custody or Grade for this grant, and
+    # the old names (overview, host_status, video_frames) work but aren't listed.
+    assert names == {"task_context", "changes_since", "events", "request_action", "open", "search", "write", "edit",
+                     "move", "delete", "capture", "describe_file", "download_file", "tasks", "save_task", "check_task",
+                     "monitors", "save_monitor", "log", "logs", "calendar", "save_calendar", "save_event",
+                     "save_session", "request_access"}
+    schema = json.dumps(tools)
+    assert not re.search(r'"title": "', schema) and '{"type": "null"}' not in schema
 
     def call(name, args):
         res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()
@@ -625,10 +630,13 @@ def test_video_frames_through_store(client, monkeypatch):
         return res, "".join(c.get("text", "") for c in res["content"]), [c for c in res["content"] if c["type"] == "image"]
 
     _, text, images = call(g["token"], "open", {"path": "store:Clips/anim.MP4"})
-    assert len(images) == 8 and "60 fps" in text and "video_frames" in text and "t = 0.000 s" in text
+    assert len(images) == 8 and "60 fps" in text and "open it again" in text and "t = 0.000 s" in text
     assert asked[-1]["count"] == "8" and "end" not in asked[-1]
-    _, text, images = call(g["token"], "video_frames", {"path": "store:Clips/anim.MP4", "start": 2.5, "end": 2.75, "frames": 16, "size": 512})
+    _, text, images = call(g["token"], "open", {"path": "store:Clips/anim.MP4", "start": 2.5, "end": 2.75, "frames": 16, "size": 512})
     assert len(images) == 16 and "t = 2.500 s" in text
+    assert asked[-1] == {"path": f"users/{OWNER}/Clips/anim.MP4", "start": "2.5", "end": "2.75", "count": "16", "size": "512"}
+    _, text, images = call(g["token"], "video_frames", {"path": "store:Clips/anim.MP4", "start": 2.5, "end": 2.75, "frames": 16, "size": 512})
+    assert len(images) == 16 and "t = 2.500 s" in text  # the old name still works
     assert asked[-1] == {"path": f"users/{OWNER}/Clips/anim.MP4", "start": "2.5", "end": "2.75", "count": "16", "size": "512"}
     _, _, images = call(g["token"], "video_frames", {"path": "Clips/anim.MP4", "frames": 500, "size": 9999})
     assert len(images) == 30 and asked[-1]["size"] == "1280"
@@ -714,7 +722,7 @@ def test_export_and_instructions(client):
     paths = {n["path"] for n in e["notes"]}
     assert "me/health.md" in paths and "me/keys.md" not in paths and e["head"]
     text = client.get("/api/agent-instructions", headers=owner).text
-    assert text.startswith("# Brain") and "`overview`" in text and "save_session" in text
+    assert text.startswith("# Brain") and "`task_context()`" in text and "tpcloud brain upload" in text and "save_session" in text
 
 
 def test_remember_summary_skips_title(brains, me):
@@ -2818,20 +2826,39 @@ def test_store_upload_mcp_and_permissions(client, monkeypatch):
     err, txt = call(ro["token"], "upload_file", {"path": "UDC/Q3/SO/notes.txt", "text": "Tema 1"})
     assert not err and stored["UDC/Q3/SO/notes.txt"] == b"Tema 1"
 
-    # 3. Binary base64 upload + mtime + purpose auto-describes in branch note.
+    # 3. A binary from disk: an upload link (the bytes never pass through the model), with mtime and purpose.
     pdf_bytes = b"%PDF-1.4\nfake pdf bytes"
     err, txt = call(wr["token"], "upload_file", {
         "path": "store:UDC/Q3/SO/Teoria/Tema1_Procesos_Diapositivas.pdf",
-        "content_base64": base64.b64encode(pdf_bytes).decode(),
-        "mtime": 1734100000.0,
         "purpose": "Diapositivas del Tema 1 (procesos)",
     })
-    assert not err and "Uploaded" in txt and "## Files" in txt
+    assert not err and "curl -fsS -T <local file> 'http://localhost/brain/files/t/tpl_" in txt and "one file" in txt
+    url = _link(txt)
+    r = client.put(url, params={"mtime": 1734100000.0}, content=pdf_bytes)
+    assert r.status_code == 200, r.text
+    assert r.json()["sha256"] == __import__("hashlib").sha256(pdf_bytes).hexdigest() and r.json()["described"]
     assert stored["UDC/Q3/SO/Teoria/Tema1_Procesos_Diapositivas.pdf"] == pdf_bytes
     assert mtimes["UDC/Q3/SO/Teoria/Tema1_Procesos_Diapositivas.pdf"] == 1734100000.0
+    assert client.put(url, content=b"again").status_code == 410  # a one-file link is used once
     so_note = client.get("/api/note", headers=owner, params={"path": "udc/so/so.md"}).json()["text"]
     assert "UDC/Q3/SO/Teoria/Tema1_Procesos_Diapositivas.pdf" in so_note
     assert "Diapositivas del Tema 1 (procesos)" in so_note
+
+    # 3b. A folder link takes a batch: multipart filenames, `?name=` for subfolders; never outside it.
+    err, txt = call(wr["token"], "upload_file", {"path": "UDC/Q3/SO/Practicas/"})
+    assert not err and "for f in" in txt
+    url = _link(txt)
+    assert client.post(url, files={"file": ("p1.pdf", b"one")}).status_code == 200
+    assert client.post(url, files={"file": ("p2.pdf", b"two")}).status_code == 200
+    assert client.put(url, params={"name": "sub/p3.c"}, content=b"int main(){}").status_code == 200
+    assert stored["UDC/Q3/SO/Practicas/p1.pdf"] == b"one" and stored["UDC/Q3/SO/Practicas/sub/p3.c"] == b"int main(){}"
+    assert client.put(url, params={"name": "../../Personal/x.pdf"}, content=b"x").status_code in (400, 403)
+    assert client.put(url, content=b"no name").status_code == 400
+    assert not any(k.startswith("Personal/") for k in stored)
+
+    # 3c. A link for a file that's already there is refused up front unless overwrite.
+    err, txt = call(wr["token"], "upload_file", {"path": "UDC/Q3/SO/existing.txt"})
+    assert err and "overwrite" in txt
 
     # 4. files_write implies read (`open` works even though `files` is empty).
     err, txt = call(wr["token"], "open", {"path": "store:UDC/Q3/SO/existing.txt"})
@@ -2853,13 +2880,11 @@ def test_store_upload_mcp_and_permissions(client, monkeypatch):
     assert err
     err, _ = call(wr["token"], "upload_file", {"path": "UDC/Q3/.hidden", "text": "nope"})
     assert err
-    err, txt = call(wr["token"], "upload_file", {"path": "UDC/Q3/bad.bin", "content_base64": "not-base64!!!"})
-    assert err and "base64" in txt
-    err, _ = call(wr["token"], "upload_file", {"path": "UDC/Q3/both.txt", "text": "a", "content_base64": "YQ=="})
-    assert err
+    err, txt = call(wr["token"], "upload_file", {"path": "UDC/Q3/SO//Secret/a.txt", "text": "nope"})
+    assert err and not any("Secret" in k for k in stored)
     monkeypatch.setattr(main.mcp_server, "MAX_MCP_UPLOAD", 16)
     err, txt = call(wr["token"], "upload_file", {"path": "UDC/Q3/big.txt", "text": "x" * 32})
-    assert err and "/brain/files/upload" in txt
+    assert err and "upload link" in txt
     assert sources.MAX_UPLOAD > 0
 
 
@@ -2901,6 +2926,7 @@ def test_store_upload_http_endpoint(client, monkeypatch):
         "path": "UDC/Q3/SO/Teoria/Tema2_Hilos_Diapositivas.pdf",
         "store_path": "store:UDC/Q3/SO/Teoria/Tema2_Hilos_Diapositivas.pdf",
         "size": len(payload),
+        "sha256": __import__("hashlib").sha256(payload).hexdigest(),
         "overwritten": False,
         "described": True,
     }
@@ -3060,28 +3086,32 @@ def test_store_move_and_delete_permissions(client, monkeypatch):
     assert {"file_move", "file_delete"} <= actions
 
 
-def test_store_download_mcp_and_permissions(client, monkeypatch):
-    import base64
+def _link(text: str) -> str:
+    """The transfer link's path on the test app (served at the root here, at /brain behind the gateway)."""
+    m = re.search(r"/brain(/files/t/tpl_[A-Za-z0-9_-]+)", text)
+    assert m, text
+    return m.group(1)
+
+
+def test_store_download_links_and_permissions(client, monkeypatch):
     import hashlib
+    import io
+    import zipfile
     import app.main as main
-    from app import sources
 
     owner = {"cookie": "session=ok"}
     pdf_bytes = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n" + bytes(range(256)) * 4 + b"\n%%EOF\n"
     expected_sha = hashlib.sha256(pdf_bytes).hexdigest()
-    boundary_ok = b"A" * 32
-    boundary_over = b"B" * 33
-    stored, _ = _fake_store(
+    _fake_store(
         monkeypatch,
         main,
         initial={
             "UDC/Q3/DS/EffectiveJava_Ch4.pdf": pdf_bytes,
             "UDC/Q3/SO/Teoria/Tema1.pdf": b"%PDF-1.4\nso",
             "UDC/Q3/SO/Secret/private.pdf": b"shh",
-            "UDC/Q3/exact.bin": boundary_ok,
-            "UDC/Q3/over.bin": boundary_over,
             "Personal/bank.pdf": b"secret-bank-data",
             "Brain/udc/so/diagram.png": b"\x89PNG\r\n\x1a\nfake",
+            "shared/family.pdf": b"everyone's",
         },
         dirs={"UDC/Q3/SO/Teoria"},
     )
@@ -3091,71 +3121,67 @@ def test_store_download_mcp_and_permissions(client, monkeypatch):
     }).status_code == 200
     assert client.put("/api/files/hidden", headers=owner, json={"path": "UDC/Q3/SO/Secret", "hidden": True}).status_code == 200
 
-    # Grant with explicit files pattern.
     ro = client.post("/api/grants", headers=owner, json={"name": "Reader", "files": ["UDC/**"]}).json()
-    # Grant with NO `files`, only branch allow (`udc/**`) → sees Brain/udc/** and linked store:UDC/Q3/SO.
     branch_only = client.post("/api/grants", headers=owner, json={"name": "StudyBot", "allow": ["udc/**"]}).json()
-    # Grant with files_write only (implies read).
     wr = client.post("/api/grants", headers=owner, json={"name": "Muse", "files_write": ["UDC/**"]}).json()
+    everything = client.post("/api/grants", headers=owner, json={"name": "All", "files": ["**"]}).json()
 
     def call(tok, name, args):
         res = rpc(client, tok, "tools/call", {"name": name, "arguments": args}).json()["result"]
         return res.get("isError", False), "".join(c.get("text", "") for c in res["content"])
 
-    # 1. Byte-identical PDF download + exact SHA-256 verification.
+    # 1. A link, never the bytes: the answer is small whatever the file's size, and curl-ready.
     err, txt = call(ro["token"], "download_file", {"path": "store:UDC/Q3/DS/EffectiveJava_Ch4.pdf"})
     assert not err, txt
-    header, b64 = txt.split("\n\n", 1)
-    meta = dict(line.split(": ", 1) for line in header.splitlines())
-    assert meta["path"] == "store:UDC/Q3/DS/EffectiveJava_Ch4.pdf"
-    assert meta["size"] == str(len(pdf_bytes))
-    assert meta["mime_type"] == "application/pdf"
-    assert meta["sha256"] == expected_sha
-    assert meta["encoding"] == "base64"
-    decoded = base64.b64decode(b64.strip())
-    assert decoded == pdf_bytes
-    assert hashlib.sha256(decoded).hexdigest() == expected_sha
+    assert "curl -fsSL -o 'EffectiveJava_Ch4.pdf' 'http://localhost/brain/files/t/tpl_" in txt and len(txt) < 600
+    url = _link(txt)
+    for _ in range(2):  # usable again until it expires (curl retries)
+        r = client.get(url)
+        assert r.status_code == 200 and r.content == pdf_bytes
+        assert r.headers["x-sha256"] == expected_sha and r.headers["content-type"] == "application/pdf"
 
-    # 2. Works without `store:` prefix and with `files_write` (implies read).
+    # 2. Without `store:`, and with files_write (which implies read); branch folders too.
     err, txt = call(wr["token"], "download_file", {"path": "UDC/Q3/SO/Teoria/Tema1.pdf"})
-    assert not err
-    assert base64.b64decode(txt.split("\n\n", 1)[1].strip()) == b"%PDF-1.4\nso"
-
-    # 3. Branch-linked folder & Brain/<branch> folder are downloadable; sibling UDC folders outside branch are refused.
-    err, txt = call(branch_only["token"], "download_file", {"path": "store:UDC/Q3/SO/Teoria/Tema1.pdf"})
-    assert not err and base64.b64decode(txt.split("\n\n", 1)[1].strip()) == b"%PDF-1.4\nso"
+    assert not err and client.get(_link(txt)).content == b"%PDF-1.4\nso"
     err, txt = call(branch_only["token"], "download_file", {"path": "store:Brain/udc/so/diagram.png"})
-    assert not err and base64.b64decode(txt.split("\n\n", 1)[1].strip()) == b"\x89PNG\r\n\x1a\nfake"
+    assert not err and client.get(_link(txt)).content == b"\x89PNG\r\n\x1a\nfake"
     err, txt = call(branch_only["token"], "download_file", {"path": "store:UDC/Q3/DS/EffectiveJava_Ch4.pdf"})
-    assert err and "request_access" in txt
+    assert err and "can't see" in txt
 
-    # 4. Outside granted folders, hidden files, traversal, dotfiles, photos, directories, and missing files are refused.
-    err, txt = call(ro["token"], "download_file", {"path": "Personal/bank.pdf"})
-    assert err and "request_access" in txt and "files" in txt
-    err, _ = call(ro["token"], "download_file", {"path": "UDC/Q3/SO/Secret/private.pdf"})
-    assert err
-    err, _ = call(ro["token"], "download_file", {"path": "UDC/../Personal/bank.pdf"})
-    assert err
-    err, _ = call(ro["token"], "download_file", {"path": "UDC/Q3/.hidden"})
-    assert err
-    err, _ = call(ro["token"], "download_file", {"path": "photos/2026/a.jpg"})
-    assert err
-    err, txt = call(ro["token"], "download_file", {"path": "UDC/Q3/SO/Teoria"})
-    assert err and "folder" in txt
-    err, txt = call(ro["token"], "download_file", {"path": "UDC/Q3/SO/missing.pdf"})
-    assert err and "Not found" in txt
+    # 3. A folder comes as a zip of what the access may read (never the hidden folder), with SHA256SUMS.
+    err, txt = call(branch_only["token"], "download_file", {"path": "store:UDC/Q3/SO"})
+    assert not err and "zip" in txt and "-o 'SO.zip'" in txt
+    r = client.get(_link(txt))
+    assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    assert sorted(z.namelist()) == ["SO/SHA256SUMS", "SO/Teoria/Tema1.pdf"]
+    assert z.read("SO/Teoria/Tema1.pdf") == b"%PDF-1.4\nso"
+    assert hashlib.sha256(b"%PDF-1.4\nso").hexdigest() in z.read("SO/SHA256SUMS").decode()
 
-    # 5. Size limit tested at the exact boundary: == MAX_MCP_DOWNLOAD succeeds; +1 fails and points to HTTP endpoint.
-    monkeypatch.setattr(main.mcp_server, "MAX_MCP_DOWNLOAD", 32)
-    err, txt = call(ro["token"], "download_file", {"path": "UDC/Q3/exact.bin"})
-    assert not err
-    assert base64.b64decode(txt.split("\n\n", 1)[1].strip()) == boundary_ok
-    err, txt = call(ro["token"], "download_file", {"path": "UDC/Q3/over.bin"})
-    assert err and "/brain/files/download" in txt and "32 B" in txt
-    assert sources.MAX_DOWNLOAD > sources.MAX_MCP_DOWNLOAD
+    # 4. Refused: outside the grant, hidden (also spelled with //), traversal, dotfiles, photos, shared, missing.
+    for bad in ("Personal/bank.pdf", "UDC/Q3/SO/Secret/private.pdf", "UDC/Q3/SO//Secret/private.pdf",
+                "UDC/../Personal/bank.pdf", "UDC/Q3/.hidden", "photos/2026/a.jpg", "UDC/Q3/SO/missing.pdf"):
+        err, txt = call(ro["token"], "download_file", {"path": bad})
+        assert err and "tpl_" not in txt, (bad, txt)
+    err, txt = call(everything["token"], "download_file", {"path": "shared/family.pdf"})
+    assert err and "tpl_" not in txt  # `**` is the owner's own Store, never the folder every account shares
 
-    # 6. Audit log recorded file_download.
+    # 5. Links die: a bad token, a revoked grant, an expired link.
+    assert client.get("/files/t/tpl_nope").status_code == 404
+    err, txt = call(ro["token"], "download_file", {"path": "UDC/Q3/DS/EffectiveJava_Ch4.pdf"})
+    live = _link(txt)
+    with main.brains.grants.lock:
+        main.brains.grants.db.execute("update transfer_links set expires = 0")
+        main.brains.grants.db.commit()
+    assert client.get(live).status_code == 410
+    err, txt = call(wr["token"], "download_file", {"path": "UDC/Q3/DS/EffectiveJava_Ch4.pdf"})
+    live = _link(txt)
+    assert client.delete(f"/api/grants/{wr['id']}", headers=owner).status_code in (200, 204)
+    assert client.get(live).status_code == 403
+
+    # 6. The audit log has the link and the download.
     act = client.get("/api/activity", headers=owner, params={"grant": ro["id"]}).json()
+    assert any(a["action"] == "file_link" for a in act)
     assert any(a["action"] == "file_download" and "store:UDC/Q3/DS/EffectiveJava_Ch4.pdf" in a["paths"] for a in act)
 
 
@@ -3278,3 +3304,113 @@ def test_store_list_http_endpoint(client, monkeypatch):
     assert r.status_code == 200 and r.json()["type"] == "file"
     assert r.json()["files"] == [{"path": "UDC/Q3/SO/p1.pdf", "rel": "p1.pdf", "size": 2, "modified": r.json()["files"][0]["modified"]}]
     assert client.get("/files/list", headers=auth, params={"path": "UDC/Q3/DS/Secret/hidden.pdf"}).status_code == 403
+
+
+def test_move_never_shows_a_note_the_ai_cant_see(brains, me):
+    """Moving onto an existing path used to answer with that note's text, secret ones included."""
+    b = seed(brains, me)
+    a, _ = ai(brains, write="write")
+    for target in ("projects/tpcloud/keys.md", "me/health.md"):
+        with pytest.raises((Conflict, Denied)) as e:
+            b.move(a, "projects/tpcloud/store.md", target)
+        assert "1234" not in str(e.value) and "Allergic" not in str(e.value)
+        assert getattr(e.value, "current", None) is None
+    assert b.vault.read("projects/tpcloud/store.md") is not None
+
+
+def test_store_paths_are_compared_in_one_spelling(brains):
+    """`a//b`, `.` and `..` reach the same file in Store, so they must never slip past a hidden folder."""
+    b = brains.get(OWNER)
+    a, _ = ai(brains, files=["UDC/**"], files_write=["UDC/**"], files_delete=["UDC/**"])
+    b.hidden.set(OWNER, "UDC/Q3/private", True)
+    for spelled in ("UDC/Q3/private/x.pdf", "UDC/Q3//private/x.pdf", "UDC//Q3/private/x.pdf", "UDC/Q3/./private/x.pdf",
+                    "UDC/Q3/z/../private/x.pdf", "store:UDC/Q3//private/x.pdf"):
+        assert not b.file_allowed(a, spelled), spelled
+        assert not b.file_write_allowed(a, spelled), spelled
+        assert not b.file_delete_allowed(a, spelled), spelled
+    assert b.file_allowed(a, "UDC/Q3/public/x.pdf") and b.file_allowed(a, "store:UDC/Q3/public/x.pdf")
+
+
+def test_shared_and_photos_need_a_pattern_that_names_them(brains):
+    b = brains.get(OWNER)
+    everything, _ = ai(brains, files=["**"], files_write=["*"], files_delete=["**"])
+    for path in ("shared/family.pdf", "shared", "photos/2026/a.jpg"):
+        assert not b.file_allowed(everything, path)
+        assert not b.file_write_allowed(everything, path) and not b.file_delete_allowed(everything, path)
+    assert b.file_allowed(everything, "UDC/x.pdf")
+    named, _ = ai(brains, files=["shared/Viajes/**"])
+    assert b.file_allowed(named, "shared/Viajes/plan.pdf") and not b.file_allowed(named, "shared/other.pdf")
+
+
+def test_each_access_lists_only_the_tools_it_can_use(client):
+    owner = {"cookie": "session=ok"}
+
+    def names(body):
+        g = client.post("/api/grants", headers=owner, json=body).json()
+        return g["token"], {t["name"] for t in rpc(client, g["token"], "tools/list").json()["result"]["tools"]}
+
+    tok, reader = names({"name": "Reader", "allow": ["udc/**"], "write": "none"})
+    assert reader == {"task_context", "changes_since", "events", "open", "search", "download_file", "tasks",
+                      "monitors", "logs", "calendar", "request_access"}
+    _, full = names({"name": "Full", "allow": ["**"], "write": "write", "files_write": ["UDC/**"], "files_delete": ["UDC/**"],
+                     "albums": ["Comida"], "custody": True, "grade": "write"})
+    assert {"upload_file", "move_file", "delete_file", "photos", "add_to_album", "escrow", "grade_change",
+            "request_action"} <= full
+    assert not full & {"overview", "host_status", "video_frames"}
+    # A hidden tool still answers, and refuses on its own when the access lacks it.
+    res = rpc(client, tok, "tools/call", {"name": "escrow", "arguments": {}}).json()["result"]
+    assert res["isError"] and "custody" in res["content"][0]["text"]
+    res = rpc(client, tok, "tools/call", {"name": "overview", "arguments": {}}).json()["result"]
+    assert not res.get("isError") and "## Manual" in res["content"][0]["text"]
+    res = rpc(client, tok, "tools/call", {"name": "task_context", "arguments": {}}).json()["result"]
+    assert not res.get("isError") and "## Manual" in res["content"][0]["text"]
+
+
+def test_one_grant_lookup_per_call(client, monkeypatch):
+    import app.main as main
+
+    owner = {"cookie": "session=ok"}
+    g = client.post("/api/grants", headers=owner, json={"name": "C", "allow": ["projects/**"]}).json()
+    calls = []
+    real = main.brains.grants.by_token
+    monkeypatch.setattr(main.brains.grants, "by_token", lambda t: calls.append(t) or real(t))
+    res = rpc(client, g["token"], "tools/call", {"name": "tasks", "arguments": {}}).json()["result"]
+    assert not res.get("isError") and len(calls) == 1
+
+
+def test_events_keep_host_and_backups_to_tpcloud_accesses(client, monkeypatch):
+    import app.main as main
+
+    owner = {"cookie": "session=ok"}
+    monkeypatch.setattr(main.host, "read_backup_status", lambda: {"ok": False, "detail": "disk gone", "dirs": ["/b"]})
+
+    async def status():
+        return {"host": {"version": "0.9.18"}, "services": {}, "backup": None}
+
+    monkeypatch.setattr(main.host, "compact_status", status)
+    outsider = client.post("/api/grants", headers=owner, json={"name": "Study", "allow": ["udc/**"]}).json()
+    res = rpc(client, outsider["token"], "tools/call", {"name": "events", "arguments": {}}).json()["result"]
+    assert "disk gone" not in res["content"][0]["text"] and "Host" not in res["content"][0]["text"]
+    insider = client.post("/api/grants", headers=owner, json={"name": "Ops", "allow": ["projects/**"]}).json()
+    res = rpc(client, insider["token"], "tools/call", {"name": "events", "arguments": {}}).json()["result"]
+    assert "disk gone" in res["content"][0]["text"] and "TPCloud Host Status" in res["content"][0]["text"]
+
+
+def test_cli_upload_request(client, monkeypatch):
+    """What `tpcloud brain upload` sends: multipart with the full Store path and overwrite as form fields;
+    it checks the answer's sha256 against its own."""
+    import hashlib
+    import app.main as main
+
+    owner = {"cookie": "session=ok"}
+    stored, _ = _fake_store(monkeypatch, main, initial={"UDC/Q3/SO/a.pdf": b"old"})
+    cli = client.post("/api/grants", headers=owner, json={"name": "Mac", "files_write": ["UDC/**"]}).json()
+    auth = {"Authorization": f"Bearer {cli['token']}"}
+    for overwrite, code in (("false", 409), ("true", 200)):
+        r = client.post("/files/upload", headers=auth, data={"path": "UDC/Q3/SO/a.pdf", "overwrite": overwrite},
+                        files={"file": ("a.pdf", b"new bytes", "application/octet-stream")})
+        assert r.status_code == code, r.text
+    assert r.json()["sha256"] == hashlib.sha256(b"new bytes").hexdigest() and stored["UDC/Q3/SO/a.pdf"] == b"new bytes"
+    r = client.post("/files/upload", headers=auth, data={"path": "UDC/Q3/SO/Deep/Er/b.c", "overwrite": "false"},
+                    files={"file": ("b.c", b"int x;", "application/octet-stream")})
+    assert r.status_code == 200 and stored["UDC/Q3/SO/Deep/Er/b.c"] == b"int x;"

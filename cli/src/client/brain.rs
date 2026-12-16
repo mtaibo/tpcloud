@@ -333,6 +333,95 @@ pub fn download(path: &str, to: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+/// `tpcloud brain upload <local> <store path> [--overwrite]`: local files into Store with this
+/// computer's brain access, never asking for a token. A folder goes up whole, keeping its layout;
+/// a Store path ending in '/' means "into this folder". Every file is checked against the SHA-256
+/// the server computed of what it stored.
+pub fn upload(local: &Path, dest: &str, overwrite: bool) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    const MAX: u64 = 50 << 20;
+    let cfg = load_config();
+    let Some(token) = cfg["token"].as_str().map(str::to_string) else {
+        bail!("this computer has no brain access yet: `tpcloud brain install`")
+    };
+    if !local.exists() {
+        bail!("{} doesn't exist", local.display());
+    }
+    let dest = dest.trim().trim_start_matches("store:").trim_start_matches('/');
+    let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // Where the file or the folder itself lands in Store.
+    let base = if dest.ends_with('/') || dest.is_empty() { format!("{dest}{name}") } else { dest.to_string() };
+    let base = base.trim_matches('/').to_string();
+    let mut files: Vec<(std::path::PathBuf, String)> = Vec::new();
+    if local.is_dir() {
+        let mut todo = vec![(local.to_path_buf(), base.clone())];
+        while let Some((dir, store)) = todo.pop() {
+            for entry in std::fs::read_dir(&dir)? {
+                let entry = entry?;
+                let n = entry.file_name().to_string_lossy().into_owned();
+                if n.starts_with('.') {
+                    continue; // Store hides dot files, and they're usually not meant to travel
+                }
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
+                    todo.push((entry.path(), format!("{store}/{n}")));
+                } else if kind.is_file() {
+                    files.push((entry.path(), format!("{store}/{n}")));
+                }
+            }
+        }
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+    } else {
+        files.push((local.to_path_buf(), base.clone()));
+    }
+    if files.is_empty() {
+        ui::done(&format!("Nothing to upload in {}.", local.display()));
+        return Ok(());
+    }
+    let (mut remote, _) = connect()?;
+    remote.token = Some(token);
+    let (mut sent, mut bytes, mut failed) = (0usize, 0u64, Vec::new());
+    for (file, store) in &files {
+        let size = std::fs::metadata(file)?.len();
+        if size > MAX {
+            failed.push(format!("{}: too big ({} MB, max {} MB)", file.display(), size >> 20, MAX >> 20));
+            continue;
+        }
+        let result = (|| -> Result<String> {
+            let mut hasher = Sha256::new();
+            std::io::copy(&mut std::fs::File::open(file)?, &mut hasher)?;
+            let local_sha: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            let res = remote.post_multipart(
+                "/brain/files/upload",
+                &[("path", store.as_str()), ("overwrite", if overwrite { "true" } else { "false" })],
+                "file",
+                file,
+            )?;
+            match res["sha256"].as_str() {
+                Some(got) if got == local_sha => Ok(local_sha),
+                Some(got) => bail!("Store's copy doesn't match (SHA-256 {got}, expected {local_sha})"),
+                None => bail!("the server didn't confirm the upload (update the host: `tpcloud update`)"),
+            }
+        })();
+        match result {
+            Ok(sha) => {
+                sent += 1;
+                bytes += size;
+                println!("  {} store:{store}  {}", ui::dim(&format!("{:>9}", human(size))), ui::dim(&sha[..12]));
+            }
+            Err(e) => failed.push(format!("{}: {}", file.display(), brain_error(e))),
+        }
+    }
+    ui::done(&format!("{sent} of {} files uploaded to store:{base} ({}), SHA-256 checked.", files.len(), human(bytes)));
+    if !failed.is_empty() {
+        for f in &failed {
+            eprintln!("  {f}");
+        }
+        bail!("{} couldn't be uploaded", if failed.len() == 1 { "1 file".to_string() } else { format!("{} files", failed.len()) });
+    }
+    Ok(())
+}
+
 fn human(bytes: u64) -> String {
     match bytes {
         b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),

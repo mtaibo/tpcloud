@@ -175,6 +175,7 @@ class Brain:
         self.records = R.Records(grants.db, grants.lock)
         self.calendar = C.Calendar(grants.db, grants.lock)
         self.grade = grade or G.Grade(grants.db, grants.lock)
+        self._cache: dict = {}
 
     # ── helpers ──
 
@@ -305,16 +306,14 @@ class Brain:
             out += ["## Now", "", *now, ""]
 
         out += ["## Moving around", "",
-                "For a specific task, call `task_context(task)` first to get only the matching branch, guides, "
-                "open tasks and notes without loading everything; use `changes_since` to catch up on what changed "
-                "since your last session. `open` walks the tree: `''` is the root, a folder gives its note, "
-                "sub-folders, notes and files, a note gives its text, `store:<path>` reads a file (photos come back "
-                "as images, videos as frames, PDFs as text; `video_frames` looks closer at a stretch of a video, "
-                "frame by frame), `repo:<name>/<path>` a repo's file, `grade:` (and `grade:dates`, `grade:schedule`, `grade:record`, `grade:<subject>`) reads Grade when your access allows it. `search` looks in notes, files, Grade and repos at "
-                "once. Change notes with `write` and `edit` (checked against the structure above), `capture` when "
-                "unsure where something goes, `download_file` to get raw Store binaries (or `tpcloud brain download '<store path>' <local folder>` on a computer with the TPCloud CLI, for files and whole folders up to 50 MB each), `upload_file` / `move_file` / `delete_file` to manage Store files when your access allows it (and HTTP `POST /brain/files/upload` with your token for large binaries), `tasks` and `save_task` for pending work, `monitors` and `save_monitor` for what to check in the morning review, `logs` and `log` for records (numbers attached to a note: weigh-ins, meals, gym sets), `calendar`, `save_calendar` and `save_event` for the owner's calendars (routine blocks, appointments, Grade exams/classes, any event; never write a schedule as text), `grade_change` for Grade edits (grades, exam dates, classes), `photos` and `add_to_album` when your access has a photo album, `save_session` when the "
-                "owner says «guarda el progreso», `events` / `host_status` / `request_action` for live status and "
-                "owner-approved actions, `request_access` for what your access doesn't allow."]
+                "`task_context(task)` for a concrete task, `changes_since` to catch up. `open` walks everything by path: "
+                "`''` the root, a folder, a note, `store:<path>` a file (PDFs and text as text, photos as images, videos "
+                "as frames), `repo:<name>/<path>`, `grade:`. `search` looks in notes, files and Grade at once. Edit notes "
+                "with `edit`/`write` (checked against the structure above), `capture` when unsure where something goes. "
+                "Schedules go in calendars (`calendar`, `save_event`), never as text; recurring numbers in records "
+                "(`logs`, `log`). Store bytes never go through the conversation: `tpcloud brain download`/`upload` on a "
+                "computer with the TPCloud CLI, otherwise the links `download_file`/`upload_file` give. "
+                "`request_access` for what your access doesn't allow."]
         self._log(access, "overview")
         return "\n".join(out)
 
@@ -555,8 +554,10 @@ class Brain:
                 "things done (code, design, how to talk to them) and every project to the detail.\n\n"
                 "- The brain comes first. For a concrete task, call `task_context(task)` first to get only the "
                 "critical rules, matching guides, current project state, open tasks and ranked notes to open on "
-                "demand. Use `overview` when exploring broadly (or if it wasn't injected at session start), and "
-                "`changes_since` to catch up on what changed since your last session.\n"
+                "demand. Call `task_context()` with no task for the whole overview (if it wasn't injected at session "
+                "start), and `changes_since` to catch up on what changed since your last session.\n"
+                "- Store files move with `tpcloud brain download '<store path>' <folder>` and `tpcloud brain upload "
+                "<local path> '<store path>'`, never through the conversation.\n"
                 "- Before answering anything about the user, their projects or their preferences, look in the "
                 "brain (`task_context`, `search`, `open`) instead of assuming.\n"
                 "- When something changes that a later session will need (a decision, a project's state, pending "
@@ -782,7 +783,9 @@ class Brain:
             if text is None:
                 raise NotFound(f"No note at `{src}`.")
             if self.vault.exists(dst):
-                raise Conflict(f"`{dst}` already exists.", self.vault.read(dst), N.version_of(self.vault.read(dst)))
+                # Never the text: the note there may be one this caller can't see (secret, private,
+                # another branch), and a conflict's text goes straight to the AI.
+                raise Conflict(f"`{dst}` already exists: pick another path.")
             new = self._prepare(access, dst, text, text)
             commit = self.vault.apply({src: None, dst: new}, _message(message, f"docs: move {src} to {dst}"), access.author)
         self.index.sync([src, dst])
@@ -791,10 +794,29 @@ class Brain:
 
     # ── each branch's files (its own `Brain/<branch>` folder in Store, plus folders named in `sources`) ──
 
+    def _cached(self, kind: str, access: Access, extra, build):
+        """`build()` once per index generation and per what the caller can see (`open` and `search`
+        ask for these on every call, and each walks the whole index)."""
+        g = access.grant
+        who = ("owner",) if g is None else (g.id, tuple(g.allow), tuple(g.deny), g.ceiling)
+        key = (kind, self.index.generation, who, extra)
+        hit = self._cache.get(key)
+        if hit is not None:
+            return hit
+        value = build()
+        if len(self._cache) > 256:
+            self._cache.clear()
+        self._cache[key] = value
+        return value
+
     def branch_folders(self, access: Access, branch: str | None = None) -> list[dict]:
         """[{branch, folder, note}] for the branches the caller sees: each one's own `Brain/<branch>`
         folder and the Store folders named in its notes' `sources`; with `branch`, only that branch
         and the ones inside it."""
+        return [dict(x) for x in self._cached("branch_folders", access, branch,
+                                              lambda: self._branch_folders(access, branch))]
+
+    def _branch_folders(self, access: Access, branch: str | None = None) -> list[dict]:
         out = []
         b0 = (branch or "").strip("/")
         folders: set[str] = set()
@@ -824,8 +846,8 @@ class Brain:
         folder of a branch it can see (or its grant's own `files` patterns), and not hidden."""
         if access.is_owner:
             return True
-        path = path.strip("/")
-        if self.hidden.covers(self.owner, path, hidden):
+        path = _store_norm(path)
+        if path is None or self.hidden.covers(self.owner, path, hidden):
             return False
         if access.can_file(path):
             return True
@@ -850,7 +872,7 @@ class Brain:
         when its grant's `files_write` (or `files_delete`) patterns cover `path` and nothing hidden is touched."""
         if access.is_owner:
             return True
-        path = path.strip().strip("/")
+        path = _store_norm(path)
         if not path or self._touches_hidden(path, hidden):
             return False
         return access.can_file_write(path)
@@ -860,13 +882,16 @@ class Brain:
         an AI only when its grant's `files_delete` patterns cover `path` and nothing hidden is touched."""
         if access.is_owner:
             return True
-        path = path.strip().strip("/")
+        path = _store_norm(path)
         if not path or self._touches_hidden(path, hidden):
             return False
         return access.can_file_delete(path)
 
     def file_notes(self, access: Access) -> dict[str, str]:
         """{path: purpose} from the `## Files` section of every folder note the caller sees."""
+        return dict(self._cached("file_notes", access, None, lambda: self._file_notes(access)))
+
+    def _file_notes(self, access: Access) -> dict[str, str]:
         out: dict[str, str] = {}
         for r in self.index.all():
             if N.is_folder_note(r["path"]) and self._visible(access, r):
@@ -897,8 +922,8 @@ class Brain:
 
     def describe_file(self, access: Access, path: str, purpose: str, message: str | None = None) -> WriteResult:
         """Write what a file is for under `## Files` in its branch's note."""
-        path = path.strip().strip("/").removeprefix("store:")
-        if not self.file_allowed(access, path):
+        path = _store_norm(path)
+        if not path or not self.file_allowed(access, path):
             raise Denied(f"You can't see `{path}` in the owner's files.")
         branch = self._branch_of_file(access, path)
         purpose = " ".join((purpose or "").split())
@@ -2180,6 +2205,24 @@ class Brain:
         return matches[0] if matches else f"topics/{s}"
 
 
+def _store_norm(path: str) -> str | None:
+    """A Store path in the one spelling every permission check compares (`a/b/c`), or None when it
+    can't be compared safely. Store collapses `a//b` and would resolve `.`/`..`, so a path spelled
+    that way could reach a hidden file while looking like it's elsewhere."""
+    raw = (path or "").strip()
+    if raw.startswith("store:"):
+        raw = raw[len("store:"):].strip()
+    raw = raw.strip("/")
+    if not raw:
+        return ""
+    if "\\" in raw or any(ord(c) < 32 for c in raw):
+        return None
+    parts = raw.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    return raw
+
+
 def _note_path(path: str) -> str:
     """Where a note may be written: old-layout paths (`_system/…`, `…/_index.md`) land where they live
     now, and no new name starts with `_`."""
@@ -2272,6 +2315,9 @@ class Brains:
 
         self.escrow = Escrow(data_dir / "escrow", self.grants.db, self.grants.lock)
         self.grade = G.Grade(self.grants.db, self.grants.lock)
+        from .transfers import Transfers
+
+        self.transfers = Transfers(self.grants.db, self.grants.lock)
         self._open: dict[str, Brain] = {}
         self._lock = threading.Lock()
 

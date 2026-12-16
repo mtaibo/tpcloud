@@ -337,6 +337,16 @@ enum BrainAction {
         /// Where to put them (the current folder when left out). A folder's contents go inside, keeping its layout.
         to: Option<std::path::PathBuf>,
     },
+    /// Put local files or a whole folder into Store, with this computer's brain access (where its AIs may upload).
+    Upload {
+        /// The local file or folder.
+        local: std::path::PathBuf,
+        /// Where in Store, e.g. 'UDC/Q3/SO/' (ending in '/': into that folder) or 'UDC/Q3/SO/notes.pdf'.
+        path: String,
+        /// Replace files that are already there.
+        #[arg(long)]
+        overwrite: bool,
+    },
     /// The brain as an MCP server over stdio, for AI tools on this computer (what `install` connects them to).
     Mcp,
     /// The old name of `install`.
@@ -473,6 +483,7 @@ fn run() -> Result<()> {
             Some(BrainAction::Import { bundle }) => client::brain::import(&bundle),
             Some(BrainAction::Sync { to }) => client::brain::sync(to.as_deref()),
             Some(BrainAction::Download { path, to }) => client::brain::download(&path, to.as_deref()),
+            Some(BrainAction::Upload { local, path, overwrite }) => client::brain::upload(&local, &path, overwrite),
             Some(BrainAction::Mcp) => client::brain::mcp(),
             Some(BrainAction::SetupAgents { no_copy }) => client::brain::setup_agents(!no_copy),
         },

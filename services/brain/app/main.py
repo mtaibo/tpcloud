@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import asyncio
+import hashlib
 import json
 import time
 import urllib.parse
@@ -39,7 +40,7 @@ BACKUP_DIRS = [d for d in (os.getenv("BRAIN_BACKUP_DIR", ""), os.getenv("BRAIN_B
 
 brains = Brains(DATA_DIR)
 oauth = OAuth(brains.grants, PUBLIC_URL)
-mcp = mcp_server.build(brains)
+mcp = mcp_server.build(brains, PUBLIC_URL)
 mcp_app = mcp_server.http_app(mcp)
 
 
@@ -884,26 +885,29 @@ async def grant_upload_file(
             buf.extend(chunk)
         data = bytes(buf)
 
-    res = await brains.files.upload(access.owner, clean, data, mtime=file_mtime, overwrite=do_overwrite)
+    return await _save_upload(access, brain, clean, data, do_overwrite, file_mtime, file_purpose)
+
+
+async def _save_upload(access: Access, brain, clean: str, data: bytes, overwrite: bool,
+                       mtime: float | None, purpose: str | None) -> dict:
+    """Store one uploaded file (already checked against the grant), log it and describe it."""
+    res = await brains.files.upload(access.owner, clean, data, mtime=mtime, overwrite=overwrite)
     brain._log(access, "file_upload", [f"store:{res['path']}"],
                f"{res['size']} B" + (" (replaced)" if res["overwritten"] else ""))
-    described = False
-    describe_error = None
-    if file_purpose and file_purpose.strip():
-        try:
-            brain.describe_file(access, res["path"], file_purpose)
-            described = True
-        except BrainError as e:
-            describe_error = str(e)
     out = {
         "path": res["path"],
         "store_path": f"store:{res['path']}",
         "size": res["size"],
+        "sha256": hashlib.sha256(data).hexdigest(),
         "overwritten": res["overwritten"],
-        "described": described,
+        "described": False,
     }
-    if describe_error:
-        out["describe_error"] = describe_error
+    if purpose and purpose.strip():
+        try:
+            brain.describe_file(access, res["path"], purpose)
+            out["described"] = True
+        except BrainError as e:
+            out["describe_error"] = str(e)
     return out
 
 
@@ -926,19 +930,46 @@ async def grant_download_file(
                      f"(ask with `request_access(what='files', value='{top}/**')`).")
     data, info = await brains.files.download(access.owner, clean, max_bytes=MAX_DOWNLOAD)
     brain._log(access, "file_download", [f"store:{info['path']}"], f"{info['size']} B")
-    ascii_name = info["name"].encode("ascii", "replace").decode("ascii").replace('"', "_")
-    utf8_name = urllib.parse.quote(info["name"])
-    headers = {
-        "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name}',
-        "Content-Length": str(info["size"]),
-        "X-SHA256": info["sha256"],
-        "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "no-store",
-    }
-    return Response(content=data, media_type=info["mime_type"], headers=headers)
+    return Response(content=data, media_type=info["mime_type"], headers=_file_headers(info["name"], info["size"], info["sha256"]))
 
 
 MAX_LIST_FILES = 5000
+
+
+async def _readable_files(access: Access, brain, clean: str, entry: dict, links=None, hidden=None,
+                          limit: int = MAX_LIST_FILES) -> tuple[list[dict], bool]:
+    """Every file under `clean` (or the file itself) this access may read, all the way down, each with
+    its path inside the folder: what `/files/list` lists and a folder's download link zips."""
+    links = links if links is not None else brain.branch_folders(access)
+    hidden = hidden if hidden is not None else brain.hidden.list(access.owner)
+    name = clean.rsplit("/", 1)[-1]
+    if entry["type"] != "directory":
+        if not brain.file_allowed(access, clean, False, links, hidden):
+            return [], False
+        return [{"path": clean, "rel": name, "size": entry.get("size"), "modified": entry.get("modified")}], False
+    files: list[dict] = []
+    truncated = False
+    todo = [clean]
+    while todo:
+        current = todo.pop(0)
+        try:
+            entries = await brains.files.list(access.owner, current)
+        except SourceError:
+            continue
+        for e in entries:
+            if str(e["name"]).startswith("."):
+                continue
+            is_dir = e["type"] == "directory"
+            if not brain.file_allowed(access, e["path"], is_dir, links, hidden):
+                continue
+            if is_dir:
+                todo.append(e["path"])
+            elif len(files) >= limit:
+                truncated = True
+            else:
+                files.append({"path": e["path"], "rel": e["path"][len(clean) + 1:],
+                              "size": e.get("size"), "modified": e.get("modified")})
+    return files, truncated
 
 
 @app.get("/files/list")
@@ -964,36 +995,176 @@ async def grant_list_files(
     entry = next((e for e in await brains.files.list(access.owner, folder) if e["name"] == name), None)
     if entry is None:
         raise HTTPException(404, f"Not found: `store:{clean}`.")
-    files: list[dict] = []
-    truncated = False
-    if entry["type"] != "directory":
-        if not brain.file_allowed(access, clean, False, links, hidden):
-            raise Denied(f"Your access doesn't let you read `store:{clean}`.")
-        files.append({"path": clean, "rel": name, "size": entry.get("size"), "modified": entry.get("modified")})
-    else:
-        todo = [clean]
-        while todo:
-            current = todo.pop(0)
-            try:
-                entries = await brains.files.list(access.owner, current)
-            except SourceError:
-                continue
-            for e in entries:
-                if str(e["name"]).startswith("."):
-                    continue
-                is_dir = e["type"] == "directory"
-                if not brain.file_allowed(access, e["path"], is_dir, links, hidden):
-                    continue
-                if is_dir:
-                    todo.append(e["path"])
-                elif len(files) >= MAX_LIST_FILES:
-                    truncated = True
-                else:
-                    files.append({"path": e["path"], "rel": e["path"][len(clean) + 1:],
-                                  "size": e.get("size"), "modified": e.get("modified")})
+    if entry["type"] != "directory" and not brain.file_allowed(access, clean, False, links, hidden):
+        raise Denied(f"Your access doesn't let you read `store:{clean}`.")
+    files, truncated = await _readable_files(access, brain, clean, entry, links, hidden)
     brain._log(access, "files_list", [f"store:{clean}"], f"{len(files)} files")
     return {"path": clean, "type": "folder" if entry["type"] == "directory" else "file",
             "files": files, "truncated": truncated, "max_size": MAX_DOWNLOAD}
+
+
+# ── one-time transfer links (`download_file` / `upload_file`): the bytes skip the model ──
+
+MAX_ZIP = 500 * 1024 * 1024
+
+
+def _link_access(link) -> tuple[Access, object]:
+    """The grant behind a link as it stands now: a revoked grant's links stop working at once."""
+    grant = brains.grants.current(link.owner, link.grant_id)
+    if grant is None:
+        raise HTTPException(403, "The access that made this link no longer exists.")
+    return Access(owner=link.owner, grant=grant), brains.get(link.owner)
+
+
+def _take_link(token: str, mode: str):
+    from .transfers import LinkError
+
+    try:
+        return brains.transfers.take(token, mode)
+    except LinkError as e:
+        raise HTTPException(410 if "expired" in str(e) or "used" in str(e) else 404, str(e)) from None
+
+
+@app.get("/files/t/{token}")
+async def link_download(token: str):
+    """A download link: the file's bytes (with `X-SHA256`), or a folder as a zip with a SHA256SUMS
+    inside. Permissions are checked again now, as the grant stands."""
+    link = _take_link(token, "download")
+    access, brain = _link_access(link)
+    clean, folder, name = clean_store_file_path(link.path)
+    entry = next((e for e in await brains.files.list(access.owner, folder) if e["name"] == name), None)
+    if entry is None:
+        raise HTTPException(404, f"Not found: `store:{clean}`.")
+    if entry["type"] != "directory":
+        if not brain.file_allowed(access, clean):
+            raise Denied(f"Your access doesn't let you read `store:{clean}`.")
+        data, info = await brains.files.download(access.owner, clean, max_bytes=MAX_DOWNLOAD)
+        brain._log(access, "file_download", [f"store:{info['path']}"], f"{info['size']} B (link)")
+        return Response(content=data, media_type=info["mime_type"], headers=_file_headers(info["name"], info["size"], info["sha256"]))
+    files, truncated = await _readable_files(access, brain, clean, entry)
+    if not files:
+        raise HTTPException(404, f"Nothing in `store:{clean}` your access can read.")
+    from fastapi.responses import StreamingResponse
+
+    return StreamingResponse(_zip_stream(access, brain, clean, name, files, truncated), media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="{name}.zip"',
+                                      "Cache-Control": "no-store", "X-Files": str(len(files))})
+
+
+class _ZipSink:
+    """Where zipfile writes as it goes: what's written is handed out and dropped (no seeking, so zipfile
+    puts each file's size after its data), so a folder streams with one file in memory at a time."""
+
+    def __init__(self):
+        self.buf = bytearray()
+        self.pos = 0
+
+    def write(self, data) -> int:
+        self.buf += data
+        self.pos += len(data)
+        return len(data)
+
+    def tell(self) -> int:
+        return self.pos
+
+    def flush(self) -> None:
+        pass
+
+    def take(self) -> bytes:
+        out = bytes(self.buf)
+        self.buf.clear()
+        return out
+
+
+async def _zip_stream(access: Access, brain, clean: str, name: str, files: list[dict], truncated: bool):
+    """A folder as a zip, sent while it's made: the first bytes leave at once (a proxy in front gives up on
+    an answer that takes minutes to start), each file read from Store only when its turn comes."""
+    import zipfile
+
+    sink = _ZipSink()
+    sums, skipped, total = [], [], 0
+    with zipfile.ZipFile(sink, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as z:
+        for f in files:
+            if (f.get("size") or 0) > MAX_DOWNLOAD:
+                skipped.append(f"{f['rel']}: bigger than {MAX_DOWNLOAD >> 20} MB")
+                continue
+            if total + (f.get("size") or 0) > MAX_ZIP:
+                skipped.append(f"{f['rel']}: the zip reached {MAX_ZIP >> 20} MB")
+                continue
+            try:
+                data, info = await brains.files.download(access.owner, f["path"], max_bytes=MAX_DOWNLOAD)
+            except SourceError as e:
+                skipped.append(f"{f['rel']}: {e}")
+                continue
+            z.writestr(f"{name}/{f['rel']}", data)
+            total += len(data)
+            sums.append(f"{info['sha256']}  {f['rel']}")
+            yield sink.take()
+        z.writestr(f"{name}/SHA256SUMS", "\n".join(sums) + "\n")
+        if skipped or truncated:
+            z.writestr(f"{name}/NOT-INCLUDED.txt",
+                       "\n".join(skipped + (["(more files than one zip takes)"] if truncated else [])) + "\n")
+    yield sink.take()
+    brain._log(access, "file_download", [f"store:{clean}/"], f"{len(sums)} files, {total} B (zip link)")
+
+
+@app.api_route("/files/t/{token}", methods=["PUT", "POST"])
+async def link_upload(token: str, request: Request, name: str = Query(default=""), mtime: float | None = Query(default=None)):
+    """An upload link: the raw body (or a multipart `file`) becomes the file the link names. A folder
+    link takes any number of files until it expires, each named by `?name=` (a path inside the folder)
+    or by the multipart filename."""
+    link = _take_link(token, "upload")
+    try:
+        access, brain = _link_access(link)
+        ctype = (request.headers.get("content-type") or "").lower()
+        raw_cl = request.headers.get("content-length")
+        if raw_cl and raw_cl.isdigit() and int(raw_cl) > MAX_UPLOAD + (1024 * 1024 if ctype.startswith("multipart/form-data") else 0):
+            raise HTTPException(413, f"File is too big (max {MAX_UPLOAD >> 20} MB).")
+        buf = bytearray()
+        fname = ""
+        if ctype.startswith("multipart/form-data"):
+            form = await request.form()
+            upload = form.get("file")
+            if upload is None or not hasattr(upload, "read"):
+                raise HTTPException(400, "Send the file in the `file` multipart field (curl -F file=@name).")
+            fname = Path(getattr(upload, "filename", "") or "").name
+            while chunk := await upload.read(1024 * 1024):
+                if len(buf) + len(chunk) > MAX_UPLOAD:
+                    raise HTTPException(413, f"File is too big (max {MAX_UPLOAD >> 20} MB).")
+                buf.extend(chunk)
+        else:
+            async for chunk in request.stream():
+                if len(buf) + len(chunk) > MAX_UPLOAD:
+                    raise HTTPException(413, f"File is too big (max {MAX_UPLOAD >> 20} MB).")
+                buf.extend(chunk)
+        if link.folder:
+            rel = (name or fname).strip().strip("/")
+            if not rel:
+                raise HTTPException(400, "This link is for a folder: name the file with `?name=<file>` or send it as multipart.")
+            target = f"{link.path}/{rel}" if link.path else rel
+        else:
+            target = link.path
+        clean, _, _ = clean_store_file_path(target)
+        if link.folder and not clean.startswith(link.path.strip("/") + "/"):
+            raise HTTPException(400, "The file must go inside the link's folder.")
+        if not brain.file_write_allowed(access, clean):
+            raise Denied(f"Your access doesn't let you upload to `store:{clean}`.")
+        return await _save_upload(access, brain, clean, bytes(buf), link.overwrite, mtime, link.purpose)
+    except BaseException:
+        if not link.folder:
+            brains.transfers.release(link)  # a failed one-file upload can be tried again with the same link
+        raise
+
+
+def _file_headers(name: str, size: int, sha: str) -> dict:
+    ascii_name = name.encode("ascii", "replace").decode("ascii").replace('"', "_")
+    return {
+        "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{urllib.parse.quote(name)}',
+        "Content-Length": str(size),
+        "X-SHA256": sha,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    }
 
 
 # ── share links (public) and their management ──

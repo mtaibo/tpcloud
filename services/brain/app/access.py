@@ -20,6 +20,8 @@ ORDER = {"public": 0, "normal": 1, "private": 2, "secret": 3}
 ALWAYS_READABLE = ("brain.md", "manual/**")
 # What `append` lets an AI create: captures, task inbox captures, saved sessions and journal lines.
 APPEND_PATHS = ("inbox/**", "tasks/inbox/**", "**/sessions/**", "journal/**")
+# Store folders a wildcard never reaches: the common folder every account shares, and the photo library.
+RESERVED_STORE = ("shared", "photos")
 
 
 @lru_cache(maxsize=512)
@@ -107,21 +109,27 @@ class Access:
         prefix = folder.strip("/") + "/"
         return any(p.strip("/").startswith(prefix) for p in self.grant.allow)
 
-    def can_file(self, path: str) -> bool:
+    def _files_match(self, path: str, *lists: list[str]) -> bool:
+        """Whether a grant's Store patterns cover `path`. `shared/` (every account's common folder) and
+        `photos/` (the library, reached only through `photos`) are never covered by a wildcard like
+        `**`: only by a pattern that names them."""
         from .sources import allowed
 
-        return (self.grant is None or allowed(path, self.grant.files)
-                or allowed(path, self.grant.files_write) or allowed(path, self.grant.files_delete))
+        patterns = [p for ps in lists for p in ps]
+        top = path.strip("/").split("/", 1)[0]
+        if top in RESERVED_STORE:
+            patterns = [p for p in patterns if p.strip("/").split("/", 1)[0] == top]
+        return allowed(path, patterns)
+
+    def can_file(self, path: str) -> bool:
+        return self.grant is None or self._files_match(path, self.grant.files, self.grant.files_write,
+                                                       self.grant.files_delete)
 
     def can_file_write(self, path: str) -> bool:
-        from .sources import allowed
-
-        return self.grant is None or allowed(path, self.grant.files_write) or allowed(path, self.grant.files_delete)
+        return self.grant is None or self._files_match(path, self.grant.files_write, self.grant.files_delete)
 
     def can_file_delete(self, path: str) -> bool:
-        from .sources import allowed
-
-        return self.grant is None or allowed(path, self.grant.files_delete)
+        return self.grant is None or self._files_match(path, self.grant.files_delete)
 
     def can_repo(self, name: str) -> bool:
         from .sources import allowed
@@ -179,13 +187,11 @@ class Access:
         private = "You can also see private notes." if g.ceiling == "private" else "Private notes are hidden from you."
         system = " You may edit the manual (`manual/`)." if g.system else ""
         files = (" Files: those of the branches you can see (each has `Brain/<branch>` in Store, plus any folder it's given)"
-                 + (f", and {', '.join(g.files)}." if g.files else ".")
-                 + " Raw binaries: `tpcloud brain download '<store path>' <local folder>` on a computer with the TPCloud CLI (files or whole folders, up to 50 MB each), `download_file` (up to 10 MB) or HTTP `GET /brain/files/download` with your token (up to 50 MB).")
+                 + (f", and {', '.join(g.files)}." if g.files else "."))
         if g.files_write:
-            files += (f" You may upload and move/rename Store files in: {', '.join(g.files_write)} "
-                      "(`upload_file`, `move_file`, or HTTP `POST /brain/files/upload` with your token for larger binaries).")
+            files += f" You may upload, move and rename files in: {', '.join(g.files_write)}."
         if g.files_delete:
-            files += f" You may also permanently delete Store files and folders in: {', '.join(g.files_delete)} (`delete_file`)."
+            files += f" You may permanently delete files and folders in: {', '.join(g.files_delete)}."
         repos = f" Repos you may read: {', '.join(g.repos)}." if g.repos else " No repos."
         if g.deletes:
             repos += f" You may delete: {', '.join(g.deletes)}."

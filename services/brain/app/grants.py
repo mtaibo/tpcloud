@@ -307,6 +307,18 @@ class Grants:
             r = self.db.execute("select * from grants where id = ? and owner = ?", (grant_id, owner)).fetchone()
         return _row_to_grant(r) if r else None
 
+    def current(self, owner: str, grant_id: str) -> Grant | None:
+        """A grant as it stands now, with any temporary permissions applied; None if it's revoked or expired."""
+        with self.lock:
+            r = self.db.execute("select * from grants where id = ? and owner = ?", (grant_id, owner)).fetchone()
+            if not r:
+                return None
+            g = _row_to_grant(r)
+            if not g.active:
+                return None
+            self._elevate(g)
+        return g
+
     def list(self, owner: str) -> list[Grant]:
         with self.lock:
             rows = self.db.execute("select * from grants where owner = ? order by created desc", (owner,)).fetchall()
