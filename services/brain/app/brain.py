@@ -613,6 +613,10 @@ class Brain:
         """Fill in the header the brain keeps itself (id, dates, author) and keep its guarantees."""
         problem = N.header_error(content)
         if problem:
+            repaired = N.repair_header(content)
+            if repaired is not None:
+                content, problem = repaired, None
+        if problem:
             # Never store a broken header as the note's text: say what's wrong instead.
             raise BrainError(f"`{path}`: {problem}")
         new = N.parse(path, content)
@@ -675,7 +679,7 @@ class Brain:
             if level == "append" and not self.vault.exists(path):
                 pass  # append grants may create new notes in their paths
             else:
-                raise Denied(f"Your access doesn't let you change `{path}`.")
+                raise Denied(_why_not_write(access, path))
         with self.vault.lock:
             old = self._check_target(access, path)
             if old is not None and base_version is None and not access.is_owner:
@@ -722,15 +726,20 @@ class Brain:
     def edit(self, access: Access, ref: str, old: str, new: str, base_version: str | None = None,
              message: str | None = None) -> WriteResult:
         path = self._resolve(access, ref)
+        if access.write_level(path) in ("none", "append"):
+            raise Denied(_why_not_write(access, path))
         text = self.vault.read(path) or ""
-        if base_version and N.version_of(text) != base_version:
-            raise Conflict(f"`{path}` changed since you read it.", text, N.version_of(text))
-        count = text.count(old) if old else 0
-        if count == 0:
-            raise BrainError("The text to replace isn't in the note. Read it again and copy it exactly.")
-        if count > 1:
-            raise BrainError("The text to replace appears more than once. Include more around it.")
-        return self.write(access, path, text.replace(old, new, 1), N.version_of(text), message)
+        if not old:
+            raise BrainError("Say which text to replace (`old`).")
+        start, end = _find_once(text, old)
+        if start is None and base_version and N.version_of(text) != base_version:
+            # Only a real conflict when the piece being replaced is gone: a note that changed elsewhere
+            # meanwhile still takes the edit (the text it replaces is checked to be there, once).
+            raise Conflict(f"`{path}` changed since you read it and the text to replace isn't there any more.",
+                           text, N.version_of(text))
+        if start is None:
+            raise BrainError(end)
+        return self.write(access, path, text[:start] + new + text[end:], N.version_of(text), message)
 
     def delete(self, access: Access, path: str, base_version: str | None = None, message: str | None = None) -> str:
         """The owner deletes anything; an AI that writes, inbox captures and what the owner gave it to delete.
@@ -2203,6 +2212,58 @@ class Brain:
         matches = sorted((f for f in folders if f.rsplit("/", 1)[-1] in (topic, s) and "/sessions" not in f),
                          key=lambda f: (_depth(f), f))
         return matches[0] if matches else f"topics/{s}"
+
+
+def _why_not_write(access: Access, path: str) -> str:
+    """Why this access can't write `path`, naming the exact permission to ask for."""
+    g = access.grant
+    if path.startswith("manual/") and g is not None and not g.system:
+        return (f"`{path}` is the manual, which changes only with the owner's OK: tell them what you'd change and "
+                "why, or ask with `request_access(what='system', ...)`.")
+    if g is not None and g.write in ("none", "append", "propose") and access.branch_allowed(path):
+        return (f"Your access may only {'read' if g.write == 'none' else 'add captures and sessions' if g.write == 'append' else 'propose changes'} "
+                f"here, so `{path}` can't be changed. Ask with `request_access(what='write', value='write', ...)`, "
+                "or `capture` what you wanted to say.")
+    top = path.split("/", 1)[0]
+    return (f"`{path}` is outside the branches you may write. Ask with `request_access(what='branch', value='{top}/**', ...)`, "
+            "or `capture` it.")
+
+
+def _find_once(text: str, old: str) -> tuple[int | None, int | str]:
+    """Where `old` is in `text`, once: (start, end), or (None, why not). An exact match first; then the
+    same words with any spacing (models re-wrap lines and change spaces), if that matches just once."""
+    count = text.count(old)
+    if count == 1:
+        i = text.index(old)
+        return i, i + len(old)
+    if count > 1:
+        return None, "The text to replace appears more than once. Include more around it."
+    words = old.split()
+    if words:
+        pattern = re.compile(r"\s+".join(re.escape(w) for w in words))
+        found = list(pattern.finditer(text))
+        if len(found) == 1:
+            return found[0].start(), found[0].end()
+        if len(found) > 1:
+            return None, "The text to replace appears more than once. Include more around it."
+    # Point at the closest line, so the next try copies it right instead of re-reading the whole note.
+    first = next((l.strip() for l in old.splitlines() if l.strip()), "")
+    near = ""
+    if first:
+        import difflib
+
+        best, best_line = 0.0, ""
+        n = len(first)
+        for line in (l.strip() for l in text.splitlines() if l.strip()):
+            # A short piece may sit inside a long line: compare against windows of its own length.
+            step = max(1, n // 4)
+            for i in range(0, max(1, len(line) - n + 1), step) if len(line) > n * 1.5 else [0]:
+                r = difflib.SequenceMatcher(None, first, line[i:i + n] if len(line) > n * 1.5 else line).ratio()
+                if r > best:
+                    best, best_line = r, line
+        if best >= 0.6:
+            near = f" The closest line in the note is: {best_line[:300]!r}"
+    return None, "The text to replace isn't in the note." + (near or " Read it again and copy it exactly.")
 
 
 def _store_norm(path: str) -> str | None:

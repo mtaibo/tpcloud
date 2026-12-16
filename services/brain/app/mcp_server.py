@@ -29,7 +29,7 @@ from mcp.types import ToolAnnotations
 
 from .access import Access
 from . import host, orchestrator, owners
-from .brain import _UNSET as _UNSET_ARG, Brains, BrainError, Conflict, Denied
+from .brain import _UNSET as _UNSET_ARG, Brains, BrainError, Conflict, Denied, _is_capture
 from . import branchfiles as BF
 from . import records as R
 from .grade import GradeError, WRITE_ACTIONS as GRADE_WRITE_ACTIONS
@@ -153,7 +153,7 @@ class BrainServer(MCPServer):
 def _translate(e: Exception) -> Exception:
     if isinstance(e, Conflict):
         return ToolError(_conflict_text(e))
-    if isinstance(e, Denied):
+    if isinstance(e, Denied) and "request_access" not in str(e):
         return ToolError(f"{e} If you need it, ask the owner with `request_access`.")
     return ToolError(str(e))
 
@@ -183,7 +183,10 @@ def _guard(fn):
 def _conflict_text(e: Conflict) -> str:
     if e.current is None:
         return str(e)
-    return f"{e}\nCurrent version: {e.version}\n\nCurrent text:\n\n{e.current}"
+    text, cap = e.current, 6000
+    if len(text) > cap:
+        text = text[:cap] + f"\n\n[… {len(e.current) - cap:,} more characters: `open` the note for the rest]"
+    return f"{e}\nCurrent version: {e.version}\n\nCurrent text:\n\n{text}"
 
 
 def _measure_args(kwargs: dict) -> int:
@@ -425,6 +428,8 @@ def build(brains: Brains, public_url: str = "http://localhost") -> MCPServer:
         path = (path or "").strip()
         if path.startswith("store:"):
             store = path[len("store:"):].strip().strip("/")
+            if not store:
+                return store_roots(access, brain)
             if end is not None or frames is not None or (start and PurePath(store).suffix.lower() in VIDEO_EXT):
                 return await open_video(access, brain, store, start, end, frames, size)
             return await open_file(access, brain, store, int(start))
@@ -450,7 +455,26 @@ def build(brains: Brains, public_url: str = "http://localhost") -> MCPServer:
         folder = path.strip("/").removesuffix("/")
         if not folder or brain.is_folder(access, folder):
             return await open_folder(access, brain, folder)
-        return open_note(access, brain, path, int(start))
+        try:
+            return open_note(access, brain, path, int(start))
+        except BrainError as e:
+            if "/" in path and not path.endswith(".md") and (brain.file_allowed(access, path) or brain.file_allowed(access, path, True)):
+                raise BrainError(f"{e} If it's a file or folder in Store, open `store:{path.strip('/')}`.") from None
+            raise
+
+    def store_roots(access, brain):
+        """`open('store:')`: the Store folders this access can reach, to start from."""
+        roots = sorted({l["folder"] for l in brain.branch_folders(access) if "/" not in l["folder"].removeprefix("Brain/") or not l["folder"].startswith("Brain/")})
+        if access.grant is not None:
+            for pattern in (*access.grant.files, *access.grant.files_write, *access.grant.files_delete):
+                fixed = re.split(r"[*?]", pattern, 1)[0].strip("/")
+                if fixed:
+                    roots.append(fixed)
+        roots = sorted(set(roots))
+        top = [r for r in roots if not any(r != o and r.startswith(o + "/") for o in roots)]
+        brain._log(access, "open", ["store:"])
+        return "# Store\n\nWhere you can look (open any of them):\n\n" + "\n".join(f"- `store:{r}/`" for r in top) \
+            if top else "There's nothing in Store you can see."
 
     async def open_video(access, brain, path, start, end, count, size_px):
         entry, _, _ = await store_entry(access, brain, path)
@@ -703,6 +727,10 @@ def build(brains: Brains, public_url: str = "http://localhost") -> MCPServer:
                 for pattern in (*access.grant.files, *access.grant.files_write, *access.grant.files_delete):
                     fixed = re.split(r"[*?]", pattern if pattern != "*" else "", 1)[0].strip("/")
                     folders.add(fixed.rsplit("/", 1)[0] if not pattern.endswith(("/**", "/*")) and "*" in pattern else fixed)
+            if branch is None and any(BF.under(f, BF.STORE_ROOT) for f in folders):
+                # One search over the mirrored tree instead of one per branch folder (most don't exist in
+                # Store and answered 404); what comes back is filtered per file below anyway.
+                folders = {f for f in folders if not BF.under(f, BF.STORE_ROOT)} | {BF.STORE_ROOT}
             folders = sorted(folders, key=len)
             roots = []
             for f in folders:
@@ -776,6 +804,8 @@ def build(brains: Brains, public_url: str = "http://localhost") -> MCPServer:
         stays in the history and can be restored."""
         access, brain = access_of(ctx)
         target = (note or "").strip().strip("/")
+        if target.startswith("store:"):
+            raise BrainError("That's a file in Store, not a note: delete it with `delete_file`.")
         if target and not target.endswith(".md") and brain.is_folder(access, target):
             gone = brain.delete_folder(access, target, message)
             return f"Deleted {len(gone)} notes under `{target}/` in one commit (they stay in the history)."
@@ -981,37 +1011,60 @@ def build(brains: Brains, public_url: str = "http://localhost") -> MCPServer:
         if data["inbox"]:
             out += ["", "## Raw captures (turn each into a task with `save_task(..., inbox_note=path)`)", ""]
             for cap in data["inbox"]:
-                out += [f"### {cap['title']} (`{cap['path']}` · {cap['created'] or cap['updated'] or ''})",
-                        cap["body"] or cap["summary"], ""]
+                text = (cap["body"] or cap["summary"] or "").strip()
+                if len(text) > 400:
+                    text = text[:400].rstrip() + f"… (`open('{cap['path']}')` for the rest)"
+                out += [f"### {cap['title']} (`{cap['path']}` · {cap['created'] or cap['updated'] or ''})", text, ""]
         return "\n".join(out).strip()
 
     @tool(annotations=WRITE)
     def save_task(
         ctx: Context,
-        title: Annotated[str, Field(description="Clear, actionable title.")],
-        body: Annotated[str, Field(description="What and why, readable months later.")] = "",
+        title: Annotated[str | None, Field(description="Clear, actionable title. Needed to create one.")] = None,
+        body: Annotated[str | None, Field(description="What and why, readable months later. On an update, replaces the body.")] = None,
         project: Annotated[str | None, Field(description="Its branch, e.g. 'projects/tpcloud'.")] = None,
-        state: Annotated[str, Field(description="todo, doing, done or cancelled.")] = "todo",
-        priority: Annotated[str, Field(description="urgent, high, normal or low.")] = "normal",
+        state: Annotated[str | None, Field(description="todo (default), doing, done or cancelled.")] = None,
+        priority: Annotated[str | None, Field(description="urgent, high, normal (default) or low.")] = None,
         due: Annotated[str | None, Field(description="YYYY-MM-DD, only for a real deadline.")] = None,
         summary: Annotated[str | None, Field(description="One line for task lists.")] = None,
         tags: list[str] | None = None,
-        path: Annotated[str | None, Field(description="To update one: its path under `tasks/`.")] = None,
-        version: Annotated[str | None, Field(description="When updating: the version you read.")] = None,
+        path: Annotated[str | None, Field(description="To update one: its path. Only the fields you give change.")] = None,
+        version: Annotated[str | None, Field(description="Optional on updates: the version you read, to refuse if it changed meanwhile.")] = None,
         inbox_note: Annotated[str | None, Field(description="The raw capture it comes from (deleted once saved).")] = None,
         message: Annotated[str | None, Field(description="One line for the history.")] = None,
         check: Annotated[str | None, Field(description="How an AI can verify it's done by itself, and where (e.g. 'the P3 submission shows as sent on UDCOnline'); the morning review checks it. Kept on updates unless given; '' removes it.")] = None,
         start: Annotated[str | None, Field(description="YYYY-MM-DD from when it can be acted on; hidden from lists until then. Kept on updates unless given; '' removes it.")] = None,
     ) -> str:
-        """Create or update a task, or turn a raw capture into one. Write it in English. Closed tasks are
-        archived after 3 days and deleted after 30, so keep what matters in the project's notes."""
+        """Create a task, update one (with `path`: only the fields you give change, e.g. just
+        state='done'), or turn a raw capture into one. In English. Closed tasks are archived after 3
+        days and deleted after 30, so keep what matters in the project's notes."""
         access, brain = access_of(ctx)
-        res = brain.save_task(access, title, body, project, state, priority, due, tags, summary, path, version, inbox_note, message,
-                              check=check, start=start if start is not None else _UNSET_ARG)
-        t_res = res["task"]
+        given = lambda v: v if v is not None else _UNSET_ARG
+        existing = None
+        if path:
+            try:
+                existing = brain._resolve(access, path)
+            except BrainError:
+                existing = None
+        if existing:
+            res = brain.update_task(access, existing, state=state, priority=priority, due=given(due), project=given(project),
+                                    title=title, summary=summary, body=body, tags=given(tags), version=version,
+                                    message=message, check=given(check), start=given(start))
+            t_res, deleted = res.__dict__, None
+            if inbox_note and res.status == "written":
+                ibox = brain._resolve(access, inbox_note)
+                if _is_capture(ibox):
+                    brain.delete(access, ibox, None, f"docs: processed capture into {existing}")
+                    deleted = ibox
+        else:
+            if not (title or "").strip():
+                raise BrainError("A new task needs a `title`" + (f" (no task at `{path}`)." if path else "."))
+            out = brain.save_task(access, title, body or "", project, state or "todo", priority or "normal", due, tags,
+                                  summary, path, version, inbox_note, message, check=check, start=given(start))
+            t_res, deleted = out["task"], out.get("deleted_inbox")
         msg = f"Saved task `{t_res['path']}` ({t_res['status']}" + (f", version {t_res['version']}" if t_res.get("version") else "") + ")."
-        if res.get("deleted_inbox"):
-            msg += f" Removed the capture `{res['deleted_inbox']}`."
+        if deleted:
+            msg += f" Removed the capture `{deleted}`."
         return msg
 
     @tool(annotations=WRITE)
@@ -1470,7 +1523,9 @@ def build(brains: Brains, public_url: str = "http://localhost") -> MCPServer:
         known = [r.name for r in brains.repos.list(access.owner)]
         match = name if name in known else next((k for k in known if k.split("/", 1)[-1] == name), None)
         if not match or not access.can_repo(match):
-            raise BrainError(f"No repo {name!r} you can read. `open('repo:')` lists them.")
+            mine = sorted(k.split("/", 1)[-1] for k in known if access.can_repo(k))
+            raise BrainError(f"No repo {name!r} you can read. " + (f"You can read: {', '.join(mine)}." if mine else "You can't read any repo.")
+                             + " Use the name as `repo:<name>/<path>`.")
         return match
 
     def split_repo(access, brain, ref):

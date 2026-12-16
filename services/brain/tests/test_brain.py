@@ -134,9 +134,13 @@ def test_versions_prevent_lost_updates(brains, me):
     w, _ = ai(brains, write="write")
     v = b.read(w, "Store")["version"]
     b.edit(me, "Store", "Files and photos.", "Files, photos.")
+    # The piece it replaces changed meanwhile: a conflict, with the current version.
     with pytest.raises(Conflict) as e:
-        b.edit(w, "Store", "Files", "Ficheros", v)
+        b.edit(w, "Store", "Files and photos.", "Ficheros y fotos.", v)
     assert e.value.version != v
+    # The note changed elsewhere but the piece is still there, once: the edit goes in on top.
+    b.edit(w, "Store", "Uses ffmpeg", "Uses FFmpeg", v)
+    assert "Files, photos." in b.vault.read("projects/tpcloud/store.md") and "Uses FFmpeg" in b.vault.read("projects/tpcloud/store.md")
     with pytest.raises(Conflict):
         b.write(w, "projects/tpcloud/store.md", "replace without reading")
 
@@ -321,10 +325,11 @@ def test_mcp_over_http(client):
     _, text = call("open", {"path": ""})
     assert "`projects/`" in text
     res, text = call("write", {"path": "projects/so/x.md", "content": "nope"})
-    assert res.get("isError") and "doesn't let you change" in text
+    assert res.get("isError") and "can't be changed" in text and "request_access(what='write'" in text
     b_ver = call("open", {"path": "Sistemas operativos"})[1].split("version: ")[1].split()[0]
     res, text = call("edit", {"note": "Sistemas operativos", "old": "A shell", "new": "Una shell", "version": "000000000000"})
-    assert res.get("isError") and "changed since you read it" in text and b_ver in text
+    # An append-only access is told the real reason (it can't change notes), not a stale version.
+    assert res.get("isError") and "can't be changed" in text and b_ver
     _, text = call("save_session", {"topic": "projects/so", "title": "Pipes", "summary": "How pipes work."})
     assert "projects/so/sessions/" in text
 
@@ -1105,8 +1110,14 @@ def test_the_tree_over_mcp(client, monkeypatch):
 def test_a_broken_header_is_refused_not_stored(brains, me):
     b = brains.get(OWNER)
     with pytest.raises(Exception) as e:
-        b.write(me, "manual/x.md", "---\ntitle: X\ntype: guide\nsummary: X.\nuse_when: Always: now.\n---\n\n# X\n")
+        b.write(me, "manual/x.md", "---\ntitle: [X\ntype: guide\nsummary: X.\nuse_when: now.\n---\n\n# X\n")
     assert "isn't valid YAML" in str(e.value) and not b.vault.exists("manual/x.md")
+    # The two mistakes models keep making are fixed the one way they can be, not refused.
+    b.write(me, "manual/y.md", "---\ntitle: Y\ntype: guide\nsummary: Plan: one.\nuse_when: Always: now.\n---\n\n# Y\n")
+    meta_y = N.parse("manual/y.md", b.vault.read("manual/y.md")).meta
+    assert meta_y["use_when"] == "Always: now." and meta_y["summary"] == "Plan: one."
+    b.write(me, "me/w.md", "---\ntitle: W\ntype: note\nsummary: w\nrecords: {kg: number, note: text?}\n---\n\n# W\n")
+    assert N.parse("me/w.md", b.vault.read("me/w.md")).meta["records"] == {"kg": "number", "note": "text?"}
     meta = N.parse("manual/manual.md", b.vault.read("manual/manual.md")).meta
     assert meta["use_when"].startswith("Always") and meta["type"] == "guide"
 
@@ -3414,3 +3425,65 @@ def test_cli_upload_request(client, monkeypatch):
     r = client.post("/files/upload", headers=auth, data={"path": "UDC/Q3/SO/Deep/Er/b.c", "overwrite": "false"},
                     files={"file": ("b.c", b"int x;", "application/octet-stream")})
     assert r.status_code == 200 and stored["UDC/Q3/SO/Deep/Er/b.c"] == b"int x;"
+
+
+def test_save_task_updates_only_what_it_is_given(client):
+    """`save_task(path, state='done')` used to rebuild the task: body, priority, project and due date
+    gone. With a path it now changes only the fields given, and needs neither title nor version."""
+    owner = {"cookie": "session=ok"}
+    g = client.post("/api/grants", headers=owner, json={"name": "C", "allow": ["**"], "write": "write"}).json()
+
+    def call(name, args):
+        res = rpc(client, g["token"], "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res.get("isError", False), "".join(c.get("text", "") for c in res["content"])
+
+    err, txt = call("save_task", {"title": "Ship P3", "body": "Long plan with steps A B C.", "project": "udc/so",
+                                  "priority": "urgent", "due": "2026-12-20", "check": "P3 shows as sent"})
+    assert not err, txt
+    path = re.search(r"`(tasks/[^`]+)`", txt).group(1)
+    err, txt = call("save_task", {"path": path, "state": "done"})
+    assert not err, txt
+    text = client.get("/api/note", headers=owner, params={"path": path}).json()["text"]
+    meta = N.parse(path, text).meta
+    assert "Long plan with steps A B C." in text
+    assert meta["state"] == "done" and meta["priority"] == "urgent" and meta["due"] == "2026-12-20"
+    assert meta["project"] == "udc/so" and meta["check"] == "P3 shows as sent" and meta.get("closed")
+    err, txt = call("save_task", {"path": path, "due": ""})
+    assert not err and "due" not in N.parse(path, client.get("/api/note", headers=owner, params={"path": path}).json()["text"]).meta
+    err, txt = call("save_task", {"path": "tasks/nope.md", "state": "done"})
+    assert err and "needs a `title`" in txt
+
+
+def test_edit_forgives_spacing_and_points_at_the_closest_line(brains, me):
+    b = seed(brains, me)
+    w, _ = ai(brains, write="write")
+    b.write(me, "projects/tpcloud/plan.md", "---\ntitle: Plan\n---\n\nFirst we build the gateway and\nthen the store, slowly.\n")
+    b.edit(w, "projects/tpcloud/plan.md", "build the gateway and then the store,", "build the gateway, then the store,")
+    assert "build the gateway, then the store, slowly." in b.vault.read("projects/tpcloud/plan.md")
+    with pytest.raises(Exception) as e:
+        b.edit(w, "projects/tpcloud/plan.md", "then the shop, slowly.", "x")
+    assert "closest line" in str(e.value) and "then the store" in str(e.value)
+
+
+def test_errors_say_what_to_do_next(client, monkeypatch):
+    import app.main as main
+
+    owner = {"cookie": "session=ok"}
+    _fake_store(monkeypatch, main, initial={"UDC/Q3/a.pdf": b"x"})
+    g = client.post("/api/grants", headers=owner, json={"name": "C", "allow": ["projects/**"], "write": "write",
+                                                        "files": ["UDC/**"]}).json()
+
+    def call(name, args):
+        res = rpc(client, g["token"], "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res.get("isError", False), "".join(c.get("text", "") for c in res["content"])
+
+    err, txt = call("edit", {"note": "manual/manual.md", "old": "Manual", "new": "x"})
+    assert err and "request_access(what='system'" in txt and txt.count("request_access") == 1
+    err, txt = call("delete", {"note": "store:UDC/Q3/a.pdf"})
+    assert err and "delete_file" in txt
+    err, txt = call("open", {"path": "store:"})
+    assert not err and "`store:UDC/`" in txt
+    err, txt = call("open", {"path": "UDC/Q3/a.pdf"})
+    assert err and "store:UDC/Q3/a.pdf" in txt
+    err, txt = call("open", {"path": "repo:udc-alg/x"})
+    assert err and "You can't read any repo" in txt

@@ -241,7 +241,7 @@ class Files:
         if cached.exists():
             return cached.read_text(encoding="utf-8"), facts
         if (facts.get("size") or 0) > MAX_FILE:
-            raise SourceError("The file is too big to read here.")
+            raise SourceError(f"The file is too big to read here (over {MAX_FILE >> 20} MB). To get it onto a disk: `download_file`, or `tpcloud brain download` on a computer with the TPCloud CLI.")
         r = await self._get(owner, "/api/files/download", path=self.store_path(owner, path))
         text = await asyncio.to_thread(_text_of, name, r.content)
         if text is not None:

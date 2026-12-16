@@ -262,6 +262,32 @@ def header_error(text: str) -> str | None:
     return None
 
 
+_TOP_LINE = re.compile(r"^([A-Za-z_][\w-]*):[ \t]+(.+?)[ \t]*$")
+_FLOW_OPTIONAL = re.compile(r"(?<=[:,{\[ ])\s*([A-Za-z_][\w|]*\?)(?=\s*[,}\]])")
+
+
+def repair_header(text: str) -> str | None:
+    """The two header mistakes models keep making, fixed the one way they can be: a plain value holding
+    `: ` (`summary: Plan: exams`) gets quoted, and an optional type in a flow map (`{note: text?}`) gets
+    quoted too. None when there's nothing to repair or the result still isn't valid YAML."""
+    m = _FRONT.match(text)
+    if not m or header_error(text) is None:
+        return None
+    lines = []
+    for line in m.group(1).splitlines():
+        found = _TOP_LINE.match(line)
+        if found:
+            key, value = found.groups()
+            if value.startswith("{") or value.startswith("["):
+                line = f"{key}: " + _FLOW_OPTIONAL.sub(lambda x: f" '{x.group(1)}'", value)
+            elif value[0] not in "'\"|>&*!%@`#" and (": " in value or value.endswith(":") or " #" in value):
+                line = f"{key}: '" + value.replace("'", "''") + "'"
+        lines.append(line)
+    head = "\n".join(lines)
+    fixed = f"---\n{head}\n---\n" + text[m.end():]
+    return fixed if header_error(fixed) is None and fixed != text else None
+
+
 def resolve_relative(from_path: str, target: str) -> str:
     base = from_path.rsplit("/", 1)[0] if "/" in from_path else ""
     parts = [p for p in (base.split("/") if base else [])]
