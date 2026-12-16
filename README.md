@@ -82,31 +82,25 @@ Every backend binds exclusively to `127.0.0.1` under one `systemd` service (`tpc
 
 ## How it was built
 
-TPCloud started in July 2026 as a handful of separate Docker repositories (`tpstore`, `tpapp`, `tpadmin`) behind per-service subdomains. Over 690+ commits (`v0.9.20`), it went through several major rewrites: consolidating into a single path-routed monorepo, replacing Docker with a self-contained static Rust binary, and adding a shared second brain. It is built iteratively alongside multiple AI coding agents (Claude Code, Codex, Gemini) that stay aligned through TPCloud's own Brain MCP.
+TPCloud started in July 2026 as a handful of separate Docker repositories (`tpstore`, `tpapp`, `tpadmin`) behind per-service subdomains. Over 690+ commits (`v0.9.20`), it went through several major rewrites: consolidating into a single path-routed monorepo, replacing Docker with a self-contained static Rust binary, and adding a shared second brain. It is built iteratively alongside Claude and Antigravity, staying aligned across sessions through TPCloud's own Brain MCP.
 
 ## How to run
 
-### Server (Linux `arm64` / `x86-64`)
-
 ```bash
+# Server (Linux arm64 / x86-64, single static binary)
 curl -fsSL https://tpcloud.migueltaibo.com/install | sh
-```
 
-Downloads the single static binary (no Docker or system Python needed), sets up `tpcloud.service`, and guides you through disks, modules and network access in the terminal or at `http://cloud.local`. Prefer containers? Run `curl -fsSL https://raw.githubusercontent.com/mtaibo/tpcloud/main/install.sh | bash` (or `cp .env.example .env && docker compose up -d --build`).
-
-### Client (macOS & Linux)
-
-```bash
+# Client (macOS & Linux CLI + Linux desktop app)
 curl -fsSL https://tpcloud.migueltaibo.com/get | sh
 ```
 
-Installs the `tpcloud` CLI (and `tpcloud-app` on Linux). Run `tpcloud login` to connect, `tpcloud` for the terminal UI, or `tpcloud brain install` to wire local AI tools to your Brain.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/run-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./assets/run-light.svg" />
+  <img alt="How to run TPCloud: Server setup, Client CLI and apps, and building from source." src="./assets/run-light.svg" width="840" />
+</picture>
 
-### Building from source
-
-`cli/build.sh` and `cli/build-client.sh` build the binaries inside containers; `desktop/build.sh` builds the Linux app; `apple/` builds with Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`make test`, `make app`, `make device`).
-
-For downloads, client setup and the upcoming full usage guide, visit **[tpcloud.migueltaibo.com](https://tpcloud.migueltaibo.com)**. For the complete project write-up, visit **[migueltaibo.com/tpcloud](https://www.migueltaibo.com/tpcloud)**.
+Downloads and setup guide at **[tpcloud.migueltaibo.com](https://tpcloud.migueltaibo.com)**. Full architecture and story at **[migueltaibo.com/tpcloud](https://www.migueltaibo.com/tpcloud)**.
 
 ---
 
