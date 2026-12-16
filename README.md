@@ -86,11 +86,15 @@ TPCloud started in July 2026 as a handful of separate Docker repositories (`tpst
 
 ## How to run
 
-```bash
-# Server (Linux arm64 / x86-64, single static binary)
-curl -fsSL https://tpcloud.migueltaibo.com/install | sh
+<sub><strong>Server</strong> &nbsp;·&nbsp; Linux arm64 / x86-64, single static binary</sub>
 
-# Client (macOS & Linux CLI + Linux desktop app)
+```bash
+curl -fsSL https://tpcloud.migueltaibo.com/install | sh
+```
+
+<sub><strong>Client</strong> &nbsp;·&nbsp; macOS &amp; Linux CLI + Linux desktop app</sub>
+
+```bash
 curl -fsSL https://tpcloud.migueltaibo.com/get | sh
 ```
 
