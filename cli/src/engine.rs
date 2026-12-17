@@ -131,6 +131,25 @@ pub fn check_name(name: &str) -> Option<String> {
     }
 }
 
+/// The answers typed as text, with the field each one belongs to.
+fn free_text(a: &Answers) -> Vec<(&'static str, &str)> {
+    let mut v = vec![("name", a.name.as_str()), ("backup_dir", a.backup_dir.as_str()), ("local_host", a.local_host.as_str())];
+    v.extend(a.local_names.iter().map(|n| ("local_names", n.as_str())));
+    if let Some(t) = &a.tailscale {
+        v.push(("tailscale", t.as_str()));
+    }
+    if let Files::Folder(p) = &a.files {
+        v.push(("files", p.as_str()));
+    }
+    if let Domain::Cloudflare { hostname, .. } | Domain::OpenPort { hostname } = &a.domain {
+        v.push(("domain", hostname.as_str()));
+    }
+    if let Some((email, _)) = &a.owner {
+        v.push(("owner_email", email.as_str()));
+    }
+    v
+}
+
 pub fn check_backup_dir(dir: &str) -> Option<String> {
     if dir.is_empty() {
         None
@@ -161,6 +180,13 @@ pub fn check_owner(email: &str, password: &str) -> Option<(&'static str, String)
 /// Everything wrong with these answers (empty: good to apply).
 pub fn check(a: &Answers, f: &Facts) -> Vec<Problem> {
     let mut out = Vec::new();
+    // Every answer ends up as one line of the settings file: a line break in one would write
+    // settings of its own (envfile::set refuses it too).
+    for (field, value) in free_text(a) {
+        if value.chars().any(char::is_control) {
+            out.push(problem(field, "No line breaks or control characters."));
+        }
+    }
     if let Some(m) = check_name(&a.name) {
         out.push(problem("name", m));
     }
@@ -434,6 +460,18 @@ mod tests {
         a.files = Files::Pool { disks: vec!["/dev/sdz".into()], level: storage::Level::Raid1, encrypt: true };
         let fields: Vec<&str> = check(&a, &facts()).iter().map(|p| p.field).collect();
         assert_eq!(fields, vec!["name", "files", "files", "reach", "owner_email"]);
+    }
+
+    #[test]
+    fn line_breaks_in_any_answer_are_refused() {
+        let mut a = answers();
+        a.backup_dir = "/backups\nEXTERNAL_DISK_PATH=/".into();
+        a.local_names = vec!["nube.casa\rX=1".into()];
+        a.tailscale = Some("pi\n".into());
+        let fields: Vec<&str> = check(&a, &facts()).iter().map(|p| p.field).collect();
+        for f in ["backup_dir", "local_names", "tailscale"] {
+            assert!(fields.contains(&f), "{f} in {fields:?}");
+        }
     }
 
     #[test]

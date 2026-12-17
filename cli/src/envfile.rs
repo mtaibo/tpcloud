@@ -22,7 +22,16 @@ pub fn strip_comment(value: &str) -> &str {
 }
 
 /// Replaces the key's line, or adds it at the end, leaving every other line alone.
+///
+/// A value can't break out of its line: a newline in it would add settings of its own to a file the
+/// supervisor reads as root (e.g. from a field of the web's server settings), so it's refused.
 pub fn set(path: &Path, key: &str, value: &str) -> Result<()> {
+    if key.is_empty() || !key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
+        anyhow::bail!("{key:?} isn't a setting's name");
+    }
+    if value.chars().any(char::is_control) {
+        anyhow::bail!("the value for {key} can't have line breaks or control characters");
+    }
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let prefix = format!("{key}=");
     let mut found = false;
@@ -73,6 +82,21 @@ mod tests {
         set(&path, "NEW_KEY", "1").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text, "# a comment\nTPCLOUD_URL=https://x.example   # the address\nTPCLOUD_MODULES=store,home\nNEW_KEY=1\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_values_that_would_add_lines() {
+        let dir = std::env::temp_dir().join(format!("tpcloud-env-inject-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.env");
+        std::fs::write(&path, "TPCLOUD_BACKUP_DIR=/backups\n").unwrap();
+        for bad in ["/x\nEXTERNAL_DISK_PATH=/", "/x\rY=1", "/x\0", "/x\u{1b}[0m"] {
+            assert!(set(&path, "TPCLOUD_BACKUP_DIR", bad).is_err(), "{bad:?}");
+        }
+        assert!(set(&path, "lower", "1").is_err());
+        assert!(set(&path, "A=B", "1").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "TPCLOUD_BACKUP_DIR=/backups\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
