@@ -81,8 +81,24 @@ class Vault:
         except KeyError:
             return None
 
-    def read(self, path: str) -> str | None:
+    def _safe_file(self, path: str) -> Path | None:
+        """Resolves `path` inside `self.root` and refuses symlinks or anything outside `self.root`."""
         file = self.root / check_path(path)
+        if file.is_symlink():
+            return None
+        root = self.root.resolve()
+        try:
+            resolved = file.resolve()
+        except OSError:
+            return None
+        if not resolved.is_relative_to(root):
+            return None
+        return file
+
+    def read(self, path: str) -> str | None:
+        file = self._safe_file(path)
+        if file is None:
+            return None
         try:
             return file.read_text(encoding="utf-8")
         except (FileNotFoundError, IsADirectoryError):
@@ -91,16 +107,23 @@ class Vault:
             return None
 
     def exists(self, path: str) -> bool:
-        return (self.root / check_path(path)).is_file()
+        file = self._safe_file(path)
+        return file is not None and file.is_file()
 
     def files(self) -> list[str]:
-        """Every Markdown file in the vault, as vault paths."""
+        """Every Markdown file in the vault, as vault paths (symlinks skipped)."""
         out = []
-        for dirpath, dirnames, filenames in os.walk(self.root):
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        root = self.root.resolve()
+        for dirpath, dirnames, filenames in os.walk(self.root, followlinks=False):
+            dirnames[:] = sorted(
+                d for d in dirnames if not d.startswith(".") and not (Path(dirpath) / d).is_symlink()
+            )
             rel = os.path.relpath(dirpath, self.root)
             for name in sorted(filenames):
                 if name.endswith(".md") and not name.startswith("."):
+                    full = Path(dirpath) / name
+                    if full.is_symlink() or not full.resolve().is_relative_to(root):
+                        continue
                     out.append(name if rel == "." else f"{rel}/{name}".replace(os.sep, "/"))
         return out
 
@@ -172,6 +195,27 @@ class Vault:
                 return self.head() or ""
             return self._commit(paths, message, author)
 
+    def _validate_tree(self, tree_sha: bytes, prefix: str = "") -> None:
+        """Rejects symlinks, submodules, special modes, and hidden/dot paths inside a git tree
+        before checking it out into the working directory (prevents cross-tenant reads & escrow
+        bypass via imported git bundles)."""
+        import stat
+        from dulwich.objects import Tree
+
+        tree = self.repo[tree_sha]
+        if not isinstance(tree, Tree):
+            raise VaultError("Invalid git tree in bundle.")
+        for entry in tree.items():
+            name = entry.path.decode("utf-8", "replace")
+            if not name or name in (".", "..") or name.startswith(".") or "/" in name or "\\" in name:
+                raise VaultError(f"Bundle contains disallowed path: {prefix}{name}")
+            if stat.S_ISLNK(entry.mode):
+                raise VaultError(f"Bundle contains a symlink (refused): {prefix}{name}")
+            if stat.S_ISDIR(entry.mode):
+                self._validate_tree(entry.sha, f"{prefix}{name}/")
+            elif entry.mode not in (0o100644, 0o100755):
+                raise VaultError(f"Bundle contains unsupported file mode {oct(entry.mode)}: {prefix}{name}")
+
     def import_bundle(self, data: bytes) -> int:
         """Make a git bundle's history the start of this vault (only while it's still new).
 
@@ -189,6 +233,8 @@ class Vault:
                     raise VaultError("The bundle has no branch.")
                 tip = refs.get(BRANCH) or refs.get(b"refs/heads/master") or next(iter(refs.values()))
                 bundle.store_objects(self.repo.object_store)
+            tip_commit = self.repo[tip]
+            self._validate_tree(tip_commit.tree)
             self.repo.refs[BRANCH] = tip
             porcelain.reset(self.repo, "hard", tip)
             # A bundle made in the first layout (agents, `_system/`, `_index.md`) is moved to the current one first.
@@ -205,8 +251,13 @@ class Vault:
     # ── internals ──
 
     def _write_file(self, path: str, text: str) -> None:
-        file = self.root / path
+        file = self.root / check_path(path)
+        root = self.root.resolve()
+        if file.is_symlink():
+            raise VaultError(f"Refusing to write through symlink: {path}")
         file.parent.mkdir(parents=True, exist_ok=True)
+        if not file.parent.resolve().is_relative_to(root):
+            raise VaultError(f"Refusing to write outside vault: {path}")
         tmp = file.with_name(f".{file.name}.tmp")
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, file)

@@ -69,6 +69,37 @@ app = FastAPI(title="Brain API", lifespan=lifespan, docs_url=None, redoc_url=Non
 app.mount("/mcp", mcp_server.RequireToken(mcp_app, brains, lambda: oauth.resource_metadata_url))
 app.add_middleware(mcp_server.ExactPath)
 
+_UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_CSRF_COOKIE_PREFIXES = ("/api/", "/oauth/authorize")
+
+
+def _brain_allowed_origin(request: Request, origin: str) -> bool:
+    origin = origin.rstrip("/").lower()
+    allowed: set[str] = set()
+    p = urllib.parse.urlsplit(PUBLIC_URL)
+    if p.scheme and p.netloc:
+        allowed.add(f"{p.scheme}://{p.netloc}".lower())
+    host_hdr = (request.headers.get("host") or "").strip().lower()
+    if host_hdr:
+        allowed.add(f"https://{host_hdr}")
+        allowed.add(f"http://{host_hdr}")
+    return origin in allowed
+
+
+@app.middleware("http")
+async def refuse_cross_site_writes(request: Request, call_next):
+    """Defense-in-depth CSRF protection for cookie-authenticated Brain routes (`/api/*` and
+    `/oauth/authorize`): blocks cross-site and same-site-subdomain state-changing browser requests.
+    Bearer-only endpoints (`/mcp`, `/oauth/token`, `/files/upload`, etc.) never accept cookies."""
+    if request.method in _UNSAFE_METHODS and request.url.path.startswith(_CSRF_COOKIE_PREFIXES):
+        origin = request.headers.get("origin")
+        if origin is not None:
+            if not _brain_allowed_origin(request, origin):
+                return JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
+        elif request.headers.get("sec-fetch-site", "").lower() in ("cross-site", "same-site"):
+            return JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
+    return await call_next(request)
+
 
 @app.exception_handler(BrainError)
 async def brain_error(request: Request, exc: BrainError):
@@ -120,11 +151,16 @@ async def recent_owner(request: Request) -> Access:
     """`owner`, who also proved who they are a few minutes ago (TPCloud's step-up, /auth/reauth):
     for what gives an AI lasting access (a grant, a token, an app's consent, more access, a host
     action). A stolen session alone can't mint itself a key that outlives it."""
-    access = await owner(request)
-    user = await get_current_user(request)
+    try:
+        user = await get_current_user(request, fresh=True)
+    except TypeError:
+        user = await get_current_user(request)
+    if user.get("home"):
+        raise HTTPException(401, "Not authenticated")
     if not user.get("recent_auth"):
         raise HTTPException(403, "reauth_required")
-    return access
+    ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or None
+    return Access(owner=user["email"], ip=ip)
 
 
 def brain_of(access: Access):
@@ -334,7 +370,7 @@ def revert(body: RevertIn, access: Access = Depends(owner)):
 
 
 @app.post("/api/import")
-async def import_history(request: Request, access: Access = Depends(owner)):
+async def import_history(request: Request, access: Access = Depends(recent_owner)):
     """Start a new brain from a git bundle (`git bundle create x.bundle --all`), history and all:
     as the request body, or as the `file` field of a form (what `tpcloud brain import` sends)."""
     if request.headers.get("content-type", "").startswith("multipart/form-data"):
@@ -1219,7 +1255,7 @@ def preview_share(branch: str, intro: str = "", access: Access = Depends(owner))
 
 
 @app.post("/api/shares")
-def create_share(body: ShareIn, access: Access = Depends(owner)):
+def create_share(body: ShareIn, access: Access = Depends(recent_owner)):
     brain = brain_of(access)
     branch = body.branch.strip("/")
     if branch:
@@ -1481,7 +1517,7 @@ def calendar_feeds(access: Access = Depends(owner)):
 
 
 @app.post("/api/calendar/feeds")
-def calendar_feed_new(body: FeedIn, access: Access = Depends(owner)):
+def calendar_feed_new(body: FeedIn, access: Access = Depends(recent_owner)):
     """A private subscription link (shown only now): whoever has it sees those calendars."""
     cals = list(body.calendars or [])
     if body.include_grade and GRADE_CAL_ID not in cals:
@@ -1532,7 +1568,7 @@ def grade_status(access: Access = Depends(owner)):
 
 
 @app.put("/api/grade")
-async def grade_save(body: GradeIn, access: Access = Depends(owner)):
+async def grade_save(body: GradeIn, access: Access = Depends(recent_owner)):
     was_configured = brains.grade.is_configured(access.owner)
     brains.grade.configure(access.owner, body.token, body.url)
     try:
@@ -1556,7 +1592,7 @@ async def grade_sync(access: Access = Depends(owner)):
 
 
 @app.delete("/api/grade")
-def grade_disconnect(access: Access = Depends(owner)):
+def grade_disconnect(access: Access = Depends(recent_owner)):
     brains.grade.disconnect(access.owner)
     return {"disconnected": True}
 
@@ -1593,14 +1629,14 @@ def escrow_create(body: EscrowIn, access: Access = Depends(owner)):
 
 
 @app.post("/api/escrow/{name}/deposit")
-def escrow_deposit_link(name: str, access: Access = Depends(owner)):
+def escrow_deposit_link(name: str, access: Access = Depends(recent_owner)):
     """A one-time link for someone else to type the code in (valid 24 h)."""
     token = _escrow_errors(lambda: brains.escrow.deposit_link(access.owner, name))
     return {"url": f"{PUBLIC_URL}/brain/escrow/d/{token}", "expires_hours": 24}
 
 
 @app.delete("/api/escrow/{name}")
-def escrow_delete(name: str, access: Access = Depends(owner)):
+def escrow_delete(name: str, access: Access = Depends(recent_owner)):
     _escrow_errors(lambda: brains.escrow.delete(access.owner, name))
     return {"deleted": name}
 

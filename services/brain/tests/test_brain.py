@@ -3530,3 +3530,98 @@ def test_a_repo_cant_point_into_brains_own_data(client, tmp_path):
     assert r.status_code in (400, 422), r.text
     r = client.post("/api/sources/repos", headers=owner, json={"name": "x/z", "url": str(tmp_path / "data" / ".." / "data")})
     assert r.status_code in (400, 422), r.text
+
+
+def test_pass2_brain_security_invariants(client, tmp_path):
+    """Regression tests for second-pass findings B-R1 through B-R7."""
+    import app.main as main
+    from app.calendar import clean_times, CalendarError
+    from app.grade import GradeError
+
+    fresh = {"cookie": "session=ok"}
+    stale = {"cookie": "session=ok", "x-test-stale": "1"}
+
+    # B-R3: lasting-access endpoints require recent_owner
+    assert client.post("/api/shares", headers=stale, json={"branch": "", "title": "all"}).status_code == 403
+    assert client.post("/api/calendar/feeds", headers=stale, json={"name": "f", "calendars": ["*"]}).status_code == 403
+    assert client.put("/api/grade", headers=stale, json={"token": "grt_x", "url": "https://grade.test"}).status_code == 403
+    assert client.post("/api/import", headers=stale, content=b"not-a-bundle").status_code == 403
+
+    # B-R2: Grade rejects http://, loopback, internal single-label hosts, and fragments
+    for bad_url in (
+        "http://grade.test",
+        "https://127.0.0.1:8000",
+        "https://home-api:8000",
+        "https://grade.test/path#frag",
+        "https://user:pass@grade.test",
+    ):
+        r = client.put("/api/grade", headers=fresh, json={"token": "grt_x", "url": bad_url})
+        assert r.status_code == 400, (bad_url, r.status_code, r.text)
+
+    # B-R7: CSRF middleware blocks cross-site/same-site writes on /api/*
+    for hdr in ({"Origin": "https://evil.example.com"}, {"Sec-Fetch-Site": "same-site"}):
+        assert client.post("/api/grants", headers={**fresh, **hdr}, json={"name": "x"}).status_code == 403
+
+    # B-R7: request_action requires projects/tpcloud/** grant
+    narrow = client.post("/api/grants", headers=fresh, json={"name": "Narrow", "allow": ["udc/**"], "write": "none"}).json()
+    res = rpc(client, narrow["token"], "tools/call", {
+        "name": "request_action",
+        "arguments": {"action": "backup", "reason": "test"},
+    }).json()["result"]
+    assert res.get("isError") is True
+
+    # B-R4: deleted secret note is never leaked via changes_since
+    head_before = main.brains.get(OWNER).vault.head()
+    client.put("/api/note", headers=fresh, json={
+        "path": "projects/tpcloud/ultra-secret.md",
+        "content": "---\ntitle: Ultra Secret\ntype: note\nsensitivity: secret\nsummary: Shh.\n---\n\nTop secret.\n",
+    })
+    client.delete("/api/note", headers=fresh, params={"path": "projects/tpcloud/ultra-secret.md"})
+    all_ai = client.post("/api/grants", headers=fresh, json={"name": "All", "allow": ["**"], "write": "write"}).json()
+    cs = rpc(client, all_ai["token"], "tools/call", {
+        "name": "changes_since",
+        "arguments": {"since": head_before, "branch": "projects/tpcloud"},
+    }).json()["result"]
+    assert "ultra-secret.md" not in cs["content"][0]["text"]
+
+    # B-R5: case-insensitive RESERVED_STORE check
+    from app.access import Access, Grant
+    from app.sources import clean_store_file_path, SourceError
+    grant_obj = Grant(id="g", owner=OWNER, name="WF", files=["**"])
+    acc = Access(owner=OWNER, grant=grant_obj)
+    assert not acc.can_file("Photos/2026/a.jpg")
+    assert not acc.can_file("Shared/doc.pdf")
+    try:
+        clean_store_file_path("Photos/2026/a.jpg")
+        assert False, "Photos/ must be rejected case-insensitively"
+    except SourceError:
+        pass
+
+    # B-R7: all_day span capped to prevent OverflowError DoS
+    try:
+        clean_times("0001-01-01", "9999-12-31", all_day=True)
+        assert False, "extreme all_day span must be refused"
+    except CalendarError:
+        pass
+
+    # B-R7: local repo with `.git` file (gitdir pointer) refused
+    fake_repo = tmp_path / "gitdir-escape"
+    fake_repo.mkdir()
+    (fake_repo / ".git").write_text(f"gitdir: {tmp_path}/data/users/victim/vault/.git\n")
+    assert client.post("/api/sources/repos", headers=fresh, json={"name": "x/esc", "url": str(fake_repo)}).status_code == 400
+
+    # B-R1: importing a git bundle containing a symlink is refused before replacing the vault
+    import subprocess
+    evil = tmp_path / "evil-bundle-src"
+    evil.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=evil, check=True)
+    subprocess.run(["git", "config", "user.email", "a@b.c"], cwd=evil, check=True)
+    subprocess.run(["git", "config", "user.name", "A"], cwd=evil, check=True)
+    (evil / "leak.md").symlink_to("/etc/passwd")
+    subprocess.run(["git", "add", "leak.md"], cwd=evil, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "symlink"], cwd=evil, check=True)
+    bundle = tmp_path / "evil.bundle"
+    subprocess.run(["git", "bundle", "create", str(bundle), "--all"], cwd=evil, check=True)
+    imp = client.post("/api/import", headers=fresh, content=bundle.read_bytes())
+    assert imp.status_code == 400, (imp.status_code, imp.text)
+    assert not (main.brains.get(OWNER).vault.root / "leak.md").exists()

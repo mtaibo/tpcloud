@@ -138,6 +138,8 @@ def clean_times(start, end, all_day: bool) -> tuple[str, str]:
         e = _date(end, "end") if end else s
         if e < s:
             raise CalendarError("`end` is before `start`.")
+        if (e - s).days > 366:
+            raise CalendarError("An all-day event can't span more than 366 days.")
         return s.isoformat(), e.isoformat()
     s = _dt(start, "start")
     if not end:
@@ -255,8 +257,9 @@ def occurs_on(ev: dict, d: date) -> bool:
 def occurrences(ev: dict, first: date, last: date) -> list[dict]:
     """The occurrences of an event that touch the days first..last, each with its own start and end."""
     out = []
-    span = _span(ev)
-    d = max(_first_day(ev), first - timedelta(days=span))
+    span = min(max(_span(ev), 0), 366)
+    earliest = first - timedelta(days=span) if (first - date.min).days > span else date.min
+    d = max(_first_day(ev), earliest)
     end_day = last
     if ev["repeat"] and ev["repeat"].get("until"):
         end_day = min(end_day, date.fromisoformat(ev["repeat"]["until"]))

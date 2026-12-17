@@ -92,12 +92,58 @@ def _fold(s: str) -> str:
     return "".join(ch for ch in norm if unicodedata.category(ch) != "Mn").lower().strip()
 
 
+def _is_private_ip(raw: str) -> bool:
+    import ipaddress
+
+    ip = ipaddress.ip_address(raw)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+        or ip in ipaddress.ip_network("100.64.0.0/10")
+    )
+
+
 def _clean_url(url: str | None) -> str:
     u = (url or DEFAULT_URL).strip().rstrip("/")
     parsed = urlparse(u)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise GradeError("Grade URL must start with https:// or http://.")
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise GradeError("Grade URL must use https:// with a valid public hostname.")
+    if parsed.query or parsed.fragment or parsed.username or parsed.password:
+        raise GradeError("Grade URL cannot contain credentials, query parameters or fragments.")
+    host = parsed.hostname.lower().rstrip(".")
+    if "." not in host or host in ("localhost",) or host.endswith((".local", ".internal", ".localhost")):
+        raise GradeError("Grade URL must point to a public hostname.")
+    is_private = False
+    try:
+        is_private = _is_private_ip(host)
+    except ValueError:
+        is_private = False
+    if is_private:
+        raise GradeError("Grade URL cannot point to a private or local address.")
     return u
+
+
+def _assert_public_host(url: str) -> None:
+    import socket
+
+    host = (urlparse(url).hostname or "").strip()
+    if not host:
+        raise GradeError("Grade URL must point to a public hostname.")
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        raise GradeError("Could not resolve Grade hostname.") from None
+    if not infos:
+        raise GradeError("Could not resolve Grade hostname.")
+    for *_, sockaddr in infos:
+        if _is_private_ip(sockaddr[0]):
+            raise GradeError("Grade URL resolves to a private or local address.")
 
 
 def _token_hint(token: str) -> str:
@@ -669,7 +715,7 @@ class Grade:
             db.commit()
 
     def _client(self) -> httpx.AsyncClient:
-        kw: dict[str, Any] = {"timeout": FETCH_TIMEOUT}
+        kw: dict[str, Any] = {"timeout": FETCH_TIMEOUT, "follow_redirects": False}
         if self._transport is not None:
             kw["transport"] = self._transport
         return httpx.AsyncClient(**kw)
@@ -697,7 +743,7 @@ class Grade:
         clean_url = _clean_url(url or (existing["url"] if existing else DEFAULT_URL))
         clean_tok = (token or "").strip()
         if not clean_tok:
-            if existing is None:
+            if existing is None or clean_url != existing["url"]:
                 raise GradeError("Paste a personal token from Grade (starts with grt_).")
             clean_tok = existing["token"]
         now = time.time()
@@ -802,6 +848,8 @@ class Grade:
         new_snap: dict | None = None
         new_etag: str | None = r["etag"]
         try:
+            if self._transport is None:
+                _assert_public_host(r["url"])
             async with self._client() as client:
                 resp = await client.get(f"{r['url']}/api/snapshot", headers=headers)
             if resp.status_code == 304 and cached is not None:
@@ -898,6 +946,8 @@ class Grade:
             "params": {"name": action, "arguments": clean_args},
         }
         try:
+            if self._transport is None:
+                _assert_public_host(r["url"])
             async with self._client() as client:
                 resp = await client.post(
                     f"{r['url']}/mcp",

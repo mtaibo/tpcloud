@@ -513,7 +513,7 @@ def changes_since(
                 if not p.endswith(".md") or not in_branch(p):
                     continue
                 if p not in changes:
-                    changes[p] = {"path": p, "message": msg, "author": author, "at": ts, "commits": 1}
+                    changes[p] = {"path": p, "message": msg, "author": author, "at": ts, "commits": 1, "rev": rev}
                 else:
                     changes[p]["commits"] += 1
 
@@ -581,6 +581,21 @@ def changes_since(
         else:
             if not access.branch_allowed(p):
                 continue
+            # Never leak paths or commit messages of deleted/moved `secret` or `private` notes
+            # discovered via git history (manifest mode only reports paths the caller already sent).
+            if not access.is_owner and info.get("rev"):
+                prior_sens = None
+                try:
+                    c_obj = brain.vault.repo[info["rev"].encode()]
+                    for parent_sha in c_obj.parents:
+                        old_text = brain.vault.read_at(parent_sha.decode(), p)
+                        if old_text is not None:
+                            prior_sens = N.parse(p, old_text).meta.get("sensitivity", "normal")
+                            break
+                except Exception:
+                    prior_sens = "secret"
+                if prior_sens is None or not access.can_see(p, prior_sens):
+                    continue
             deleted.append({"path": p, "message": info["message"], "author": info["author"], "at": info["at"]})
 
     # Repos with commits made inside the window (a recent fetch alone isn't news).
@@ -765,8 +780,20 @@ def build_events(
     ]
 
     pending_requests = []
-    if access.is_owner or (access.grant and access.grant.write == "write"):
+    if access.is_owner:
         for p in brain.grants.proposals(access.owner, "pending"):
+            pending_requests.append({
+                "id": p["id"],
+                "kind": p["kind"],
+                "path": p["path"],
+                "author": p["author"].split(" <")[0],
+                "reason": p["reason"],
+            })
+    elif access.grant and access.grant.write == "write":
+        # Scoped strictly to this grant's own pending proposals (never other grants or hidden paths).
+        for p in brain.grants.proposals(access.owner, "pending"):
+            if p.get("grant_id") != access.grant.id:
+                continue
             pending_requests.append({
                 "id": p["id"],
                 "kind": p["kind"],

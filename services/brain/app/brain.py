@@ -572,6 +572,8 @@ class Brain:
 
         if access.grant is None:
             raise BrainError("The owner executes host actions directly.")
+        if not access.branch_allowed("projects/tpcloud/tpcloud.md"):
+            raise Denied("Your access doesn't include TPCloud host management (`projects/tpcloud/**`).")
         action = (action or "").strip().lower()
         reason = (reason or "").strip()
         if action not in ALLOWED_ACTIONS:
@@ -1704,7 +1706,8 @@ class Brain:
         Grade is only included when explicitly selected (`'grade'` in `feed.calendars`), so default
         feeds don't duplicate Grade's own Apple Calendar subscriptions."""
         me = Access(owner=self.owner)
-        cals = self.calendars(me)
+        # Never expose `secret` calendars on unauthenticated `.ics` subscription feeds.
+        cals = [c for c in self.calendars(me) if c.get("sensitivity") != "secret"]
         wanted = list(feed.calendars or [])
         include_grade = G.GRADE_CAL_ID in wanted
         if not wanted:
@@ -2056,9 +2059,10 @@ class Brain:
         changes[session_path] = self._prepare(access, session_path, N.Note(session_path, meta, "\n".join(body) + "\n").render(), None)
 
         # The topic's timeline, in its folder's note (created if the topic is new).
+        clean_title = " ".join(title.split())
         index_path = N.folder_note(branch)
         idx_text = self.vault.read(index_path)
-        line = f"- {day}: [[{session_path.removesuffix('.md')}|{title.strip()}]]: {meta['summary']}"
+        line = f"- {day}: [[{session_path.removesuffix('.md')}|{clean_title}]]: {meta['summary']}"
         if idx_text is None:
             idx_text = N.Note(index_path, {"title": topic.strip().split("/")[-1].strip().capitalize() or branch,
                                            "type": "topic", "summary": ""}, f"\n## Timeline\n\n{line}\n").render()
@@ -2069,15 +2073,17 @@ class Brain:
                 raise Denied(f"You can't save sessions in `{branch}/`.")
             changes[index_path] = self._prepare(access, index_path, _append_timeline(idx_text, line), idx_text)
 
-        # A line in the day's journal.
+        # A line in the day's journal (only when the caller can see/append to that journal note).
         journal_path = f"journal/{day[:4]}/{day[5:7]}/{day}.md"
-        j_text = self.vault.read(journal_path)
-        j_line = f"- Session ({topic_title}): [[{session_path.removesuffix('.md')}|{title.strip()}]]"
-        if j_text is None:
-            j_text = N.Note(journal_path, {"title": day, "type": "journal"}, f"# {day}\n\n{j_line}\n").render()
-            changes[journal_path] = self._prepare(access, journal_path, j_text, None)
-        else:
-            changes[journal_path] = self._prepare(access, journal_path, j_text.rstrip("\n") + "\n" + j_line + "\n", j_text)
+        j_row = self.index.get(journal_path)
+        if access.write_level(journal_path) != "none" and (j_row is None or self._visible(access, j_row)):
+            j_text = self.vault.read(journal_path)
+            j_line = f"- Session ({topic_title}): [[{session_path.removesuffix('.md')}|{clean_title}]]"
+            if j_text is None:
+                j_text = N.Note(journal_path, {"title": day, "type": "journal"}, f"# {day}\n\n{j_line}\n").render()
+                changes[journal_path] = self._prepare(access, journal_path, j_text, None)
+            else:
+                changes[journal_path] = self._prepare(access, journal_path, j_text.rstrip("\n") + "\n" + j_line + "\n", j_text)
 
         with self.vault.lock:
             commit = self.vault.apply(changes, f"docs: save session «{title.strip()}» in {branch}", access.author)
@@ -2101,7 +2107,11 @@ class Brain:
         p = self.grants.proposal(self.owner, pid)
         if not p or p["status"] != "pending":
             raise NotFound("No pending proposal with that id.")
+        if p["kind"] not in ("edit", "profile"):
+            raise BrainError(f"Proposal of kind `{p['kind']}` cannot be accepted as a note edit.")
         path = p["path"]
+        if not path.endswith(".md"):
+            raise BrainError("Proposal target must be a Markdown note.")
         with self.vault.lock:
             current = self.vault.read(path)
             if p["kind"] == "profile":

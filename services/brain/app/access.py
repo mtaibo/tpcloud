@@ -115,13 +115,13 @@ class Access:
     def _files_match(self, path: str, *lists: list[str]) -> bool:
         """Whether a grant's Store patterns cover `path`. `shared/` (every account's common folder) and
         `photos/` (the library, reached only through `photos`) are never covered by a wildcard like
-        `**`: only by a pattern that names them."""
+        `**`: only by a pattern that names them (compared case-insensitively for APFS/exFAT safety)."""
         from .sources import allowed
 
         patterns = [p for ps in lists for p in ps]
-        top = path.strip("/").split("/", 1)[0]
+        top = path.strip("/").split("/", 1)[0].casefold()
         if top in RESERVED_STORE:
-            patterns = [p for p in patterns if p.strip("/").split("/", 1)[0] == top]
+            patterns = [p for p in patterns if p.strip("/").split("/", 1)[0].casefold() == top]
         return allowed(path, patterns)
 
     def can_file(self, path: str) -> bool:
@@ -152,6 +152,8 @@ class Access:
         and for whatever the owner gave it to delete (`deletes`, asked for with `request_access`)."""
         if self.grant is None:
             return True
+        if matches(path, self.grant.deny):
+            return False
         if self.grant.write != "write" or self.write_level(path) != "write" and not path.startswith(("inbox/", "tasks/inbox/")):
             return False
         capture = path.startswith(("inbox/", "tasks/inbox/")) and path.rsplit("/", 1)[-1] not in ("inbox.md",)
@@ -161,16 +163,18 @@ class Access:
         """What this caller may do to `path`: none, append, propose or write."""
         if self.grant is None:
             return "write"
+        if matches(path, self.grant.deny):
+            return "none"
         if path.startswith("manual/") and not self.grant.system:
             return "none"
         mode = self.grant.write
         if mode == "none":
             return "none"
-        in_branch = matches(path, self.grant.allow) and not matches(path, self.grant.deny)
+        in_branch = matches(path, self.grant.allow)
         if mode == "append":
             return "append" if matches(path, APPEND_PATHS) and (in_branch or path.startswith(("inbox/", "tasks/inbox/", "journal/"))) else "none"
         if not in_branch and not path.startswith("manual/"):
-            # Captures and journal lines are always allowed to a writing grant.
+            # Captures and journal lines are always allowed to a writing grant (unless explicitly denied above).
             return "append" if path.startswith(("inbox/", "tasks/inbox/", "journal/")) else "none"
         return mode
 

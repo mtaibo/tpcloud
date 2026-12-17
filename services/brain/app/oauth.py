@@ -150,6 +150,8 @@ def _public_host(host: str) -> bool:
         return False
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
         if ip.is_private or ip in ipaddress.ip_network("100.64.0.0/10") or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
             return False
     return True
@@ -263,10 +265,17 @@ class OAuth:
             raise OAuthError("invalid_client", "The client's metadata must be on a public address.", 401)
         try:
             with httpx.Client(timeout=5.0, follow_redirects=False) as http:
-                resp = http.get(url, headers={"Accept": "application/json"})
-            if resp.status_code != 200 or len(resp.content) > 64 * 1024:
-                raise ValueError(f"status {resp.status_code}")
-            doc = resp.json()
+                with http.stream("GET", url, headers={"Accept": "application/json"}) as resp:
+                    if resp.status_code != 200:
+                        raise ValueError(f"status {resp.status_code}")
+                    chunks = []
+                    total = 0
+                    for chunk in resp.iter_bytes(8192):
+                        total += len(chunk)
+                        if total > 64 * 1024:
+                            raise ValueError("document too large")
+                        chunks.append(chunk)
+                    doc = json.loads(b"".join(chunks).decode("utf-8"))
         except (httpx.HTTPError, ValueError) as e:
             raise OAuthError("invalid_client", f"Couldn't read the client's metadata ({e}).", 401)
         if not isinstance(doc, dict) or doc.get("client_id") != url:

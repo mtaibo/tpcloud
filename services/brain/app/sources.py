@@ -108,7 +108,7 @@ def clean_store_file_path(path: str) -> tuple[str, str, str]:
     parts = clean.split("/")
     if any(not p or p in (".", "..") or p.startswith(".") for p in parts):
         raise SourceError("Invalid Store file path (no empty segments, '..' or hidden '.' names).")
-    if clean in ("shared", "photos") or parts[0] == "photos":
+    if clean.casefold() in ("shared", "photos") or parts[0].casefold() == "photos":
         raise SourceError("Cannot access that Store path directly.")
     folder, _, name = clean.rpartition("/")
     if not name or len(clean) > 500:
@@ -561,12 +561,22 @@ class Repos:
     def _local_allowed(self, url: str) -> bool:
         """A repo on this machine, but never inside Brain's own data (every account's vault and
         mirrors live there, under the same system user: one account would read another's brain) nor
-        TPCloud's state (databases, keys)."""
+        TPCloud's state (databases, keys). Also rejects `.git` pointer files (`gitdir:`) and
+        `objects/info/alternates` that could redirect git reads into forbidden directories."""
         target = Path(url).resolve()
         forbidden = [self.root.parent.resolve()]
         if os.getenv("TPCLOUD_STATE_DIR"):
             forbidden.append(Path(os.environ["TPCLOUD_STATE_DIR"]).resolve())
-        return not any(target == f or target.is_relative_to(f) for f in forbidden)
+        if any(target == f or target.is_relative_to(f) for f in forbidden):
+            return False
+        dot_git = target / ".git"
+        if dot_git.is_file() or dot_git.is_symlink():
+            return False
+        git_dir = dot_git if dot_git.is_dir() else target
+        alternates = git_dir / "objects" / "info" / "alternates"
+        if alternates.exists() or alternates.is_symlink():
+            return False
+        return True
 
     def add(self, owner: str, name: str, url: str | None = None) -> None:
         _safe(name)

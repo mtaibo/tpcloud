@@ -16,24 +16,32 @@ _in_flight: dict[str, asyncio.Future] = {}
 
 def _credentials(request: Request) -> tuple[str, str]:
     """What proves who's asking: the session cookie (browsers) or a bearer token (the apps)."""
-    return request.headers.get("cookie", ""), request.headers.get("authorization", "")
+    session_cookie = ""
+    for name in ("__Host-tpcloud_session", "tpcloud_session"):
+        val = request.cookies.get(name)
+        if val:
+            session_cookie = f"{name}={val}"
+            break
+    return session_cookie, request.headers.get("authorization", "")
 
 
-async def get_current_user(request: Request) -> dict:
+async def get_current_user(request: Request, *, fresh: bool = False) -> dict:
     cookie = _credentials(request)
     now = time.monotonic()
 
-    cached = _cache.get(cookie)
-    if cached and cached[1] > now:
-        return cached[0]
+    if not fresh:
+        cached = _cache.get(cookie)
+        if cached and cached[1] > now:
+            return cached[0]
 
     # A gallery asks for a couple of hundred thumbnails at once: they share one lookup instead of
     # each sending its own to auth while the cache is empty.
-    pending = _in_flight.get(cookie)
+    pending = None if fresh else _in_flight.get(cookie)
     if pending is None:
         pending = asyncio.ensure_future(_lookup(cookie))
-        _in_flight[cookie] = pending
-        pending.add_done_callback(lambda _: _in_flight.pop(cookie, None))
+        if not fresh:
+            _in_flight[cookie] = pending
+            pending.add_done_callback(lambda _: _in_flight.pop(cookie, None))
     user = await asyncio.shield(pending)
     if user is None:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -58,4 +66,6 @@ async def _lookup(cookie: tuple[str, str]) -> dict | None:
         stale = [k for k, v in _cache.items() if v[1] <= cutoff]
         for k in stale:
             del _cache[k]
+        while len(_cache) > 500:
+            _cache.pop(next(iter(_cache)), None)
     return user
