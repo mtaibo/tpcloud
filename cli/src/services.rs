@@ -299,6 +299,10 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
     let url = settings.get("TPCLOUD_URL").unwrap_or("").trim_end_matches('/');
     let origin = url.split_once("://").map(|(scheme, rest)| format!("{scheme}://{}", rest.split('/').next().unwrap_or(""))).unwrap_or_default();
     env.insert("TPCLOUD_PUBLIC_ORIGIN".into(), origin);
+    // The only proxy in front of Caddy here is cloudflared, on this machine: the client's address is
+    // taken from its headers only when the request comes from loopback. A device on the home network
+    // reaches Caddy directly and can't claim another address (to dodge the sign-in limits, say).
+    env.insert("TPCLOUD_TRUSTED_PROXIES".into(), "127.0.0.1/32 ::1/128".into());
     env.insert("TPCLOUD_CADDY_EXTRA".into(), state.join("gateway-extra").display().to_string());
     env.insert("TPCLOUD_CADDY_SITES".into(), crate::network::caddy_sites_dir().display().to_string());
     services.push(Service {

@@ -19,9 +19,10 @@
 	# browsers are told to trust it, the server itself doesn't need it in its system store.
 	skip_install_trust
 	servers {
-		# Requests arrive through cloudflared, `tailscale serve` or Docker's own proxy, all from
-		# private addresses. Only from those is the client's real IP taken from these headers.
-		trusted_proxies static private_ranges
+		# Requests arrive through cloudflared (on this machine) or Docker's own proxy. Only from those
+		# is the client's real IP taken from these headers: the `tpcloud` command trusts loopback only,
+		# so a device on the home network can't pick its own address (Docker: its private network).
+		trusted_proxies static {$TPCLOUD_TRUSTED_PROXIES:private_ranges}
 		client_ip_headers CF-Connecting-IP X-Forwarded-For
 	}
 }
@@ -87,6 +88,22 @@
 	# Only TPCloud's own processes may say who they act for (Brain reading its owner's Store).
 	request_header -X-TPCloud-Internal-Key
 	request_header -X-TPCloud-Internal-User
+
+	# No change on behalf of a page from another site, nor from another subdomain of this one
+	# (SameSite=Lax cookies still go with those): a browser says where a request comes from. The
+	# paths left out authenticate with their own bearer tokens, never with the session cookie. Each
+	# service checks the Origin too (auth's refuse_cross_site_writes). A rewrite, because Caddy runs
+	# it before every handle below (a respond here would only run after them).
+	@cross_site_write {
+		method POST PUT PATCH DELETE
+		header Sec-Fetch-Site cross-site
+		header Sec-Fetch-Site same-site
+		not path /brain/mcp /brain/mcp/* /brain/oauth/token /brain/oauth/register /brain/oauth/revoke /brain/files/upload /brain/files/t/*
+	}
+	rewrite @cross_site_write /.tpcloud/cross-site-refused
+	handle /.tpcloud/cross-site-refused {
+		respond "Cross-site request refused" 403
+	}
 
 	import security_headers
 	encode zstd gzip
@@ -271,7 +288,11 @@
 # query keeps them simple requests, with no CORS preflight for every thumbnail), turned into the
 # Authorization header every check reads; the answers may be read by the public address only.
 (home_route) {
-	@home_token query ht=*
+	# Only for reading: a home-route token never makes a change (auth refuses it for anything else too).
+	@home_token {
+		method GET HEAD
+		query ht=*
+	}
 	request_header @home_token Authorization "Bearer {query.ht}"
 	@from_public header Origin {$TPCLOUD_PUBLIC_ORIGIN:https://cloud.example.com}
 	header @from_public {
