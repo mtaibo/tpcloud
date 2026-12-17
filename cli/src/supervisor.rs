@@ -61,15 +61,22 @@ fn spawn(service: &Service) -> Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(err));
-    // Its own process group, so stopping it also stops whatever it started (ffmpeg, rsync), and
-    // its own user where it has one.
+    // Its own process group, so stopping it also stops whatever it started (ffmpeg, rsync), its
+    // own user where it has one, and never more rights than that: nothing it runs can gain any
+    // (no setuid programs, no file capabilities).
     let user = service.user;
+    let low_ports = service.bind_low_ports;
     unsafe {
         use std::os::unix::process::CommandExt;
         cmd.pre_exec(move || {
             libc::setpgid(0, 0);
-            if let Some(owner) = user {
-                crate::harden::drop_to(owner)?;
+            match user {
+                Some(owner) if low_ports => crate::harden::drop_to_keeping_low_ports(owner)?,
+                Some(owner) => crate::harden::drop_to(owner)?,
+                None => {}
+            }
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
+                return Err(std::io::Error::last_os_error());
             }
             Ok(())
         });
@@ -96,8 +103,9 @@ fn prepare(settings: &Settings) -> Result<()> {
             Err(err) => eprintln!("tpcloud: couldn't make the local certificate authority ({err:#}); Caddy makes its own"),
         }
     }
-    // Owners and permissions (Mosquitto, started as root, drops to `nobody` and keeps its
-    // database in home/mosquitto; auth and home-api run as `tpcloud`).
+    // Each service's own user (made here too, so a host updated from an older version gets them),
+    // then owners and permissions (see harden.rs).
+    crate::harden::ensure_accounts();
     crate::harden::secure_state();
     Ok(())
 }

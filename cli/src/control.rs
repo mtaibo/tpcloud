@@ -42,7 +42,9 @@ pub fn serve() {
     };
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660));
+        // Anyone on the machine may connect; who may ask what is checked per request (`allowed`), so
+        // services in groups of their own (Brain) reach it too.
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666));
         if let Some((_, gid)) = crate::harden::service_ids() {
             if let Ok(c) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) {
                 unsafe { libc::chown(c.as_ptr(), 0, gid) };
@@ -69,26 +71,35 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
     ok.then_some(cred.uid)
 }
 
-fn allowed(uid: u32) -> bool {
+/// What each one on the other end may ask: root and auth (the `tpcloud` user, for admins) anything;
+/// Brain (its own user) only what its owner-approved actions need (brain/app/host.py); nobody else
+/// anything. Checked on every request with SO_PEERCRED, whatever the socket file's mode.
+fn allowed(uid: u32, op: &str) -> bool {
     // Tests run the socket as whoever runs them.
     if cfg!(test) && uid == unsafe { libc::getuid() } {
         return true;
     }
-    uid == 0 || crate::harden::service_ids().is_some_and(|(u, _)| u == uid)
+    if uid == 0 || crate::harden::service_ids().is_some_and(|(u, _)| u == uid) {
+        return true;
+    }
+    let brain = crate::harden::ids_of(crate::harden::BRAIN).is_some_and(|(u, _)| u == uid);
+    brain && BRAIN_OPS.contains(&op)
 }
+
+const BRAIN_OPS: [&str; 3] = ["overview", "backup", "renew_ca"];
 
 fn handle(stream: UnixStream) -> Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
     let mut writer = stream.try_clone()?;
     let Some(uid) = peer_uid(&stream) else { bail!("couldn't tell who connected") };
-    if !allowed(uid) {
-        writeln!(writer, "{}", json!({"error": "not allowed"}))?;
-        return Ok(());
-    }
     let mut line = String::new();
     // A request is a few KB at most.
     BufReader::new(std::io::Read::take(stream, 1 << 20)).read_line(&mut line)?;
     let request: Value = serde_json::from_str(&line).context("not JSON")?;
+    if !allowed(uid, request["op"].as_str().unwrap_or("")) {
+        writeln!(writer, "{}", json!({"error": "not allowed"}))?;
+        return Ok(());
+    }
     let answer = match dispatch(&request) {
         Ok(v) => v,
         Err(err) => json!({"error": format!("{err:#}")}),
@@ -379,6 +390,16 @@ mod tests {
 
     #[test]
     fn root_is_allowed() {
-        assert!(super::allowed(0));
+        assert!(super::allowed(0, "apply"));
+    }
+
+    #[test]
+    fn strangers_may_ask_nothing() {
+        // A uid no service has (and not the one running the tests).
+        let stranger = 54_321;
+        assert_ne!(stranger, unsafe { libc::getuid() });
+        for op in ["overview", "apply", "backup", "renew_ca", "settings"] {
+            assert!(!super::allowed(stranger, op), "{op}");
+        }
     }
 }

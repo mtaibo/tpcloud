@@ -190,6 +190,9 @@ pub fn run() -> Result<()> {
     }
     client::forget_signins();
     platform::accounts::remove_group_and_user(crate::harden::USER);
+    for user in crate::harden::SERVICE_USERS {
+        platform::accounts::remove_group_and_user(user);
+    }
     client::remove_empty_dirs(&|_| false);
 
     ui::done("TPCloud is gone from this machine.");

@@ -31,6 +31,9 @@ pub struct Service {
     pub cwd: PathBuf,
     /// Who it runs as (uid, gid); None = root.
     pub user: Option<(u32, u32)>,
+    /// Keeps, as its user, the right to listen on ports below 1024 (the gateway's 80 and 443) and no
+    /// other root power.
+    pub bind_low_ports: bool,
 }
 
 pub struct Settings {
@@ -132,6 +135,10 @@ pub enum Tunnel {
     Managed { id: String, hostname: String },
 }
 
+/// The settings auth reads (services/auth/app/config.py), out of a file that also holds secrets it
+/// has no use for.
+const AUTH_SETTINGS: [&str; 7] = ["TPCLOUD_URL", "RP_ID", "RP_NAME", "TPCLOUD_MODULES", "TPCLOUD_GEOIP", "TPCLOUD_NETWORK_ID", "TPCLOUD_NETWORK_NAME"];
+
 pub fn plan(settings: &Settings) -> Vec<Service> {
     let rt = paths::runtime_dir();
     let state = paths::state_dir();
@@ -165,14 +172,16 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
             args: vec!["-c".into(), state.join("run/mosquitto.conf").display().to_string()],
             env: BTreeMap::new(),
             cwd: state.join("home/mosquitto"),
-            user: None,
+            // Straight as nobody (its folder's owner): it never needs root, not even to start.
+            user: Some(harden::NOBODY),
+            bind_low_ports: false,
         });
     }
 
-    // auth got the whole settings file in its container; it still does.
+    // Only the settings auth reads: never the whole file, which holds the tunnel's token.
     let mut env = base(rt.join("py/auth"));
-    for (k, v) in harden::filtered(&settings.cloud) {
-        env.entry(k.clone()).or_insert_with(|| v.clone());
+    for (k, v) in harden::filtered(&settings.cloud).filter(|(k, _)| AUTH_SETTINGS.contains(&k.as_str())) {
+        env.insert(k.clone(), v.clone());
     }
     env.insert("DATABASE_URL".into(), format!("sqlite:///{}", state.join("data/auth/tpauth.db").display()));
     // Two-step verification secrets are encrypted with this, kept out of the database's folder.
@@ -194,6 +203,7 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         env,
         cwd: state.join("data/auth"),
         user: harden::service_ids(),
+        bind_low_ports: false,
     });
 
     if settings.has_module("store") {
@@ -223,7 +233,8 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
             args: uvicorn("app.main:app", STORE_PORT, &rt.join("code/store")),
             env,
             cwd: state.join("data/store"),
-            user: None,
+            user: harden::user_for(harden::STORE),
+            bind_low_ports: false,
         });
     }
 
@@ -242,7 +253,8 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
             args: uvicorn("main:app", HOME_PORT, &rt.join("code/home")),
             env,
             cwd: state.join("home/db"),
-            user: harden::service_ids(),
+            user: harden::user_for(harden::HOME),
+            bind_low_ports: false,
         });
     }
 
@@ -275,7 +287,8 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
             args: uvicorn("app.main:app", BRAIN_PORT, &rt.join("code/brain")),
             env,
             cwd: state.join("data/brain"),
-            user: harden::service_ids(),
+            user: harden::user_for(harden::BRAIN),
+            bind_low_ports: false,
         });
     }
 
@@ -313,7 +326,8 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         args: ["run", "--adapter", "caddyfile", "--config"].iter().map(|s| s.to_string()).chain([rt.join("Caddyfile").display().to_string()]).collect(),
         env,
         cwd: state.join("caddy"),
-        user: None,
+        user: harden::user_for(harden::GATEWAY),
+        bind_low_ports: true,
     });
 
     if let Some(tunnel) = settings.tunnel() {
@@ -335,7 +349,8 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
             args,
             env,
             cwd: state.join("cloudflared"),
-            user: harden::service_ids(),
+            user: harden::user_for(harden::TUNNEL),
+            bind_low_ports: false,
         });
     }
     services
