@@ -154,33 +154,60 @@ pub fn run() -> Result<PathBuf> {
     }
 }
 
+/// Validate and prepare a backup destination root: never a symlink, never containing `..`,
+/// never inside `state_dir`, and owned by root with `0700` when running as root.
+fn prepare_backup_root(root: &Path) -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if root.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        bail!("the backup folder path cannot contain `..`");
+    }
+    if root.starts_with(paths::state_dir()) {
+        bail!("the backup folder can't be inside {} (it would copy itself)", paths::state_dir().display());
+    }
+    if let Ok(meta) = root.symlink_metadata() {
+        if meta.file_type().is_symlink() {
+            bail!("the backup folder {} cannot be a symlink", root.display());
+        }
+        if !meta.is_dir() {
+            bail!("the backup folder {} is not a directory", root.display());
+        }
+        if unsafe { libc::geteuid() } == 0 && meta.uid() != 0 {
+            bail!("the backup folder {} must be owned by root", root.display());
+        }
+    } else {
+        std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
+    }
+    // Re-check via symlink_metadata before chmod so a symlink cannot be chmod'd.
+    let meta = root.symlink_metadata()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        bail!("the backup folder {} cannot be a symlink", root.display());
+    }
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
 /// A finished copy, copied whole into `root` (as a hidden folder renamed at the end, so a
 /// half-written one is never taken for a backup), then the oldest there pruned.
 fn mirror(copy: &Path, root: &Path) -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    if root.starts_with(paths::state_dir()) {
-        bail!("the second backup folder can't be inside {}", paths::state_dir().display());
-    }
-    std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
-    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+    prepare_backup_root(root)?;
     let name = copy.file_name().context("a backup without a name")?;
     let done = root.join(name);
-    if let Some(keys) = copy.parent().map(|p| p.join(KEYS)).filter(|k| k.is_dir()) {
+    if let Some(keys) = copy.parent().map(|p| p.join(KEYS)).filter(|k| k.symlink_metadata().is_ok_and(|m| m.is_dir())) {
         let tmp = root.join(".keys.partial");
-        if tmp.exists() {
+        if tmp.symlink_metadata().is_ok() {
             std::fs::remove_dir_all(&tmp)?;
         }
         copy_all(&keys, &tmp)?;
-        if root.join(KEYS).exists() {
+        if root.join(KEYS).symlink_metadata().is_ok() {
             std::fs::remove_dir_all(root.join(KEYS))?;
         }
         std::fs::rename(&tmp, root.join(KEYS))?;
     }
-    if done.exists() {
+    if done.symlink_metadata().is_ok() {
         return Ok(done);
     }
     let tmp = root.join(format!(".{}.partial", name.to_string_lossy()));
-    if tmp.exists() {
+    if tmp.symlink_metadata().is_ok() {
         std::fs::remove_dir_all(&tmp)?;
     }
     copy_all(copy, &tmp)?;
@@ -191,18 +218,23 @@ fn mirror(copy: &Path, root: &Path) -> Result<PathBuf> {
 
 fn copy_all(src: &Path, dst: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
+    let src_meta = src.symlink_metadata()?;
+    if src_meta.file_type().is_symlink() || !src_meta.is_dir() {
+        bail!("refusing to copy non-directory or symlink {}", src.display());
+    }
     std::fs::create_dir_all(dst)?;
-    let mode = std::fs::metadata(src)?.permissions().mode();
+    let mode = src_meta.permissions().mode() & 0o777;
     std::fs::set_permissions(dst, std::fs::Permissions::from_mode(mode))?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            continue;
+        }
         let to = dst.join(entry.file_name());
         if kind.is_dir() {
             copy_all(&entry.path(), &to)?;
-        } else if kind.is_symlink() {
-            std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, &to)?;
-        } else {
+        } else if kind.is_file() {
             std::fs::copy(entry.path(), &to).with_context(|| format!("copying {}", entry.path().display()))?;
         }
     }
@@ -214,30 +246,44 @@ pub fn make_into(root: &Path) -> Result<PathBuf> {
     make(root)
 }
 
+fn acquire_lock(lock: &Path) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::create_dir_all(lock.parent().unwrap());
+    for attempt in 0..2 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(lock) {
+            Ok(mut f) => {
+                let _ = write!(f, "{}", std::process::id());
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt == 0 => {
+                if let Ok(meta) = lock.symlink_metadata() {
+                    let old = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e.as_secs() > 3600);
+                    if old {
+                        let _ = std::fs::remove_file(lock);
+                        continue;
+                    }
+                }
+                bail!("another backup is running");
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => bail!("another backup is running"),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    bail!("another backup is running")
+}
+
 fn make(root: &Path) -> Result<PathBuf> {
     // One at a time (the service's nightly one and a `tpcloud backup` could meet).
     let lock = paths::state_dir().join("run/backup.lock");
-    let _ = std::fs::create_dir_all(lock.parent().unwrap());
-    if let Ok(meta) = std::fs::metadata(&lock) {
-        let old = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e.as_secs() > 3600);
-        if !old {
-            bail!("another backup is running");
-        }
-    }
-    std::fs::write(&lock, std::process::id().to_string())?;
+    acquire_lock(&lock)?;
     let result = make_locked(root);
     let _ = std::fs::remove_file(&lock);
     result
 }
 
 fn make_locked(root: &Path) -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    if root.starts_with(paths::state_dir()) {
-        bail!("the backup folder can't be inside {} (it would copy itself)", paths::state_dir().display());
-    }
-    std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
-    // The settings hold the tunnel's token: only root may read the copies.
-    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+    prepare_backup_root(root)?;
     let (y, mo, d, h, mi) = local_time(now_secs());
     let mut name = format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}");
     let mut n = 2;
@@ -302,8 +348,15 @@ fn copy_tree(src: &Path, rel: &Path, dst: &Path, files: Option<&Path>, databases
 /// By its header, not its name: Mosquitto keeps its state in a `mosquitto.db` of its own format.
 fn is_sqlite(path: &Path) -> bool {
     use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
     let mut head = [0u8; 16];
-    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"SQLite format 3\0"
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && &head == b"SQLite format 3\0"
 }
 
 /// SQLite's online backup, with the bundled Python, then a quick check of each copy.
@@ -464,17 +517,28 @@ pub fn restore(copy: &Path) -> Result<()> {
 }
 
 fn put_back(copy: &Path, rel: &Path, state: &Path) -> Result<()> {
-    std::fs::create_dir_all(state.join(rel))?;
+    let dest_dir = state.join(rel);
+    if dest_dir.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        bail!("refusing to restore into symlink {}", dest_dir.display());
+    }
+    std::fs::create_dir_all(&dest_dir)?;
     for entry in std::fs::read_dir(copy.join(rel))? {
         let entry = entry?;
         let child = rel.join(entry.file_name());
         if child.as_os_str() == MANIFEST {
             continue;
         }
-        if entry.file_type()?.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            bail!("refusing symlink in backup: {}", child.display());
+        }
+        if kind.is_dir() {
             put_back(copy, &child, state)?;
-        } else {
+        } else if kind.is_file() {
             let target = state.join(&child);
+            if target.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+                let _ = std::fs::remove_file(&target);
+            }
             if target.extension().is_some_and(|e| e == "db") {
                 // The old database's side files would be replayed onto the restored one.
                 for side in ["-wal", "-shm", "-journal"] {
@@ -482,6 +546,7 @@ fn put_back(copy: &Path, rel: &Path, state: &Path) -> Result<()> {
                 }
             }
             let tmp = target.with_file_name(format!(".{}.restore", entry.file_name().to_string_lossy()));
+            let _ = std::fs::remove_file(&tmp);
             std::fs::copy(entry.path(), &tmp).with_context(|| format!("restoring {}", child.display()))?;
             std::fs::rename(&tmp, &target)?;
         }
@@ -577,6 +642,31 @@ mod tests {
         assert_eq!(std::fs::read_to_string(second.join(KEYS).join("auth/totp.key")).unwrap(), "secret-key");
         assert!(!mirrored.join(KEYS).exists());
         assert_eq!(list(&second), vec![mirrored]);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn backup_and_restore_refuse_symlinks() {
+        let base = std::env::temp_dir().join(format!("tpcloud-backup-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst = base.join("dst");
+        let outside = base.join("secret.txt");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(&outside, "secret").unwrap();
+        std::fs::write(src.join("ok.txt"), "ok").unwrap();
+        std::os::unix::fs::symlink(&outside, src.join("link.txt")).unwrap();
+
+        super::copy_all(&src, &dst).unwrap();
+        assert!(dst.join("ok.txt").is_file());
+        assert!(dst.join("link.txt").symlink_metadata().is_err(), "symlinks must never be copied");
+
+        let state = base.join("state");
+        assert!(super::put_back(&src, std::path::Path::new(""), &state).is_err(), "restore must refuse symlinks");
+
+        let link_root = base.join("link-root");
+        std::os::unix::fs::symlink(&dst, &link_root).unwrap();
+        assert!(super::prepare_backup_root(&link_root).is_err(), "backup root symlink must be refused");
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

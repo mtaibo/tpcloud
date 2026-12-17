@@ -15,7 +15,11 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+const MAX_ACTIVE_CONNS: usize = 16;
+const MAX_CONTROL_LINE: u64 = 64 * 1024;
+static ACTIVE_CONNS: AtomicUsize = AtomicUsize::new(0);
 
 pub fn socket_path() -> PathBuf {
     paths::state_dir().join("run/control.sock")
@@ -53,7 +57,19 @@ pub fn serve() {
     }
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
+            if ACTIVE_CONNS.fetch_add(1, Ordering::AcqRel) >= MAX_ACTIVE_CONNS {
+                ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
+                drop(stream);
+                continue;
+            }
             std::thread::spawn(move || {
+                struct Guard;
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
+                    }
+                }
+                let _guard = Guard;
                 if let Err(err) = handle(stream) {
                     eprintln!("tpcloud: control: {err:#}");
                 }
@@ -71,7 +87,16 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
     ok.then_some(cred.uid)
 }
 
-/// What each one on the other end may ask: root and auth (the `tpcloud` user, for admins) anything;
+fn is_control_peer(uid: u32) -> bool {
+    if cfg!(test) && uid == unsafe { libc::getuid() } {
+        return true;
+    }
+    uid == 0
+        || crate::harden::auth_ids().is_some_and(|(u, _)| u == uid)
+        || crate::harden::ids_of(crate::harden::BRAIN).is_some_and(|(u, _)| u == uid)
+}
+
+/// What each one on the other end may ask: root and auth (`tpcloud-auth`, for admins) anything;
 /// Brain (its own user) only what its owner-approved actions need (brain/app/host.py); nobody else
 /// anything. Checked on every request with SO_PEERCRED, whatever the socket file's mode.
 fn allowed(uid: u32, op: &str) -> bool {
@@ -79,7 +104,7 @@ fn allowed(uid: u32, op: &str) -> bool {
     if cfg!(test) && uid == unsafe { libc::getuid() } {
         return true;
     }
-    if uid == 0 || crate::harden::service_ids().is_some_and(|(u, _)| u == uid) {
+    if uid == 0 || crate::harden::auth_ids().is_some_and(|(u, _)| u == uid) {
         return true;
     }
     let brain = crate::harden::ids_of(crate::harden::BRAIN).is_some_and(|(u, _)| u == uid);
@@ -89,12 +114,16 @@ fn allowed(uid: u32, op: &str) -> bool {
 const BRAIN_OPS: [&str; 3] = ["overview", "backup", "renew_ca"];
 
 fn handle(stream: UnixStream) -> Result<()> {
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
-    let mut writer = stream.try_clone()?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     let Some(uid) = peer_uid(&stream) else { bail!("couldn't tell who connected") };
+    // Reject unauthorized local peers BEFORE allocating or reading anything from the socket.
+    if !is_control_peer(uid) {
+        return Ok(());
+    }
+    let mut writer = stream.try_clone()?;
     let mut line = String::new();
     // A request is a few KB at most.
-    BufReader::new(std::io::Read::take(stream, 1 << 20)).read_line(&mut line)?;
+    BufReader::new(std::io::Read::take(stream, MAX_CONTROL_LINE)).read_line(&mut line)?;
     let request: Value = serde_json::from_str(&line).context("not JSON")?;
     if !allowed(uid, request["op"].as_str().unwrap_or("")) {
         writeln!(writer, "{}", json!({"error": "not allowed"}))?;

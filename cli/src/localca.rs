@@ -27,10 +27,29 @@ pub fn dir(state: &Path) -> PathBuf {
     state.join("caddy/data/caddy/pki/authorities/local")
 }
 
+const DIR_STEPS: [&str; 6] = ["caddy", "data", "caddy", "pki", "authorities", "local"];
+const CERTS_STEPS: [&str; 5] = ["caddy", "data", "caddy", "certificates", "local"];
+
+fn constraints_file(state: &Path) -> PathBuf {
+    state.join("run/local-ca-constraints")
+}
+
 /// Names the authority vouches for besides the suffixes, when it's ours (None: Caddy made it, or
-/// there's none yet, and it vouches for anything).
+/// there's none yet, and it vouches for anything). Stored under root-owned `run/` so the gateway
+/// user cannot tamper with it.
 pub fn constrained_names(state: &Path) -> Option<Vec<String>> {
-    let text = std::fs::read_to_string(dir(state).join("tpcloud-constraints")).ok()?;
+    let text = std::fs::read_to_string(constraints_file(state))
+        .or_else(|_| {
+            // Backward compatibility for hosts installed before constraints moved to `run/`.
+            use std::io::Read;
+            let mut steps = DIR_STEPS.to_vec();
+            steps.push("tpcloud-constraints");
+            let mut f = crate::harden::open_file_nofollow_under(state, &steps)?;
+            let mut buf = String::new();
+            f.take(16_384).read_to_string(&mut buf)?;
+            Ok::<_, std::io::Error>(buf)
+        })
+        .ok()?;
     Some(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
 }
 
@@ -76,13 +95,18 @@ pub fn make(network_name: &str, extra: &[String]) -> Result<(String, String)> {
 /// removed so it issues new ones at its next start. Devices that trusted the old one trust this one
 /// through the trust page again; the apps take it from the card by themselves.
 pub fn renew(state: &Path, network_name: &str, extra: &[String]) -> Result<()> {
+    crate::harden::verify_no_symlinks_under(state, &DIR_STEPS)?;
+    crate::harden::verify_no_symlinks_under(state, &CERTS_STEPS)?;
     let dir = dir(state);
-    if dir.exists() {
+    if dir.symlink_metadata().is_ok() {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let aside = state.join(format!("caddy/old-authority-{stamp}"));
         std::fs::rename(&dir, &aside).with_context(|| format!("keeping the old authority in {}", aside.display()))?;
     }
-    let _ = std::fs::remove_dir_all(state.join("caddy/data/caddy/certificates/local"));
+    let certs_dir = state.join("caddy/data/caddy/certificates/local");
+    if certs_dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        let _ = std::fs::remove_dir_all(certs_dir);
+    }
     ensure(state, network_name, extra)?;
     Ok(())
 }
@@ -90,22 +114,33 @@ pub fn renew(state: &Path, network_name: &str, extra: &[String]) -> Result<()> {
 /// Before Caddy's first start with a local site: our limited authority, if there's none yet.
 /// Returns whether it made one.
 pub fn ensure(state: &Path, network_name: &str, extra: &[String]) -> Result<bool> {
+    crate::harden::verify_no_symlinks_under(state, &DIR_STEPS)?;
     let dir = dir(state);
-    if dir.join("root.crt").exists() || dir.join("root.key").exists() {
+    if dir.join("root.crt").symlink_metadata().is_ok() || dir.join("root.key").symlink_metadata().is_ok() {
         return Ok(false);
     }
     std::fs::create_dir_all(&dir)?;
+    crate::harden::verify_no_symlinks_under(state, &DIR_STEPS)?;
     let (cert, key) = make(network_name, extra)?;
     use std::os::unix::fs::OpenOptionsExt;
     let write = |name: &str, text: &str, mode: u32| -> Result<()> {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(dir.join(name))?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(mode)
+            .open(dir.join(name))?;
         std::io::Write::write_all(&mut f, text.as_bytes())?;
         Ok(())
     };
     write("root.key", &key, 0o600)?;
     write("root.crt", &cert, 0o644)?;
     let names: Vec<String> = extra.iter().filter(|n| !covers(n, &[])).cloned().collect();
-    std::fs::write(dir.join("tpcloud-constraints"), names.join("\n") + "\n")?;
+    let cf = constraints_file(state);
+    if let Some(parent) = cf.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&cf, names.join("\n") + "\n")?;
     Ok(true)
 }
 

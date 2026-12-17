@@ -195,21 +195,44 @@ pub fn default_name() -> String {
         .unwrap_or_else(|| "TPCloud".into())
 }
 
-/// Caddy's local certificate authority, made the first time the gateway serves a local address.
-fn caddy_ca() -> PathBuf {
-    paths::state_dir().join("caddy/data/caddy/pki/authorities/local/root.crt")
-}
+const CADDY_CA_STEPS: [&str; 7] = ["caddy", "data", "caddy", "pki", "authorities", "local", "root.crt"];
 
 /// Where auth (not root, so it can't look inside Caddy's folder) reads that certificate from.
 pub fn published_ca() -> PathBuf {
     paths::state_dir().join("run/local-ca.crt")
 }
 
+/// Validates that `bytes` contains only a single PEM-encoded X.509 certificate (no arbitrary files
+/// or private keys smuggled out of Caddy's folder).
+fn is_valid_pem_cert(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    let trimmed = text.trim();
+    let Some(rest) = trimmed.strip_prefix("-----BEGIN CERTIFICATE-----") else { return false };
+    let Some(body) = rest.strip_suffix("-----END CERTIFICATE-----") else { return false };
+    if body.contains("-----") {
+        return false;
+    }
+    let compact: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if compact.len() < 64 || compact.len() > 32_768 {
+        return false;
+    }
+    compact.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+}
+
 /// Copies Caddy's root certificate where auth can read it, whenever it's new or changed. Called by
-/// the supervisor every few seconds; costs a stat when nothing changed.
+/// the supervisor every few seconds. Opens every path component under `state_dir` with `O_NOFOLLOW`
+/// and validates the PEM certificate before publishing `0644`, so a compromised gateway user cannot
+/// symlink `root.crt` to an arbitrary root-owned file.
 pub fn publish_ca() {
-    let src = caddy_ca();
-    let Ok(cert) = std::fs::read(&src) else { return };
+    use std::io::Read;
+    let Ok(file) = crate::harden::open_file_nofollow_under(&paths::state_dir(), &CADDY_CA_STEPS) else { return };
+    let mut cert = Vec::new();
+    if file.take(65_537).read_to_end(&mut cert).is_err() || cert.len() > 65_536 {
+        return;
+    }
+    if !is_valid_pem_cert(&cert) {
+        return;
+    }
     let dst = published_ca();
     if std::fs::read(&dst).ok().as_deref() == Some(cert.as_slice()) {
         return;
@@ -306,5 +329,15 @@ mod tests {
         assert_eq!(envfile::get(&env, ID).unwrap(), id);
         assert_eq!(envfile::get(&env, NAME).unwrap(), "Casa");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pem_cert_validator_refuses_non_certificates() {
+        let valid = format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", "A".repeat(128));
+        assert!(is_valid_pem_cert(valid.as_bytes()));
+        assert!(!is_valid_pem_cert(b"root:x:0:0:root:/root:/bin/bash\n"));
+        assert!(!is_valid_pem_cert(b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"));
+        let smuggled = format!("{valid}-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", "B".repeat(128));
+        assert!(!is_valid_pem_cert(smuggled.as_bytes()));
     }
 }

@@ -25,7 +25,7 @@ fn python(script: &str, args: &[&str], extra_env: &[(&str, &str)]) -> Result<Out
     }
     // As the user auth runs as, so the database and its side files stay auth's.
     if unsafe { libc::geteuid() } == 0 {
-        if let Some(owner) = crate::harden::service_ids() {
+        if let Some(owner) = crate::harden::auth_ids() {
             crate::harden::chown_tree(db.parent().unwrap(), owner);
             // The key auth encrypts two-step verification secrets with (made by the first one to need it).
             let keys = paths::state_dir().join("keys/auth");
@@ -33,7 +33,13 @@ fn python(script: &str, args: &[&str], extra_env: &[(&str, &str)]) -> Result<Out
             crate::harden::chown_tree(&keys, owner);
             unsafe {
                 use std::os::unix::process::CommandExt;
-                cmd.pre_exec(move || crate::harden::drop_to(owner));
+                cmd.pre_exec(move || {
+                    crate::harden::drop_to(owner)?;
+                    if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
             }
         }
     }

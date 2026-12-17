@@ -186,6 +186,10 @@ pub fn run() -> Result<()> {
         for copy in backup::list(dir) {
             std::fs::remove_dir_all(copy)?;
         }
+        let keys_dir = dir.join("keys");
+        if keys_dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            let _ = std::fs::remove_dir_all(keys_dir);
+        }
         let _ = std::fs::remove_dir(dir);
     }
     client::forget_signins();

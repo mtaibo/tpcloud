@@ -52,8 +52,34 @@ pub fn newer(a: &str, b: &str) -> bool {
     parts(a) > parts(b)
 }
 
+/// Strict semver-like release version check so a remote tag can never inject path separators or `..`.
+pub fn is_valid_version(v: &str) -> bool {
+    let v = v.strip_prefix('v').unwrap_or(v);
+    if v.is_empty() || v.len() > 40 {
+        return false;
+    }
+    let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p)));
+    let nums: Vec<&str> = core.split('.').collect();
+    if nums.len() != 3 || nums.iter().any(|n| n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit())) {
+        return false;
+    }
+    if let Some(p) = pre {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.') || p.contains("..") {
+            return false;
+        }
+    }
+    true
+}
+
 /// Downloads the release, checks it, and runs it with `args` in place of this program.
 pub fn run_release(release: &Release, args: &[String]) -> Result<()> {
+    if !is_valid_version(&release.version) {
+        bail!("invalid release version {:?}; refusing to install", release.version);
+    }
+    if !release.url.starts_with("https://") {
+        bail!("release download URL must use https://");
+    }
+    let expected = release.sha256.as_deref().context("the release has no checksum for this file; refusing to install")?;
     let dir = paths::state_dir().join("run");
     std::fs::create_dir_all(&dir)?;
     let file: PathBuf = dir.join(format!("tpcloud-{}", release.version));
@@ -91,14 +117,11 @@ pub fn run_release(release: &Release, args: &[String]) -> Result<()> {
         bail!("the download stopped at {got} of {size} bytes");
     }
     let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    match &release.sha256 {
-        Some(expected) if *expected != digest => {
-            let _ = std::fs::remove_file(&tmp);
-            bail!("the download doesn't match the release's checksum; nothing was changed");
-        }
-        Some(_) => ui::done("Checksum matches the release's."),
-        None => ui::warn("The release has no checksum for this file; installing it anyway."),
+    if expected != digest {
+        let _ = std::fs::remove_file(&tmp);
+        bail!("the download doesn't match the release's checksum; nothing was changed");
     }
+    ui::done("Checksum matches the release's.");
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
@@ -218,5 +241,15 @@ mod tests {
         assert!(newer("1.0.0", "0.99.99"));
         assert!(!newer("0.3.1", "0.3.1"));
         assert!(!newer("0.3.0", "0.3.1"));
+    }
+
+    #[test]
+    fn validates_release_versions() {
+        assert!(super::is_valid_version("0.9.20"));
+        assert!(super::is_valid_version("v1.2.3-rc.1"));
+        assert!(!super::is_valid_version("../evil"));
+        assert!(!super::is_valid_version("0.9.20/../../etc/passwd"));
+        assert!(!super::is_valid_version(""));
+        assert!(!super::is_valid_version("0.9"));
     }
 }

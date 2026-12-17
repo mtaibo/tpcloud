@@ -169,7 +169,8 @@ pub fn host_of(url: &str) -> String {
     rest.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map_or(rest, |(h, _)| h).to_lowercase()
 }
 
-/// `tpcloud.local`, `cloud.example.com/login` → `https://…` with no path.
+/// `tpcloud.local`, `cloud.example.com/login` → `https://…` with no path. Refuses `http://` and
+/// other non-HTTPS schemes so credentials and bearer tokens are never sent in cleartext.
 pub fn normalize(address: &str) -> Option<String> {
     let text = address.trim();
     if text.is_empty() {
@@ -177,11 +178,14 @@ pub fn normalize(address: &str) -> Option<String> {
     }
     let text = if text.contains("://") { text.to_string() } else { format!("https://{text}") };
     let (scheme, rest) = text.split_once("://")?;
-    let hostport = rest.split(['/', '?', '#']).next()?;
-    if hostport.is_empty() {
+    if !scheme.eq_ignore_ascii_case("https") {
         return None;
     }
-    Some(format!("{scheme}://{hostport}"))
+    let hostport = rest.split(['/', '?', '#']).next()?;
+    if hostport.is_empty() || hostport.contains('@') {
+        return None;
+    }
+    Some(format!("https://{hostport}"))
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -595,7 +599,8 @@ mod tests {
     fn addresses() {
         assert_eq!(normalize("tpcloud.local").as_deref(), Some("https://tpcloud.local"));
         assert_eq!(normalize(" https://cloud.example.com/login?x=1 ").as_deref(), Some("https://cloud.example.com"));
-        assert_eq!(normalize("http://box.local:8090").as_deref(), Some("http://box.local:8090"));
+        assert_eq!(normalize("http://box.local:8090"), None);
+        assert_eq!(normalize("https://user:pass@cloud.example.com"), None);
         assert_eq!(host_of("https://Box.Local:8443/x"), "box.local");
         assert_eq!(normalize(""), None);
     }

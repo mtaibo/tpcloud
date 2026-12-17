@@ -18,6 +18,8 @@ jobs:
         service: [auth, store, brain]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - name: Install
         working-directory: services/${{ matrix.service }}
         run: |
@@ -35,8 +37,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       # The release's toolchain, as root (some tests check what root hands to the services).
       - name: Test
         run: >
           docker run --rm -v "$PWD/cli":/src -w /src rust:1.88-alpine
-          sh -c 'apk add -q musl-dev >/dev/null && cargo test --locked'
+          sh -c 'apk add -q musl-dev >/dev/null && cargo test --locked && cargo test --locked --no-default-features'

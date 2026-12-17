@@ -83,12 +83,15 @@ impl Store {
     }
 
     fn save(&self) -> Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
         let path = config_file();
         std::fs::create_dir_all(path.parent().unwrap())?;
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&self.0)?)?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        f.write_all(serde_json::to_string_pretty(&self.0)?.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
         std::fs::rename(tmp, path)?;
         Ok(())
     }
@@ -329,6 +332,9 @@ fn open_in_browser(url: &str) {
 /// scanning a QR code with a phone already signed in.
 fn approve_in_browser(remote: &mut Remote, qr: bool) -> Result<()> {
     let (url, cookie, number) = remote.start_approval()?;
+    if !url.starts_with("https://") || net::host_of(&url) != net::host_of(&remote.base) {
+        bail!("the server returned an unexpected approval URL");
+    }
     println!();
     if qr {
         println!("  Scan this with a phone already signed in to TPCloud:");
@@ -416,11 +422,21 @@ pub fn login(address: Option<String>, email: Option<String>, later: bool) -> Res
             }
         },
     };
-    let (card, anchor) = net::load_card(&address)?;
-    let base = net::normalize(&address).unwrap();
+    let (card, new_anchor) = net::load_card(&address)?;
+    let base = net::normalize(&address).context("that isn't an HTTPS address")?;
     let previous = store.find(&card.id);
+    let prev_anchor = previous.as_ref().and_then(anchor_of);
+    if let (Some(prev), Some(curr)) = (&prev_anchor, &new_anchor) {
+        if net::fingerprint(prev) != net::fingerprint(curr) {
+            bail!(
+                "the local certificate authority for {} changed unexpectedly; if you renewed it, run `tpcloud networks forget {}` first or sign in via a public address",
+                card.name,
+                card.name
+            );
+        }
+    }
     let hosts: Vec<String> = card.addresses.iter().filter(|(_, k)| k == "local").map(|(u, _)| net::host_of(u)).collect();
-    let anchor = anchor.or_else(|| previous.as_ref().and_then(anchor_of));
+    let anchor = new_anchor.or(prev_anchor);
     let mut remote = Remote::new(&base, anchor.as_deref(), &hosts, None);
     println!();
     println!("  {} {}", ui::bold("Signing in to"), ui::bold(&ui::accent(&card.name)));
@@ -874,6 +890,9 @@ pub fn self_update() -> Result<()> {
     let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(600)).user_agent(&format!("tpcloud/{}", env!("CARGO_PKG_VERSION"))).build();
     let release = releases::latest()?;
     let version = release.version.clone();
+    if version.is_empty() || version.contains('/') || version.contains("..") || version.chars().any(char::is_control) {
+        bail!("invalid release version {:?}; refusing to update", version);
+    }
     if !newer(&version, env!("CARGO_PKG_VERSION")) {
         println!("  {} {}", ui::green("✓"), format!("tpcloud {} is the latest.", env!("CARGO_PKG_VERSION")));
         println!();
@@ -882,26 +901,43 @@ pub fn self_update() -> Result<()> {
     }
 
     // Everything downloaded and checked first; nothing replaced unless all of it is good.
+    // Stage in a private 0700 directory inside the user's config dir rather than shared /tmp.
     let mut ready: Vec<(PathBuf, PathBuf, &str)> = Vec::new();
-    let tmp_dir = std::env::temp_dir().join(format!("tpcloud-update-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp_dir)?;
+    let base_dir = config_dir();
+    std::fs::create_dir_all(&base_dir)?;
+    let tmp_dir = base_dir.join(format!(".update-{}", std::process::id()));
+    if tmp_dir.symlink_metadata().is_ok() {
+        std::fs::remove_dir_all(&tmp_dir)?;
+    }
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(&tmp_dir)?;
+    }
     for (asset, dest, label) in &wanted {
         let a = release.asset(asset).with_context(|| format!("the release has no {asset}"))?;
+        let expected = a.sha256.as_deref().with_context(|| {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            format!("the release has no checksum for {asset}; refusing to update")
+        })?;
+        if !a.url.starts_with("https://") {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            bail!("release download URL must use https://");
+        }
         print!("  {} {label:<10} {}", ui::accent("↓"), ui::dim(&format!("downloading {version}…")));
         let _ = std::io::stdout().flush();
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut agent.get(&a.url).call()?.into_reader(), &mut bytes)?;
-        if let Some(expected) = a.sha256.as_deref() {
-            if net::fingerprint(&bytes) != expected {
-                let _ = std::fs::remove_dir_all(&tmp_dir);
-                println!();
-                bail!("the {} download doesn't match GitHub's checksum; nothing was changed", label.to_lowercase());
-            }
+        if net::fingerprint(&bytes) != expected {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            println!();
+            bail!("the {} download doesn't match GitHub's checksum; nothing was changed", label.to_lowercase());
         }
         let file = tmp_dir.join(asset);
-        std::fs::write(&file, &bytes)?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(&file)?;
+            f.write_all(&bytes)?;
+        }
         print!("\r\x1b[2K");
         let _ = std::io::stdout().flush();
         ready.push((file, dest.clone(), label));

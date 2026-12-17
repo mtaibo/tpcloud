@@ -36,9 +36,11 @@ pub fn code() -> Result<String> {
     std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
     let c = format!("{:06}", u32::from_le_bytes(b) % 1_000_000);
     std::fs::create_dir_all(code_file().parent().unwrap())?;
-    std::fs::write(code_file(), &c)?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(code_file(), std::fs::Permissions::from_mode(0o600))?;
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(code_file())?;
+        f.write_all(c.as_bytes())?;
+    }
     Ok(c)
 }
 

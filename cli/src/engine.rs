@@ -152,18 +152,33 @@ fn free_text(a: &Answers) -> Vec<(&'static str, &str)> {
 
 pub fn check_backup_dir(dir: &str) -> Option<String> {
     if dir.is_empty() {
-        None
-    } else if !dir.starts_with('/') {
-        Some("Give the full path, starting with /.".into())
-    } else if Path::new(dir).starts_with(paths::state_dir()) {
-        Some(format!("Not inside {}: it would copy itself.", paths::state_dir().display()))
-    } else {
-        None
+        return None;
     }
+    if !dir.starts_with('/') {
+        return Some("Give the full path, starting with /.".into());
+    }
+    let path = Path::new(dir);
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Some("Path cannot contain `..`.".into());
+    }
+    if !crate::harden::dedicated(path) {
+        return Some("Pick a dedicated folder for backups (not a system or home root folder).".into());
+    }
+    if path.starts_with(paths::state_dir()) {
+        return Some(format!("Not inside {}: it would copy itself.", paths::state_dir().display()));
+    }
+    None
 }
 
 pub fn check_hostname(host: &str) -> Option<String> {
-    let ok = host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') && !host.starts_with('.') && !host.ends_with('.');
+    let valid_labels = host.split('.').all(|l| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    });
+    let ok = host.len() <= 253 && host.contains('.') && valid_labels;
     (!ok).then(|| "That needs to be a full address, like cloud.example.com.".into())
 }
 
@@ -479,5 +494,17 @@ mod tests {
         let mut a = answers();
         a.domain = Domain::Cloudflare { hostname: "cloud.example.com".into(), new: false };
         assert_eq!(check(&a, &facts())[0].field, "domain");
+    }
+
+    #[test]
+    fn backup_dir_and_hostname_hardening() {
+        assert!(check_backup_dir("/etc").is_some());
+        assert!(check_backup_dir("/home/ana").is_some());
+        assert!(check_backup_dir("/mnt/disk/../etc").is_some());
+        assert!(check_backup_dir("/mnt/backup/tpcloud").is_none());
+        assert!(check_hostname("-bad.example.com").is_some());
+        assert!(check_hostname("bad-.example.com").is_some());
+        assert!(check_hostname("a..b.com").is_some());
+        assert!(check_hostname("cloud.example.com").is_none());
     }
 }

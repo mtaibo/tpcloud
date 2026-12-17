@@ -16,10 +16,10 @@
 use crate::{envfile, paths};
 use std::collections::BTreeMap;
 use std::ffi::CString;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 pub const USER: &str = "tpcloud";
+pub const AUTH: &str = "tpcloud-auth";
 pub const STORE: &str = "tpcloud-store";
 pub const BRAIN: &str = "tpcloud-brain";
 pub const HOME: &str = "tpcloud-home";
@@ -27,12 +27,17 @@ pub const TUNNEL: &str = "tpcloud-tunnel";
 pub const GATEWAY: &str = "tpcloud-gateway";
 /// The services' own users, each in a group of its own (never the `tpcloud` group, which reads the
 /// settings and their secrets).
-pub const SERVICE_USERS: [&str; 5] = [STORE, BRAIN, HOME, TUNNEL, GATEWAY];
+pub const SERVICE_USERS: [&str; 6] = [AUTH, STORE, BRAIN, HOME, TUNNEL, GATEWAY];
 pub const NOBODY: (u32, u32) = (65534, 65534);
 
-/// uid and gid of the `tpcloud` system user (auth's), if it exists.
+/// uid and gid of the `tpcloud` system user (fallback for older setups without per-service users).
 pub fn service_ids() -> Option<(u32, u32)> {
     ids_of(USER)
+}
+
+/// uid and gid of the `tpcloud-auth` user (or `tpcloud` fallback if it couldn't be made).
+pub fn auth_ids() -> Option<(u32, u32)> {
+    user_for(AUTH)
 }
 
 /// uid and gid of a system user, if it exists (never root).
@@ -63,10 +68,20 @@ pub fn ensure_accounts() {
 
 /// Who a service runs as: its own user, or, where it couldn't be made, what older versions used.
 pub fn user_for(user: &str) -> Option<(u32, u32)> {
-    ids_of(user).or_else(|| match user {
+    if let Some(ids) = ids_of(user) {
+        return Some(ids);
+    }
+    let fallback = match user {
         STORE | GATEWAY => None,
         _ => service_ids(),
-    })
+    };
+    if unsafe { libc::geteuid() } == 0 {
+        match fallback {
+            None => eprintln!("tpcloud: warning: system user '{user}' does not exist; falling back to root (declare '{user}' or run `tpcloud install`)"),
+            Some(_) => eprintln!("tpcloud: warning: system user '{user}' does not exist; falling back to '{USER}'"),
+        }
+    }
+    fallback
 }
 
 /// Whether a folder can be given whole to a service: never a system folder or the place people's
@@ -89,55 +104,191 @@ pub fn dedicated(path: &Path) -> bool {
 pub fn chown_tree_once(path: &Path, owner: (u32, u32), skip: &[PathBuf]) {
     use std::os::unix::fs::MetadataExt;
     let Ok(meta) = path.symlink_metadata() else { return };
-    if (meta.uid(), meta.gid()) == owner {
+    if meta.file_type().is_symlink() || (meta.uid(), meta.gid()) == owner {
         return;
     }
     println!("tpcloud: giving {} to its service (once; it may take a while)", path.display());
-    chown_post_order(path, owner, skip);
+    chown_tree_fd(path, owner, skip, true);
 }
 
-fn chown_post_order(path: &Path, owner: (u32, u32), skip: &[PathBuf]) {
+fn cpath(path: &Path) -> Option<CString> {
+    use std::os::unix::ffi::OsStrExt;
+    CString::new(path.as_os_str().as_bytes()).ok()
+}
+
+/// Safely open a single path step under `parent_fd` without following symlinks.
+pub fn open_nofollow_under(parent_fd: libc::c_int, name: &str, dir_only: bool) -> std::io::Result<libc::c_int> {
+    let c = CString::new(name).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in path"))?;
+    let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    if dir_only {
+        flags |= libc::O_DIRECTORY;
+    }
+    let fd = unsafe { libc::openat(parent_fd, c.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(fd)
+}
+
+/// Open a relative path under `root` component by component with `O_NOFOLLOW`, refusing any symlink
+/// along the way. Returns a `File` for the final regular file (never a symlink or directory).
+pub fn open_file_nofollow_under(root: &Path, rel: &[&str]) -> std::io::Result<std::fs::File> {
+    use std::os::unix::io::FromRawFd;
+    let Some((file_name, dirs)) = rel.split_last() else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty relative path"));
+    };
+    let c_root = cpath(root).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad root"))?;
+    let mut dir_fd = unsafe { libc::open(c_root.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if dir_fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    for step in dirs {
+        match open_nofollow_under(dir_fd, step, true) {
+            Ok(next) => {
+                unsafe { libc::close(dir_fd) };
+                dir_fd = next;
+            }
+            Err(e) => {
+                unsafe { libc::close(dir_fd) };
+                return Err(e);
+            }
+        }
+    }
+    let file_fd = open_nofollow_under(dir_fd, file_name, false);
+    unsafe { libc::close(dir_fd) };
+    let file_fd = file_fd?;
+    let file = unsafe { std::fs::File::from_raw_fd(file_fd) };
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    Ok(file)
+}
+
+/// Verify that no existing component from `root` down through `rel` is a symlink.
+pub fn verify_no_symlinks_under(root: &Path, rel: &[&str]) -> std::io::Result<()> {
+    let mut cur = root.to_path_buf();
+    if let Ok(m) = cur.symlink_metadata() {
+        if m.file_type().is_symlink() {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "symlink refused"));
+        }
+    }
+    for step in rel {
+        cur.push(step);
+        if let Ok(m) = cur.symlink_metadata() {
+            if m.file_type().is_symlink() {
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("symlink refused at {}", cur.display())));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Apply mode and owner directly to an open FD obtained with `O_NOFOLLOW` so a symlink at `path`
+/// can never redirect root's `chmod`/`chown` to another file on the host.
+fn set(path: &Path, mode: u32, (uid, gid): (u32, u32)) {
+    let Ok(meta) = path.symlink_metadata() else { return };
+    if meta.file_type().is_symlink() {
+        eprintln!("tpcloud: refusing to set permissions on symlink {}", path.display());
+        return;
+    }
+    let Some(c) = cpath(path) else { return };
+    let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    if meta.is_dir() {
+        flags |= libc::O_DIRECTORY;
+    }
+    let fd = unsafe { libc::open(c.as_ptr(), flags) };
+    if fd < 0 {
+        return;
+    }
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } == 0 {
+        let kind = st.st_mode & libc::S_IFMT;
+        if kind == libc::S_IFDIR || kind == libc::S_IFREG {
+            unsafe {
+                libc::fchmod(fd, mode as libc::mode_t);
+                libc::fchown(fd, uid, gid);
+            }
+        }
+    }
+    unsafe { libc::close(fd) };
+}
+
+fn chown_tree_fd(path: &Path, (uid, gid): (u32, u32), skip: &[PathBuf], post_order: bool) {
     if skip.iter().any(|s| s == path) {
         return;
     }
     let Ok(meta) = path.symlink_metadata() else { return };
-    if meta.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(path) {
-            for entry in entries.flatten() {
-                chown_post_order(&entry.path(), owner, skip);
-            }
-        }
-    }
-    chown(path, owner);
-}
-
-fn set(path: &Path, mode: u32, owner: (u32, u32)) {
-    if !path.exists() {
+    if meta.file_type().is_symlink() {
         return;
     }
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
-    chown(path, owner);
+    let Some(c) = cpath(path) else { return };
+    if !meta.is_dir() {
+        unsafe { libc::lchown(c.as_ptr(), uid, gid) };
+        return;
+    }
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return;
+    }
+    chown_dir_fd(fd, path, (uid, gid), skip, post_order);
 }
 
-fn chown(path: &Path, (uid, gid): (u32, u32)) {
-    use std::os::unix::ffi::OsStrExt;
-    if let Ok(c) = CString::new(path.as_os_str().as_bytes()) {
-        unsafe { libc::lchown(c.as_ptr(), uid, gid) };
+/// Recursively `chown` a directory using only directory-relative `*at` syscalls (`openat` with
+/// `O_NOFOLLOW | O_DIRECTORY` and `fchownat` with `AT_SYMLINK_NOFOLLOW`). Takes ownership of `fd`.
+fn chown_dir_fd(fd: libc::c_int, path: &Path, (uid, gid): (u32, u32), skip: &[PathBuf], post_order: bool) {
+    if !post_order {
+        unsafe { libc::fchown(fd, uid, gid) };
     }
+    let dup_fd = unsafe { libc::dup(fd) };
+    if dup_fd >= 0 {
+        let dir = unsafe { libc::fdopendir(dup_fd) };
+        if dir.is_null() {
+            unsafe { libc::close(dup_fd) };
+        } else {
+            loop {
+                let ent = unsafe { libc::readdir(dir) };
+                if ent.is_null() {
+                    break;
+                }
+                let name_cstr = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) };
+                let name_bytes = name_cstr.to_bytes();
+                if name_bytes == b"." || name_bytes == b".." {
+                    continue;
+                }
+                use std::os::unix::ffi::OsStrExt;
+                let child_path = path.join(std::ffi::OsStr::from_bytes(name_bytes));
+                if skip.iter().any(|s| s == &child_path) {
+                    continue;
+                }
+                let mut st: libc::stat = unsafe { std::mem::zeroed() };
+                if unsafe { libc::fstatat(fd, name_cstr.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+                    continue;
+                }
+                let kind = st.st_mode & libc::S_IFMT;
+                if kind == libc::S_IFLNK {
+                    continue;
+                }
+                if kind == libc::S_IFDIR {
+                    let sub_fd = unsafe { libc::openat(fd, name_cstr.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+                    if sub_fd >= 0 {
+                        chown_dir_fd(sub_fd, &child_path, (uid, gid), skip, post_order);
+                    }
+                } else {
+                    unsafe { libc::fchownat(fd, name_cstr.as_ptr(), uid, gid, libc::AT_SYMLINK_NOFOLLOW) };
+                }
+            }
+            unsafe { libc::closedir(dir) };
+        }
+    }
+    if post_order {
+        unsafe { libc::fchown(fd, uid, gid) };
+    }
+    unsafe { libc::close(fd) };
 }
 
 pub fn chown_tree(path: &Path, owner: (u32, u32)) {
-    if path.symlink_metadata().is_err() {
-        return;
-    }
-    chown(path, owner);
-    if path.is_dir() && !path.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-        if let Ok(entries) = std::fs::read_dir(path) {
-            for entry in entries.flatten() {
-                chown_tree(&entry.path(), owner);
-            }
-        }
-    }
+    chown_tree_fd(path, owner, &[], false);
 }
 
 /// Owners and permissions of the state folder and the files disk's top folders.
@@ -146,6 +297,7 @@ pub fn secure_state() {
     let root = (0, 0);
     let group = (0, group_gid().unwrap_or(0));
     let svc = service_ids().unwrap_or(root);
+    let auth = user_for(AUTH).unwrap_or(svc);
     let store = user_for(STORE).unwrap_or(root);
     let brain = user_for(BRAIN).unwrap_or(svc);
     let home = user_for(HOME).unwrap_or(svc);
@@ -159,16 +311,19 @@ pub fn secure_state() {
     // Old addresses' redirects and the extra sites the gateway reads: no secrets in them.
     set(&state.join("gateway-extra"), 0o755, root);
     set(&state.join("logs"), 0o750, group);
-    // The supervisor's state: the `tpcloud` group (auth, people running `tpcloud status`) reads it;
-    // the others may only reach what's theirs in it by name (the gateway's sites, the CA
-    // certificate, the backups' status for Brain, the control socket, which checks who connects).
+    // The supervisor's state: the `tpcloud` group (people running `tpcloud status`) reads it;
+    // the services reach only what's theirs by name (the gateway's sites, the CA certificate,
+    // update/backup status, the control socket, which checks SO_PEERCRED).
     set(&state.join("run"), 0o751, group);
     set(&state.join("run/caddy-sites"), 0o755, root);
     set(&crate::network::published_ca(), 0o644, root);
     set(&state.join("run/backup.json"), 0o644, root);
-    // Auth (group tpcloud) leaves admins' requests here for the supervisor: only that.
+    set(&state.join("run/latest.json"), 0o644, root);
+    set(&state.join("run/update.json"), 0o644, root);
+    // Auth (its own `tpcloud-auth` user) leaves admins' requests here for the supervisor: only auth + root.
     std::fs::create_dir_all(state.join("requests")).ok();
-    set(&state.join("requests"), 0o770, group);
+    set(&state.join("requests"), 0o700, auth);
+    chown_tree(&state.join("requests"), auth);
     // Caddy's certificates and the local authority's key: the gateway's only.
     set(&state.join("caddy"), 0o700, gateway);
     chown_tree(&state.join("caddy"), gateway);
@@ -176,14 +331,14 @@ pub fn secure_state() {
     set(&state.join("data/store"), 0o700, store);
     // Walked on every start (a restore puts databases back as root); the cache is a few thousand files.
     chown_tree(&state.join("data/store"), store);
-    set(&state.join("data/auth"), 0o700, svc);
-    chown_tree(&state.join("data/auth"), svc);
+    set(&state.join("data/auth"), 0o700, auth);
+    chown_tree(&state.join("data/auth"), auth);
     // Keys of what the databases keep encrypted, apart from them (backups too, see backup.rs):
     // auth's own, made by auth the first time.
     std::fs::create_dir_all(state.join("keys/auth")).ok();
     set(&state.join("keys"), 0o711, root);
-    set(&state.join("keys/auth"), 0o700, svc);
-    chown_tree(&state.join("keys/auth"), svc);
+    set(&state.join("keys/auth"), 0o700, auth);
+    chown_tree(&state.join("keys/auth"), auth);
     // Brain: every account's notes, in the clear like the rest for now; its own user's only.
     set(&state.join("data/brain"), 0o700, brain);
     chown_tree(&state.join("data/brain"), brain);
@@ -351,5 +506,38 @@ mod tests {
         for k in ["TPCLOUD_URL", "RP_ID", "TUNNEL_TOKEN", "WIFI_SSID", "MQTT_PORT", "TPCLOUD_GEOIP"] {
             assert!(!is_dangerous(k), "{k}");
         }
+    }
+
+    #[test]
+    fn never_follows_symlinks_in_set_or_chown_tree() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let base = std::env::temp_dir().join(format!("tpcloud-symlink-harden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let outside = base.join("outside");
+        let tree = base.join("tree");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        let target = outside.join("secret.txt");
+        std::fs::write(&target, "top-secret").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Symlink directly passed to `set` must NOT change the target's mode.
+        let file_link = tree.join("link.txt");
+        std::os::unix::fs::symlink(&target, &file_link).unwrap();
+        super::set(&file_link, 0o644, (0, 0));
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // Symlink to an outside directory inside `tree` must NOT be descended by `chown_tree`.
+        let dir_link = tree.join("escape");
+        std::os::unix::fs::symlink(&outside, &dir_link).unwrap();
+        if unsafe { libc::geteuid() } == 0 {
+            super::chown_tree(&tree, (4242, 4242));
+            assert_eq!(std::fs::metadata(&target).unwrap().uid(), 0);
+            assert_eq!(std::fs::metadata(&outside).unwrap().uid(), 0);
+        }
+        // `open_file_nofollow_under` must refuse a symlinked leaf or intermediate dir.
+        assert!(super::open_file_nofollow_under(&tree, &["link.txt"]).is_err());
+        assert!(super::open_file_nofollow_under(&tree, &["escape", "secret.txt"]).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

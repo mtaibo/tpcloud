@@ -16,9 +16,8 @@ fn internal_key() -> &'static str {
     static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     KEY.get_or_init(|| {
         let mut bytes = [0u8; 32];
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            let _ = std::io::Read::read_exact(&mut f, &mut bytes);
-        }
+        let mut f = std::fs::File::open("/dev/urandom").expect("failed to open /dev/urandom for internal key");
+        std::io::Read::read_exact(&mut f, &mut bytes).expect("failed to read 32 bytes from /dev/urandom");
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     })
 }
@@ -202,7 +201,7 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         args: uvicorn("main:app", AUTH_PORT, &rt.join("code/auth")),
         env,
         cwd: state.join("data/auth"),
-        user: harden::service_ids(),
+        user: harden::auth_ids(),
         bind_low_ports: false,
     });
 

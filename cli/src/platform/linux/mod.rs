@@ -30,7 +30,25 @@ pub mod service {
     /// systemd runs `<program> serve`, which runs everything else, once the folders it needs are
     /// mounted (Store's files: with their disk missing it would fill the system disk instead).
     /// What NixOS needs in its configuration for TPCloud to run (the program can't write the unit).
-    pub const NIXOS_SNIPPET: &str = r#"  systemd.services.tpcloud = {
+    pub const NIXOS_SNIPPET: &str = r#"  users.groups = {
+    tpcloud = {};
+    tpcloud-auth = {};
+    tpcloud-store = {};
+    tpcloud-brain = {};
+    tpcloud-home = {};
+    tpcloud-tunnel = {};
+    tpcloud-gateway = {};
+  };
+  users.users = {
+    tpcloud = { isSystemUser = true; group = "tpcloud"; };
+    tpcloud-auth = { isSystemUser = true; group = "tpcloud-auth"; };
+    tpcloud-store = { isSystemUser = true; group = "tpcloud-store"; };
+    tpcloud-brain = { isSystemUser = true; group = "tpcloud-brain"; };
+    tpcloud-home = { isSystemUser = true; group = "tpcloud-home"; };
+    tpcloud-tunnel = { isSystemUser = true; group = "tpcloud-tunnel"; };
+    tpcloud-gateway = { isSystemUser = true; group = "tpcloud-gateway"; };
+  };
+  systemd.services.tpcloud = {
     description = "TPCloud";
     wantedBy = [ "multi-user.target" ];
     after = [ "network-online.target" ];
@@ -42,6 +60,13 @@ pub mod service {
       KillMode = "mixed";
       TimeoutStopSec = 30;
       LimitNOFILE = 65536;
+      NoNewPrivileges = true;
+      PrivateTmp = true;
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectControlGroups = true;
+      RestrictSUIDSGID = true;
+      LockPersonality = true;
     };
   };
   environment.extraInit = ''export PATH="$PATH:/usr/local/bin"'';"#;
