@@ -9,6 +9,7 @@ import ListSection from '@ui/ListSection.vue'
 import ListRow from '@ui/ListRow.vue'
 import PasswordInput from '@ui/PasswordInput.vue'
 import { confirmDestructive, toast } from '@ui/dialog.js'
+import { reauth } from '@ui/reauth.js'
 import FileIcon from './FileIcon.vue'
 import { t } from '@ui/i18n.js'
 import { apiError } from '../apiErrors.js'
@@ -74,12 +75,24 @@ const canConfirm = computed(() => {
   return !!dirty.value
 })
 
+async function fetchWithReauth(url, init) {
+  let res = await fetch(url, init)
+  let data = await res.json().catch(() => ({}))
+  if (res.status === 403 && data.detail === 'reauth_required') {
+    const ok = await reauth()
+    if (!ok) return { res, data, cancelled: true }
+    res = await fetch(url, init)
+    data = await res.json().catch(() => ({}))
+  }
+  return { res, data, cancelled: false }
+}
+
 async function confirm() {
   busy.value = true
   error.value = ''
   try {
     if (!existing.value) {
-      const res = await fetch('/store/api/shares', {
+      const { res, data, cancelled } = await fetchWithReauth('/store/api/shares', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -92,7 +105,7 @@ async function confirm() {
           public: isPublic.value,
         }),
       })
-      const data = await res.json().catch(() => ({}))
+      if (cancelled) return
       if (!res.ok) throw new Error(apiError(data.detail) || t('Couldn’t create the link', 'No se pudo crear el enlace'))
       existing.value = data
       fill(data)
@@ -101,7 +114,7 @@ async function confirm() {
       emit('changed')
       return
     }
-    const res = await fetch(`/store/api/shares/${existing.value.token}`, {
+    const { res, data, cancelled } = await fetchWithReauth(`/store/api/shares/${existing.value.token}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -111,7 +124,7 @@ async function confirm() {
         password: usePassword.value && password.value ? password.value : undefined,
       }),
     })
-    const data = await res.json().catch(() => ({}))
+    if (cancelled) return
     if (!res.ok) throw new Error(apiError(data.detail) || t('Couldn’t save', 'No se pudo guardar'))
     existing.value = data
     fill(data)

@@ -77,29 +77,60 @@ def resolve_path(base: Path, user_path: str) -> Path:
     return target
 
 
-def check_access(location: str, path: str, email: str, allow_photos: bool = False):
-    """Everyone, admins included, gets only their own folder and the shared one: neither the
-    disk root nor the Pi's own filesystem can be browsed anymore. `photos/<email>` is reachable
-    only from the endpoints the Photos section needs (upload, thumbnail, view), never from the
-    file browser."""
-    if location != "external":
-        raise HTTPException(403, "Access denied")
+def allowed_root(base: Path, path: str, email: str, allow_photos: bool = False) -> Path:
+    """The authorized subtree root for `path` (shared, users/<email>, or photos/<email>)."""
     clean = path.lstrip("/")
     if not clean:
         raise HTTPException(403, "Access denied")
     parts = PurePosixPath(clean).parts
-    # Checked before the path is resolved, so ".." would have let "users/<me>/../<someone else>"
-    # or "shared/../users/<someone>" past it into another user's folder.
     if any(p in ("..", ".") for p in parts):
         raise HTTPException(403, "Access denied")
+    root = base.resolve()
     first = parts[0]
     if first == "shared":
-        return
+        return (root / "shared").resolve()
     if first == "users" and len(parts) >= 2 and parts[1] == email:
-        return
+        return (root / "users" / email).resolve()
     if allow_photos and first == "photos" and len(parts) >= 2 and parts[1] == email:
-        return
+        return (root / "photos" / email).resolve()
     raise HTTPException(403, "Access denied")
+
+
+def check_access(location: str, path: str, email: str, allow_photos: bool = False):
+    """Everyone, admins included, gets only their own folder and the shared one: neither the
+    disk root nor the Pi's own filesystem can be browsed anymore. `photos/<email>` is reachable
+    only from the endpoints the Photos section needs (upload, thumbnail, view), never from the
+    file browser. Also rejects symlinks that escape the authorized subtree."""
+    if location != "external":
+        raise HTTPException(403, "Access denied")
+    base = get_base(location)
+    subtree = allowed_root(base, path, email, allow_photos=allow_photos)
+    resolved = resolve_path(base, path)
+    if not resolved.is_relative_to(subtree):
+        raise HTTPException(403, "Access denied")
+
+
+def unresolved_leaf(base: Path, user_path: str, allowed_subtree: Path) -> Path:
+    """Resolves the parent directory inside `allowed_subtree` without dereferencing the leaf
+    itself, so deleting a symlink unlinks the symlink rather than its target."""
+    clean = user_path.lstrip("/")
+    if not clean:
+        raise HTTPException(400, "Invalid path")
+    parts = PurePosixPath(clean).parts
+    if any(p in ("..", ".") for p in parts):
+        raise HTTPException(403, "Access denied")
+    parent = (base.resolve() / PurePosixPath(*parts[:-1])).resolve() if len(parts) > 1 else base.resolve()
+    if not parent.is_relative_to(allowed_subtree):
+        raise HTTPException(403, "Access denied")
+    return parent / parts[-1]
+
+
+def safe_content_disposition(filename: str) -> str:
+    """RFC-5987 safe attachment header (prevents header parameter injection and Unicode 500s)."""
+    from urllib.parse import quote
+    clean = "".join(c for c in filename if ord(c) >= 0x20 and c != "\x7f").strip() or "download"
+    ascii_name = "".join(c if (0x20 <= ord(c) < 0x7F and c not in '"\\;') else "_" for c in clean)
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(clean)}"
 
 
 def protected_root(target: Path, base: Path, email: str) -> bool:

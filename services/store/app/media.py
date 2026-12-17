@@ -132,11 +132,27 @@ async def _once(target: Path, build) -> Path:
     return target
 
 
-async def _run(*args: str) -> bytes:
+def _assert_not_playlist(file_path: Path) -> None:
+    """Refuses playlist/concat manifests disguised with a video extension (e.g. .mp4 containing
+    #EXTM3U or ffconcat), which would otherwise make FFmpeg read arbitrary local files."""
+    try:
+        head = file_path.read_bytes()[:64].lstrip()
+    except OSError:
+        return
+    if head.startswith((b"#EXTM3U", b"ffconcat", b"<?xml", b"<MPD", b"<smil")):
+        raise RuntimeError("Unsupported media container")
+
+
+async def _run(*args: str, timeout: float = 120.0) -> bytes:
     process = await asyncio.create_subprocess_exec(
         *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
-    stdout, stderr = await process.communicate()
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        process.kill()
+        await process.wait()
+        raise RuntimeError(f"{Path(args[0]).name} timed out after {timeout:.0f}s")
     if process.returncode != 0:
         raise RuntimeError(f"{Path(args[0]).name} failed: {stderr.decode(errors='replace')[-500:]}")
     return stdout
@@ -146,13 +162,15 @@ async def _run(*args: str) -> bytes:
 
 async def video_info(file_path: Path) -> dict:
     """Duration, display size and whether it's HDR, from ffprobe; cached next to the poster."""
+    _assert_not_playlist(file_path)
     info_path = _cache_path(file_path, "info", "json")
 
     async def build():
         out = await _run(
-            FFPROBE, "-v", "error", "-select_streams", "v:0",
+            FFPROBE, "-protocol_whitelist", "file", "-v", "error", "-select_streams", "v:0",
             "-show_entries", "stream=width,height,color_transfer:stream_side_data=rotation:format=duration",
             "-of", "json", str(file_path),
+            timeout=30.0,
         )
         data = json.loads(out)
         stream = (data.get("streams") or [{}])[0]
@@ -198,8 +216,8 @@ async def ensure_video_poster(file_path: Path, background: bool = False) -> Path
         tmp = poster.with_suffix(".tmp.jpg")
         nice = ["nice", "-n", "10"] if background else []
         async with _warm_lane if background else _image_sem:
-            await _run(*nice, FFMPEG, "-v", "error", "-threads", "2", "-ss", f"{at:.2f}", "-i", str(file_path),
-                       "-frames:v", "1", "-vf", vf, "-q:v", "3", "-y", str(tmp))
+            await _run(*nice, FFMPEG, "-protocol_whitelist", "file", "-v", "error", "-threads", "2", "-ss", f"{at:.2f}", "-i", str(file_path),
+                       "-frames:v", "1", "-vf", vf, "-q:v", "3", "-y", str(tmp), timeout=60.0)
         tmp.replace(poster)
 
     return await _once(poster, build)
@@ -233,8 +251,9 @@ _SHOWINFO_TIME = re.compile(r"pts_time:\s*(-?[\d.]+)")
 
 
 async def _frame_rate(file_path: Path) -> float:
-    out = await _run(FFPROBE, "-v", "error", "-select_streams", "v:0",
-                     "-show_entries", "stream=avg_frame_rate,r_frame_rate", "-of", "json", str(file_path))
+    _assert_not_playlist(file_path)
+    out = await _run(FFPROBE, "-protocol_whitelist", "file", "-v", "error", "-select_streams", "v:0",
+                     "-show_entries", "stream=avg_frame_rate,r_frame_rate", "-of", "json", str(file_path), timeout=30.0)
     stream = (json.loads(out).get("streams") or [{}])[0]
     for key in ("avg_frame_rate", "r_frame_rate"):
         num, _, den = str(stream.get(key) or "0/0").partition("/")
@@ -282,13 +301,18 @@ async def video_frames(file_path: Path, start: float = 0, end: float | None = No
                 step = span / (count - 1)
                 pick = f"select='isnan(prev_selected_t)+gt(floor((t+0.0005)/{step:.6f}),floor((prev_selected_t+0.0005)/{step:.6f}))'"
                 process = await asyncio.create_subprocess_exec(
-                    FFMPEG, "-v", "info", "-nostats", "-threads", "2", "-ss", f"{start:.4f}", "-i", str(file_path),
+                    FFMPEG, "-protocol_whitelist", "file", "-v", "info", "-nostats", "-threads", "2", "-ss", f"{start:.4f}", "-i", str(file_path),
                     "-t", f"{span + step / 2 + (1 / fps if fps else 0.05):.4f}", "-map", "0:v:0",
                     "-vf", f"{pick},showinfo,{out_vf}", "-fps_mode", "passthrough", "-frames:v", str(count),
                     "-q:v", "4", "-y", str(folder / "%03d.jpg"),
                     stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
                 )
-                _, stderr = await process.communicate()
+                try:
+                    _, stderr = await asyncio.wait_for(process.communicate(), timeout=60.0)
+                except asyncio.TimeoutError:
+                    process.kill()
+                    await process.wait()
+                    raise RuntimeError("ffmpeg timed out")
                 if process.returncode != 0:
                     raise RuntimeError(f"ffmpeg failed: {stderr.decode(errors='replace')[-500:]}")
                 times = []
@@ -305,8 +329,8 @@ async def video_frames(file_path: Path, start: float = 0, end: float | None = No
                 times = [start + i * span / (count - 1) for i in range(count)] if count > 1 else [start]
                 for i, at in enumerate(times):
                     jpg = folder / f"{i:03d}.jpg"
-                    await _run(FFMPEG, "-v", "error", "-threads", "2", "-ss", f"{at:.4f}", "-i", str(file_path),
-                               "-map", "0:v:0", "-frames:v", "1", "-vf", out_vf, "-q:v", "4", "-y", str(jpg))
+                    await _run(FFMPEG, "-protocol_whitelist", "file", "-v", "error", "-threads", "2", "-ss", f"{at:.4f}", "-i", str(file_path),
+                               "-map", "0:v:0", "-frames:v", "1", "-vf", out_vf, "-q:v", "4", "-y", str(jpg), timeout=60.0)
                     if jpg.exists():
                         frames.append({"time": round(at, 3), "jpeg": jpg.read_bytes()})
     return {"duration": duration, "fps": round(fps, 3), "width": info["width"], "height": info["height"],
@@ -375,10 +399,11 @@ async def _transcode(file_path: Path) -> None:
     # Lowest priority and three of the four cores, so the API and everything else on the Pi stay
     # responsive while a batch of clips is converted.
     await _run(
-        "nice", "-n", "19", FFMPEG, "-v", "error", "-threads", "3", "-i", str(file_path),
+        "nice", "-n", "19", FFMPEG, "-protocol_whitelist", "file", "-v", "error", "-threads", "3", "-i", str(file_path),
         "-map", "0:v:0", "-map", "0:a:0?", "-vf", vf,
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-threads", "3",
         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-y", str(tmp),
+        timeout=900.0,
     )
     tmp.replace(target)
 

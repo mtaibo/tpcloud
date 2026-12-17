@@ -27,11 +27,15 @@ init_db()
 _REAL_GET_CURRENT_USER = app.auth.get_current_user
 
 
-async def _test_user(request: Request) -> dict:
+async def _test_user(request: Request, *, fresh: bool = False) -> dict:
     email = request.headers.get("X-Test-User")
     if not email:
         raise HTTPException(401, "Not authenticated")
-    return {"email": email, "is_admin": False}
+    return {
+        "email": email,
+        "is_admin": False,
+        "recent_auth": not bool(request.headers.get("X-Test-Stale")),
+    }
 
 
 @pytest.fixture(autouse=True)

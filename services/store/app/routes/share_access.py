@@ -21,7 +21,17 @@ from sqlmodel import Session, select
 from app import media
 from app.database import get_session
 from app.models import ShareLink, ShareSession, ShareFileToken, FolderIcon
-from app.utils import get_base, resolve_path, list_directory_entries as _list_entries, guess_media_type as _guess_media_type, inline_response, file_headers, PUBLIC_URL
+from app.utils import (
+    get_base,
+    resolve_path,
+    safe_content_disposition,
+    unresolved_leaf,
+    list_directory_entries as _list_entries,
+    guess_media_type as _guess_media_type,
+    inline_response,
+    file_headers,
+    PUBLIC_URL,
+)
 
 router = APIRouter(prefix="/api/share", tags=["share-access"])
 
@@ -160,6 +170,7 @@ class AuthBody(BaseModel):
 # Wrong share passwords: per visitor address and per link, in memory, like auth's sign-in limits.
 _PASSWORD_WINDOW = 15 * 60
 _PASSWORD_LIMITS = {"ip": 10, "share": 50}
+_PASSWORD_MAX_KEYS = 10_000
 _password_failures: dict[str, list[float]] = {}
 _password_lock = threading.Lock()
 
@@ -185,8 +196,15 @@ def authenticate_share(token: str, body: AuthBody, request: Request, db: Session
     with _password_lock:
         if any(len(_recent_failures(k, now)) >= _PASSWORD_LIMITS[kind] for kind, k in keys.items()):
             raise HTTPException(429, "Too many wrong passwords. Try again in a few minutes.")
-    if not bcrypt.checkpw(body.password.encode(), share.password_hash.encode()):
+    encoded = body.password.encode("utf-8")
+    ok = len(encoded) <= 72 and bcrypt.checkpw(encoded, share.password_hash.encode())
+    if not ok:
         with _password_lock:
+            if len(_password_failures) >= _PASSWORD_MAX_KEYS:
+                for existing_key in list(_password_failures):
+                    _recent_failures(existing_key, now)
+                while len(_password_failures) >= _PASSWORD_MAX_KEYS:
+                    del _password_failures[next(iter(_password_failures))]
             for k in keys.values():
                 _password_failures.setdefault(k, []).append(now)
         raise HTTPException(401, "Incorrect password")
@@ -448,7 +466,7 @@ def download_folder_zip(
     return StreamingResponse(
         _stream_zip(dir_path),
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{dir_path.name}.zip"'},
+        headers={"Content-Disposition": safe_content_disposition(f"{dir_path.name}.zip")},
     )
 
 
@@ -483,11 +501,15 @@ def _stream_zip(dir_path: Path):
     done = object()
 
     def write():
+        root_resolved = dir_path.resolve()
         try:
             with zipfile.ZipFile(_QueueWriter(chunks, cancelled), "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
                 for f in sorted(dir_path.rglob("*")):
-                    if f.is_file() and not f.name.startswith("."):
-                        zf.write(f, Path(dir_path.name) / f.relative_to(dir_path))
+                    if f.is_symlink() or not f.is_file() or f.name.startswith("."):
+                        continue
+                    if not f.resolve().is_relative_to(root_resolved):
+                        continue
+                    zf.write(f, Path(dir_path.name) / f.relative_to(dir_path))
         except OSError:
             pass
         finally:
@@ -527,8 +549,10 @@ async def upload_files(
 
     uploaded = []
     for file in files:
+        if not file.filename:
+            continue
         filename = Path(file.filename).name
-        if not filename:
+        if not filename or filename.startswith("."):
             continue
         dest = (dir_path / filename).resolve()
         if not dest.resolve().is_relative_to(dir_path.resolve()):
@@ -587,15 +611,15 @@ def rename_item(
         raise HTTPException(404, "Not found")
     _require_not_root(share, item)
     new_name = Path(body.new_name).name
-    if not new_name:
+    if not new_name or new_name.startswith("."):
         raise HTTPException(400, "Invalid name")
     dest = item.parent / new_name
     if dest.exists():
         raise HTTPException(400, "Already exists")
     try:
         item.rename(dest)
-    except OSError as e:
-        raise HTTPException(500, str(e))
+    except OSError:
+        raise HTTPException(500, "Could not rename item")
     return {"renamed": body.path}
 
 
@@ -609,12 +633,18 @@ def delete_item(
     share = _get_share(token, db)
     _verify_session(share, request, db)
     _require_editable(share)
+    share_root = _share_resolve(share, "").resolve()
+    if path.lstrip("/"):
+        leaf = unresolved_leaf(share_root, path, share_root)
+        if leaf.is_symlink():
+            leaf.unlink()
+            return {"deleted": path}
     item = _share_resolve(share, path)
 
     if not item.exists():
         raise HTTPException(404, "Not found")
     _require_not_root(share, item)
-    if item.is_file() or item.is_symlink():
+    if item.is_file():
         item.unlink()
     else:
         shutil.rmtree(item)

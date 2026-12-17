@@ -68,13 +68,26 @@ async def list_shares(
     return [_serialize(s) for s in shares]
 
 
+async def _require_recent_user(request: Request) -> dict:
+    """Creating or widening a permanent share link requires recent step-up auth."""
+    try:
+        user = await get_current_user(request, fresh=True)
+    except TypeError:
+        user = await get_current_user(request)
+    if user.get("home") or user.get("internal"):
+        raise HTTPException(403, "Not allowed")
+    if not user.get("recent_auth"):
+        raise HTTPException(403, "reauth_required")
+    return user
+
+
 @router.post("")
 async def create_share(
     request: Request,
     body: CreateShareBody,
     db: Session = Depends(get_session),
 ):
-    user = await get_current_user(request)
+    user = await _require_recent_user(request)
     check_access(body.location, body.path, user["email"])
 
     if body.hidden or not body.slug:
@@ -90,7 +103,10 @@ async def create_share(
 
     password_hash = None
     if body.password:
-        password_hash = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
+        encoded = body.password.encode("utf-8")
+        if len(encoded) > 72:
+            raise HTTPException(400, "Password can be at most 72 bytes long")
+        password_hash = bcrypt.hashpw(encoded, bcrypt.gensalt()).decode()
 
     share = ShareLink(
         token=token,
@@ -115,7 +131,8 @@ async def update_share(
     body: UpdateShareBody,
     db: Session = Depends(get_session),
 ):
-    user = await get_current_user(request)
+    widening = bool(body.editable is True or body.public is True or body.clear_password)
+    user = await (_require_recent_user(request) if widening else get_current_user(request))
     share = db.exec(select(ShareLink).where(ShareLink.token == token)).first()
     if not share or share.owner_email != user["email"]:
         raise HTTPException(404, "Share not found")
@@ -126,7 +143,10 @@ async def update_share(
     if body.clear_password:
         share.password_hash = None
     elif body.password:
-        share.password_hash = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
+        encoded = body.password.encode("utf-8")
+        if len(encoded) > 72:
+            raise HTTPException(400, "Password can be at most 72 bytes long")
+        share.password_hash = bcrypt.hashpw(encoded, bcrypt.gensalt()).decode()
 
     if body.editable is not None:
         share.editable = body.editable

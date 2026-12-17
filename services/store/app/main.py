@@ -3,7 +3,9 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from urllib.parse import urlsplit
 
 from app import media
 from app.database import init_db
@@ -44,6 +46,38 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="TPStore API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+_UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def _allowed_origin(request: Request, origin: str) -> bool:
+    """Accepts the request's own Host origin (including local/tailscale addresses) or TPCLOUD_URL."""
+    origin = origin.rstrip("/").lower()
+    allowed: set[str] = set()
+    public = os.getenv("TPCLOUD_URL", "").strip()
+    if public:
+        p = urlsplit(public)
+        if p.scheme and p.netloc:
+            allowed.add(f"{p.scheme}://{p.netloc}".lower())
+    host = (request.headers.get("host") or "").strip().lower()
+    if host:
+        allowed.add(f"https://{host}")
+        allowed.add(f"http://{host}")
+    return origin in allowed
+
+
+@app.middleware("http")
+async def refuse_cross_site_writes(request: Request, call_next):
+    """Defense-in-depth CSRF protection matching auth's middleware: blocks cross-site and
+    same-site-subdomain state-changing browser requests even if `Sec-Fetch-Site` is omitted."""
+    if request.method in _UNSAFE_METHODS:
+        origin = request.headers.get("origin")
+        if origin is not None:
+            if not _allowed_origin(request, origin):
+                return JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
+        elif request.headers.get("sec-fetch-site", "").lower() in ("cross-site", "same-site"):
+            return JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
+    return await call_next(request)
 
 app.include_router(files_router)
 app.include_router(admin_router)

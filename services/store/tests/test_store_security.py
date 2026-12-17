@@ -86,3 +86,111 @@ def test_other_users_folders_stay_out_of_reach(client):
     me, other = _user(), _user()
     for path in (f"users/{other}", f"users/{me}/../{other}", "users", ""):
         assert client.get("/api/files/list", params={"path": path}, headers=as_user(me)).status_code in (400, 403), path
+
+
+# ── S-R1: photos traversal cannot delete or steal another user's files ──
+
+def test_photos_traversal_cannot_delete_other_users_file(client):
+    me, victim = _user(), _user()
+    (FILES / "photos" / me).mkdir(parents=True)
+    secret = FILES / "users" / victim / "secret.pdf"
+    secret.write_bytes(b"victim secret data")
+    r = client.post(
+        "/api/photos",
+        json={
+            "path": f"photos/{me}/../../users/{victim}/secret.pdf",
+            "location": "external",
+            "checksum": "deadbeef",
+            "source_asset_id": "asset-1",
+            "original_filename": "secret.pdf",
+            "file_size": 18,
+            "mime_type": "application/pdf",
+        },
+        headers=as_user(me),
+    )
+    assert r.status_code == 403
+    assert secret.exists(), "victim's file must never be unlinked via photo traversal"
+
+
+# ── S-R2: symlinks cannot escape into another user's folder or be rmtree'd ──
+
+def test_symlink_in_shared_cannot_escape_to_other_user(client):
+    me, victim = _user(), _user()
+    victim_dir = FILES / "users" / victim / "private"
+    victim_dir.mkdir()
+    (victim_dir / "note.txt").write_text("top secret")
+    link = FILES / "shared" / f"escape-{me}"
+    link.symlink_to(victim_dir)
+    assert client.get("/api/files/list", params={"path": f"shared/escape-{me}"}, headers=as_user(me)).status_code == 403
+    # Deleting the symlink unlinks only the symlink, never the victim's directory.
+    assert client.delete("/api/files", params={"path": f"shared/escape-{me}"}, headers=as_user(me)).status_code == 200
+    assert not link.is_symlink()
+    assert (victim_dir / "note.txt").exists()
+
+
+# ── S-R3: duplicate and compress cannot escape protected roots ──
+
+def test_duplicate_and_compress_refuse_protected_roots(client):
+    me = _user()
+    for path in ("shared", f"users/{me}"):
+        assert client.post("/api/files/duplicate", json={"path": path}, headers=as_user(me)).status_code == 403
+        assert client.post("/api/files/compress", json={"path": path}, headers=as_user(me)).status_code == 403
+
+
+# ── S-R7: CSRF middleware & GET /list never creates arbitrary nested dirs ──
+
+def test_store_refuses_cross_site_writes(client):
+    me = _user()
+    for headers in (
+        {"Origin": "https://evil.example.com"},
+        {"Sec-Fetch-Site": "same-site"},
+        {"Sec-Fetch-Site": "cross-site"},
+    ):
+        r = client.post("/api/files/mkdir", json={"path": f"users/{me}/x"}, headers={**as_user(me), **headers})
+        assert r.status_code == 403, headers
+
+
+def test_list_does_not_create_arbitrary_nested_directories(client):
+    me = _user()
+    nested = FILES / "users" / me / "ghost" / "dir"
+    r = client.get("/api/files/list", params={"path": f"users/{me}/ghost/dir"}, headers=as_user(me))
+    assert r.status_code == 404
+    assert not nested.exists()
+
+
+# ── S-R8: share password >72 bytes never 500s & copy into self refused ──
+
+def test_share_password_over_72_bytes_returns_clean_errors(client):
+    me = _user()
+    (FILES / "users" / me / "F").mkdir()
+    huge = "x" * 100
+    assert client.post("/api/shares", json={"location": "external", "path": f"users/{me}/F", "password": huge}, headers=as_user(me)).status_code == 400
+    token = client.post("/api/shares", json={"location": "external", "path": f"users/{me}/F", "password": "good"}, headers=as_user(me)).json()["token"]
+    assert client.post(f"/api/share/{token}/auth", json={"password": huge}).status_code == 401
+
+
+def test_copy_into_self_is_refused(client):
+    me = _user()
+    (FILES / "users" / me / "a" / "sub").mkdir(parents=True)
+    r = client.post("/api/files/copy", json={"path": f"users/{me}/a", "dest_dir": f"users/{me}/a/sub"}, headers=as_user(me))
+    assert r.status_code == 400
+
+
+def test_creating_or_widening_share_requires_recent_auth(client):
+    me = _user()
+    (FILES / "users" / me / "Doc").mkdir()
+    stale = {**as_user(me), "X-Test-Stale": "1"}
+    r = client.post("/api/shares", json={"location": "external", "path": f"users/{me}/Doc"}, headers=stale)
+    assert r.status_code == 403 and r.json()["detail"] == "reauth_required"
+    created = client.post(
+        "/api/shares",
+        json={"location": "external", "path": f"users/{me}/Doc", "password": "secret"},
+        headers=as_user(me),
+    )
+    assert created.status_code == 200
+    token = created.json()["token"]
+    assert client.patch(f"/api/shares/{token}", json={"editable": True}, headers=stale).status_code == 403
+    assert client.patch(f"/api/shares/{token}", json={"clear_password": True}, headers=stale).status_code == 403
+    assert client.patch(f"/api/shares/{token}", json={"editable": False}, headers=stale).status_code == 200
+    assert client.delete(f"/api/shares/{token}", headers=stale).status_code == 200
+

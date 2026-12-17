@@ -20,6 +20,64 @@ router = APIRouter(prefix="/api/compression", tags=["compression"])
 _executor = ThreadPoolExecutor(max_workers=2)
 _cancel_events: dict[str, threading.Event] = {}
 
+MAX_ZIP_MEMBERS = 50_000
+ALLOWED_ZIP_METHODS = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
+FREE_SPACE_RESERVE = 1024 * 1024 * 1024  # 1 GB
+
+
+def extract_zip_safely(
+    zip_path: Path,
+    dest_dir: Path,
+    *,
+    cancel: threading.Event | None = None,
+    on_progress=None,
+) -> tuple[bool, int]:
+    """Extracts a zip archive with path containment, member count cap, method allowlist, and a
+    runtime byte ceiling (never trusting header `file_size` alone against zip bombs).
+    Returns `(completed, extracted_bytes)`."""
+    dest_root = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        members = zf.infolist()
+        if len(members) > MAX_ZIP_MEMBERS:
+            raise ValueError("Zip contains too many files")
+        for m in members:
+            if m.compress_type not in ALLOWED_ZIP_METHODS:
+                raise ValueError(f"Unsupported compression method in zip: {m.filename}")
+            member_path = (dest_dir / m.filename).resolve()
+            if not member_path.is_relative_to(dest_root):
+                raise ValueError(f"Unsafe path in zip: {m.filename}")
+
+        max_bytes = max(0, shutil.disk_usage(dest_root).free - FREE_SPACE_RESERVE)
+        declared_total = sum(m.file_size for m in members)
+        if declared_total > max_bytes:
+            raise ValueError("Not enough free space to unpack it")
+
+        extracted = 0
+        for member in members:
+            if cancel and cancel.is_set():
+                return False, extracted
+            target = (dest_dir / member.filename).resolve()
+            if not target.is_relative_to(dest_root):
+                raise ValueError(f"Unsafe path in zip: {member.filename}")
+            if member.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member, "r") as src, open(target, "wb") as dst:
+                while chunk := src.read(65536):
+                    extracted += len(chunk)
+                    if extracted > max_bytes:
+                        dst.close()
+                        try:
+                            target.unlink()
+                        except OSError:
+                            pass
+                        raise ValueError("Not enough free space to unpack it")
+                    dst.write(chunk)
+            if on_progress:
+                on_progress(extracted, declared_total)
+        return True, extracted
+
 
 def _do_extract(job_id: str, zip_path: Path, dest_dir: Path) -> None:
     cancel = _cancel_events.get(job_id)
@@ -28,56 +86,28 @@ def _do_extract(job_id: str, zip_path: Path, dest_dir: Path) -> None:
         if not job:
             return
         try:
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                members = zf.infolist()
+            last_commit = time.monotonic()
 
-                # Validate paths before starting
-                dest_root = dest_dir.resolve()
-                for m in members:
-                    member_path = (dest_dir / m.filename).resolve()
-                    # A path compare, not a string one: "../docs-old/x" starts with "docs" too.
-                    if not member_path.is_relative_to(dest_root):
-                        raise ValueError(f"Unsafe path in zip: {m.filename}")
+            def _progress(extracted: int, total: int) -> None:
+                nonlocal last_commit
+                now = time.monotonic()
+                if now - last_commit >= 0.5:
+                    j = db.get(CompressionJob, job_id)
+                    if j:
+                        j.total_bytes = max(total, extracted)
+                        j.extracted_bytes = extracted
+                        db.add(j)
+                        db.commit()
+                    last_commit = now
 
-                total = sum(m.file_size for m in members)
-                # A zip that says it unpacks to more than the disk has left (a zip bomb, or just
-                # too big) is refused before a byte is written, rather than filling the disk.
-                if total > shutil.disk_usage(dest_root).free - 1024 * 1024 * 1024:
-                    raise ValueError("Not enough free space to unpack it")
-                job.total_bytes = total
+            done, extracted = extract_zip_safely(zip_path, dest_dir, cancel=cancel, on_progress=_progress)
+            job = db.get(CompressionJob, job_id)
+            if job:
+                job.status = "done" if done else "cancelled"
+                job.extracted_bytes = extracted
+                job.total_bytes = max(job.total_bytes or 0, extracted)
                 db.add(job)
                 db.commit()
-
-                extracted = 0
-                last_commit = time.monotonic()
-                for member in members:
-                    if cancel and cancel.is_set():
-                        job = db.get(CompressionJob, job_id)
-                        if job:
-                            job.status = "cancelled"
-                            db.add(job)
-                            db.commit()
-                        return
-
-                    zf.extract(member, dest_dir)
-                    extracted += member.file_size
-
-                    now = time.monotonic()
-                    if now - last_commit >= 0.5:
-                        job = db.get(CompressionJob, job_id)
-                        if job:
-                            job.extracted_bytes = extracted
-                            db.add(job)
-                            db.commit()
-                        last_commit = now
-
-                job = db.get(CompressionJob, job_id)
-                if job:
-                    job.status = "done"
-                    job.extracted_bytes = total
-                    db.add(job)
-                    db.commit()
-
         except Exception as e:
             job = db.get(CompressionJob, job_id)
             if job and job.status == "active":

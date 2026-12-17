@@ -25,11 +25,17 @@ log = logging.getLogger(__name__)
 
 
 def _check_photo_access(location: str, path: str, email: str) -> None:
-    if location != "external":
-        raise HTTPException(403, "Access denied")
+    """Enforces that `path` stays strictly inside `photos/<email>` even after resolving `..` and
+    symlinks (prevents cross-user file deletion or theft via traversal)."""
+    check_access(location, path, email, allow_photos=True)
     clean = path.lstrip("/")
     parts = Path(clean).parts
     if len(parts) < 2 or parts[0] != "photos" or parts[1] != email:
+        raise HTTPException(403, "Access denied")
+    base = get_base(location)
+    photos_root = (base / "photos" / email).resolve()
+    resolved = resolve_path(base, path)
+    if not resolved.is_relative_to(photos_root):
         raise HTTPException(403, "Access denied")
 
 

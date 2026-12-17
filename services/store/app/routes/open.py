@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 from sqlmodel import Session, select
 
 from app.database import get_session
-from app.models import ShareFileToken, ShareLink
+from app.models import ShareFileToken, ShareLink, ShareSession
 from app.utils import get_base, resolve_path, guess_media_type, inline_response
 
 router = APIRouter(prefix="/api/open", tags=["open"])
@@ -14,21 +14,32 @@ router = APIRouter(prefix="/api/open", tags=["open"])
 TOKEN_TTL_HOURS = 24
 
 
+def _as_utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 def _resolve_token(token_str: str, db: Session):
     rec = db.exec(select(ShareFileToken).where(ShareFileToken.token == token_str)).first()
     if not rec:
         raise HTTPException(404, "Token not found")
-    if rec.first_accessed_at:
-        expiry = rec.first_accessed_at.replace(tzinfo=timezone.utc) + timedelta(hours=TOKEN_TTL_HOURS)
-        if datetime.now(timezone.utc) > expiry:
-            raise HTTPException(410, "Token expired")
+    now = datetime.now(timezone.utc)
+    if rec.created_at and now > _as_utc(rec.created_at) + timedelta(hours=TOKEN_TTL_HOURS):
+        raise HTTPException(410, "Token expired")
+    if rec.first_accessed_at and now > _as_utc(rec.first_accessed_at) + timedelta(hours=TOKEN_TTL_HOURS):
+        raise HTTPException(410, "Token expired")
     share = db.exec(select(ShareLink).where(ShareLink.token == rec.share_token)).first()
     if not share:
         raise HTTPException(404, "Share not found")
-    if share.password_hash and not rec.session_token:
-        raise HTTPException(401, "Password required")
+    if share.password_hash:
+        if not rec.session_token:
+            raise HTTPException(401, "Password required")
+        sess = db.exec(
+            select(ShareSession)
+            .where(ShareSession.session_token == rec.session_token)
+            .where(ShareSession.share_token == share.token)
+        ).first()
+        if not sess or _as_utc(sess.expires_at) < now:
+            raise HTTPException(401, "Session expired or invalid")
     base = get_base(share.location)
     share_root = (base / share.path).resolve()
     file_path = resolve_path(share_root, rec.path)

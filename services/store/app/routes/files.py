@@ -27,11 +27,14 @@ from app.auth import get_current_user
 from app.database import engine, get_session, DATA_DIR
 from app.models import FileViewToken, FolderIcon, PendingUpload, Photo
 from app.utils import (
+    allowed_root,
     file_headers,
     get_base as _base,
     resolve_path as _resolve,
     check_access as _check_access,
     protected_root,
+    safe_content_disposition,
+    unresolved_leaf,
     list_directory_entries as _list_entries,
     guess_media_type as _guess_media_type,
     inline_response,
@@ -185,7 +188,7 @@ async def list_directory(
             parts = Path(clean).parts if clean else ()
             if (
                 location == "external"
-                and len(parts) >= 2
+                and len(parts) == 2
                 and parts[0] == "users"
                 and parts[1] == user["email"]
             ):
@@ -385,8 +388,10 @@ async def upload_files(
 
     uploaded = []
     for file in files:
+        if not file.filename:
+            continue
         filename = Path(file.filename).name
-        if not filename:
+        if not filename or filename.startswith("."):
             continue
         dest = (dir_path / filename).resolve()
         if not _inside(dest, dir_path):
@@ -394,7 +399,7 @@ async def upload_files(
         async with aiofiles.open(dest, "wb") as f:
             while chunk := await file.read(1024 * 1024):
                 await f.write(chunk)
-        if mtime is not None:
+        if mtime is not None and -62135596800 <= mtime <= 253402300799:
             # A synced folder sends the file's own time, so both copies read the same afterwards.
             os.utime(dest, (mtime, mtime))
         uploaded.append(filename)
@@ -404,9 +409,13 @@ async def upload_files(
 
 # The apps send 8–16 MB chunks; anything far bigger is refused before it's read.
 MAX_CHUNK = 64 * 1024 * 1024
+MAX_UPLOAD_FILE_SIZE = 50 * 1024 * 1024 * 1024  # 50 GB
+MAX_UPLOAD_CHUNKS = 100_000
 
 
 def _write_chunk_at_offset(part_file: Path, offset: int, data: bytes) -> None:
+    if part_file.is_symlink():
+        raise HTTPException(400, "Invalid upload part file")
     # "r+b" requires the file to already exist; create it empty first if this is chunk 0 (or any
     # chunk arriving before chunk 0, since chunks may arrive out of order over parallel connections).
     if not part_file.exists():
@@ -441,14 +450,30 @@ async def upload_chunk(
         raise HTTPException(400, "Path is not a directory")
 
     safe_name = Path(filename).name
-    if not safe_name:
+    if not safe_name or safe_name.startswith("."):
         raise HTTPException(400, "Invalid filename")
-    if chunk_index < 0 or chunk_index >= total_chunks or chunk_size <= 0 or chunk_size > MAX_CHUNK:
+    if (
+        total_chunks <= 0
+        or total_chunks > MAX_UPLOAD_CHUNKS
+        or chunk_index < 0
+        or chunk_index >= total_chunks
+        or chunk_size <= 0
+        or chunk_size > MAX_CHUNK
+        or file_size <= 0
+        or file_size > MAX_UPLOAD_FILE_SIZE
+    ):
         raise HTTPException(400, "Invalid chunk parameters")
-    # An upload is its owner's: another account naming the same id (a photo's checksum, say) mustn't
-    # add chunks to it or mark it done.
+    # Quick pre-check before reading the body; re-checked atomically under the per-upload lock.
     existing = db.get(PendingUpload, upload_id)
-    if existing is not None and existing.owner_email != user["email"]:
+    if existing is not None and (
+        existing.owner_email != user["email"]
+        or existing.path != path
+        or existing.location != location
+        or existing.filename != safe_name
+        or existing.file_size != file_size
+        or existing.chunk_size != chunk_size
+        or existing.total_chunks != total_chunks
+    ):
         raise HTTPException(409, "That upload id is in use")
 
     dest = (dir_path / safe_name).resolve()
@@ -480,17 +505,11 @@ async def upload_chunk(
         raise HTTPException(400, "Chunk extends past declared file_size")
 
     part_file = dir_path / f".{upload_id}.part"
-    # Writing at an explicit offset makes a retried or out-of-order chunk idempotent (it
-    # overwrites the same bytes at the same place) instead of corrupting the file the way
-    # append-only writes did. Done outside the lock below since it's the slow part and doesn't
-    # touch any shared state the lock protects.
-    await run_in_threadpool(_write_chunk_at_offset, part_file, offset, body)
-
     lock = _lock_for_upload(upload_id)
-    # The lock only wraps this fast, synchronous bookkeeping (no `await` inside it) - holding a
-    # plain threading.Lock across an `await` would block the whole asyncio event loop, not just
-    # the other task waiting on it.
+    # Claim/verify ownership atomically BEFORE writing a single byte to disk (prevents TOCTOU
+    # collisions between two users racing on the same upload_id in `shared/`).
     with lock:
+        db.expire_all()
         pending = db.get(PendingUpload, upload_id)
         if pending is None:
             pending = PendingUpload(
@@ -503,30 +522,43 @@ async def upload_chunk(
                 chunk_size=chunk_size,
                 total_chunks=total_chunks,
             )
+            db.add(pending)
+            db.commit()
+        elif (
+            pending.owner_email != user["email"]
+            or pending.path != path
+            or pending.location != location
+            or pending.filename != safe_name
+            or pending.file_size != file_size
+            or pending.chunk_size != chunk_size
+            or pending.total_chunks != total_chunks
+        ):
+            raise HTTPException(409, "That upload id is in use")
+
+    await run_in_threadpool(_write_chunk_at_offset, part_file, offset, body)
+
+    with lock:
+        db.expire_all()
+        pending = db.get(PendingUpload, upload_id)
+        if pending is None:
+            return {"status": "complete", "filename": safe_name}
         received = set(json.loads(pending.received_chunks)) if pending.received_chunks else set()
         received.add(chunk_index)
         pending.received_chunks = json.dumps(sorted(received))
         pending.bytes_received = min(len(received) * chunk_size, file_size)
         db.add(pending)
         db.commit()
-        # Completion is driven by having every chunk index, not by "did we just see the last
-        # index" - chunks can legitimately arrive out of order (parallel connections, retries).
-        is_complete = len(received) >= total_chunks
-
-    if not is_complete:
-        return {"status": "ok", "received_chunks": len(received), "total_chunks": total_chunks}
-
-    actual_size = part_file.stat().st_size
-    if actual_size != file_size:
-        raise HTTPException(409, "Upload incomplete: assembled size does not match file_size")
-    await run_in_threadpool(lambda: part_file.replace(dest))
-    if mtime is not None:
-        # Like /upload's: a file from a computer keeps that computer's date.
-        os.utime(dest, (mtime, mtime))
-    with lock:
+        is_complete = len(received) >= pending.total_chunks
+        if not is_complete:
+            return {"status": "ok", "received_chunks": len(received), "total_chunks": pending.total_chunks}
+        actual_size = part_file.stat().st_size
+        if actual_size != pending.file_size:
+            raise HTTPException(409, "Upload incomplete: assembled size does not match file_size")
+        part_file.replace(dest)
+        if mtime is not None and -62135596800 <= mtime <= 253402300799:
+            os.utime(dest, (mtime, mtime))
         db.delete(pending)
         db.commit()
-    _release_upload_lock(upload_id)
     return {"status": "complete", "filename": safe_name}
 
 
@@ -919,8 +951,15 @@ async def delete_item(
     location: str = Query(default="external"),
 ):
     user = await get_current_user(request)
-    _check_access(location, path, user["email"])
     base = _base(location)
+    subtree = allowed_root(base, path, user["email"])
+    # Check the unresolved leaf first so deleting a symlink unlinks it rather than rmtree-ing its target.
+    leaf = unresolved_leaf(base, path, subtree)
+    if leaf.is_symlink():
+        leaf.unlink()
+        return {"deleted": path}
+
+    _check_access(location, path, user["email"])
     item_path = _resolve(base, path)
 
     if protected_root(item_path, base, user["email"]):
@@ -929,7 +968,7 @@ async def delete_item(
     if not item_path.exists():
         raise HTTPException(404, "Not found")
 
-    if item_path.is_file() or item_path.is_symlink():
+    if item_path.is_file():
         item_path.unlink()
     else:
         shutil.rmtree(item_path)
@@ -1002,7 +1041,7 @@ async def rename_item(request: Request, body: RenameBody):
         raise HTTPException(403, "This folder can't be renamed")
 
     new_name = Path(body.new_name).name
-    if not new_name:
+    if not new_name or new_name.startswith("."):
         raise HTTPException(400, "Invalid name")
 
     dest = item.parent / new_name
@@ -1037,6 +1076,11 @@ class CopyBody(BaseModel):
     location: str = "external"
 
 
+def _skip_symlinks(directory: str, names: list[str]) -> set[str]:
+    base = Path(directory)
+    return {n for n in names if (base / n).is_symlink()}
+
+
 @router.post("/copy")
 async def copy_item(request: Request, body: CopyBody):
     user = await get_current_user(request)
@@ -1050,6 +1094,8 @@ async def copy_item(request: Request, body: CopyBody):
         raise HTTPException(404, "Source not found")
     if not dest_dir.is_dir():
         raise HTTPException(400, "Destination is not a directory")
+    if item.is_dir() and dest_dir.is_relative_to(item):
+        raise HTTPException(400, "Cannot copy a folder into itself")
 
     dest = dest_dir / item.name
     if dest.exists():
@@ -1057,9 +1103,9 @@ async def copy_item(request: Request, body: CopyBody):
 
     try:
         if item.is_dir():
-            shutil.copytree(str(item), str(dest))
+            await run_in_threadpool(shutil.copytree, str(item), str(dest), False, _skip_symlinks)
         else:
-            shutil.copy2(str(item), str(dest))
+            await run_in_threadpool(shutil.copy2, str(item), str(dest))
     except PermissionError:
         raise HTTPException(403, "Permission denied")
 
@@ -1080,14 +1126,16 @@ async def duplicate_item(request: Request, body: DuplicateBody):
 
     if not item.exists():
         raise HTTPException(404, "Not found")
+    if protected_root(item, base, user["email"]):
+        raise HTTPException(403, "This folder can't be duplicated")
 
     dest = _copy_name(item.parent, item.name)
 
     try:
         if item.is_dir():
-            shutil.copytree(str(item), str(dest))
+            await run_in_threadpool(shutil.copytree, str(item), str(dest), False, _skip_symlinks)
         else:
-            shutil.copy2(str(item), str(dest))
+            await run_in_threadpool(shutil.copy2, str(item), str(dest))
     except PermissionError:
         raise HTTPException(403, "Permission denied")
 
@@ -1116,7 +1164,7 @@ async def move_item(request: Request, body: MoveBody):
     if protected_root(item, base, user["email"]):
         raise HTTPException(403, "This folder can't be moved")
 
-    if item.is_dir() and str(dest_dir).startswith(str(item) + os.sep):
+    if item.is_dir() and dest_dir.is_relative_to(item):
         raise HTTPException(400, "Cannot move a folder into itself")
 
     dest = dest_dir / item.name
@@ -1137,6 +1185,8 @@ async def download_folder_zip(
     path: str = Query(...),
     location: str = Query(default="external"),
 ):
+    from app.routes.share_access import _stream_zip
+
     user = await get_current_user(request)
     _check_access(location, path, user["email"])
     base = _base(location)
@@ -1145,17 +1195,10 @@ async def download_folder_zip(
     if not dir_path.exists() or not dir_path.is_dir():
         raise HTTPException(400, "Path is not a directory")
 
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for f in sorted(dir_path.rglob("*")):
-            if f.is_file():
-                zf.write(f, Path(dir_path.name) / f.relative_to(dir_path))
-    buf.seek(0)
-
     return StreamingResponse(
-        buf,
+        _stream_zip(dir_path),
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{dir_path.name}.zip"'},
+        headers={"Content-Disposition": safe_content_disposition(f"{dir_path.name}.zip")},
     )
 
 
@@ -1173,19 +1216,28 @@ async def compress_item(request: Request, body: CompressBody):
 
     if not item.exists():
         raise HTTPException(404, "Not found")
+    if protected_root(item, base, user["email"]):
+        raise HTTPException(403, "This folder can't be compressed")
 
     zip_path = item.parent / f"{item.name}.zip"
     if zip_path.exists():
         raise HTTPException(400, "Zip file already exists")
 
-    try:
+    def _do_compress():
+        item_root = item.resolve()
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             if item.is_dir():
                 for f in sorted(item.rglob("*")):
-                    if f.is_file():
-                        zf.write(f, Path(item.name) / f.relative_to(item))
-            else:
+                    if f.is_symlink() or not f.is_file():
+                        continue
+                    if not f.resolve().is_relative_to(item_root):
+                        continue
+                    zf.write(f, Path(item.name) / f.relative_to(item))
+            elif not item.is_symlink():
                 zf.write(item, item.name)
+
+    try:
+        await run_in_threadpool(_do_compress)
     except PermissionError:
         raise HTTPException(403, "Permission denied")
 
@@ -1199,6 +1251,8 @@ class DecompressBody(BaseModel):
 
 @router.post("/decompress")
 async def decompress_item(request: Request, body: DecompressBody):
+    from app.routes.compression import extract_zip_safely
+
     user = await get_current_user(request)
     _check_access(body.location, body.path, user["email"])
     base = _base(body.location)
@@ -1213,17 +1267,12 @@ async def decompress_item(request: Request, body: DecompressBody):
     dest_dir = file_path.parent.resolve()
 
     try:
-        with zipfile.ZipFile(file_path, "r") as zf:
-            for member in zf.namelist():
-                member_path = (dest_dir / member).resolve()
-                if not str(member_path).startswith(str(dest_dir) + os.sep) and str(member_path) != str(dest_dir):
-                    raise HTTPException(400, "Zip contains unsafe paths")
-            # Never more than the disk has left (a zip bomb would fill it).
-            if sum(m.file_size for m in zf.infolist()) > shutil.disk_usage(dest_dir).free - 1024 * 1024 * 1024:
-                raise HTTPException(507, "Not enough free space to unpack it")
-            zf.extractall(dest_dir)
+        await run_in_threadpool(extract_zip_safely, file_path, dest_dir)
     except zipfile.BadZipFile:
         raise HTTPException(400, "Invalid or corrupted zip file")
+    except ValueError as e:
+        msg = str(e)
+        raise HTTPException(507 if "free space" in msg.lower() else 400, msg)
     except PermissionError:
         raise HTTPException(403, "Permission denied")
 
