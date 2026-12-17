@@ -137,18 +137,16 @@ def get_client_ip(request) -> str:
     return request.client.host if request.client else ""
 
 
-def update_session_location(session_id: str, ip: str) -> None:
+def update_session_location(session_row_id: int, ip: str) -> None:
     """Best-effort location backfill, run as a background task so a slow/unresponsive
     geolocation lookup never blocks the login response itself."""
     from database import engine
     from models import Session as SessionModel
-    from sqlmodel import Session as DBSession, select
+    from sqlmodel import Session as DBSession
 
     location = lookup_location(ip)
     with DBSession(engine) as db:
-        db_session = db.exec(
-            select(SessionModel).where(SessionModel.session_id == session_id)
-        ).first()
+        db_session = db.get(SessionModel, session_row_id)
         if db_session:
             db_session.location = location
             db.add(db_session)

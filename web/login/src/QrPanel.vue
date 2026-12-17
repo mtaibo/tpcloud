@@ -9,6 +9,8 @@ const emit = defineEmits(['approved'])
 
 const state = ref('loading') // loading | pending | scanned | approved | denied | error
 const svg = ref('')
+// The number whoever approves must pick: a code someone else sent them can't just be approved.
+const match = ref(null)
 const expiresAt = ref(0)
 const now = ref(Date.now())
 let pollTimer = null
@@ -31,6 +33,7 @@ async function start() {
       margin: 0,
       color: { dark: '#000000ff', light: '#00000000' },
     })
+    match.value = data.match ?? null
     expiresAt.value = Date.now() + data.expires_in * 1000
     state.value = 'pending'
     schedulePoll()
@@ -104,14 +107,23 @@ onBeforeUnmount(() => {
 
     <ol v-if="state !== 'scanned'" class="steps subheadline">
       <li><span>1</span>Scan the code with the Camera or the TPCloud app on your iPhone.</li>
-      <li><span>2</span>Approve the sign-in on your device.</li>
+      <li><span>2</span>Approve the sign-in on your device<template v-if="match">, picking this number</template>.</li>
     </ol>
-    <p v-else class="subheadline secondary center">On your iPhone, check which device is asking to sign in and from where before you approve it.</p>
+    <p v-else class="subheadline secondary center">On your iPhone, check which device is asking to sign in and from where, then pick the number below.</p>
+    <p v-if="match && (state === 'pending' || state === 'scanned')" class="match" aria-label="Number to pick">{{ match }}</p>
     <p v-if="state === 'pending'" class="footnote tertiary center">The code refreshes in {{ countdown }}</p>
   </div>
 </template>
 
 <style scoped>
+.match {
+  margin: 0;
+  text-align: center;
+  font-size: 44px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
 .qr-panel { display: flex; flex-direction: column; align-items: center; gap: 20px; }
 .qr-frame {
   position: relative;

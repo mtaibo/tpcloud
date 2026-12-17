@@ -9,8 +9,8 @@ from models import PasskeyCredential, Session as SessionModel, User
 
 from config import MODULES, ORIGINS, RP_ID, rp_id_for
 from routes.flow import redirect_to_login
-from security import ExpiringDict, clear_session_cookie, ip_failures, session_token, set_session_cookie
-from sessions import start_session
+from security import ExpiringDict, clear_session_cookie, ip_failures, is_home_token, session_token, set_session_cookie
+from sessions import find_session, start_session
 from webauthn import generate_authentication_options, verify_authentication_response
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
@@ -40,13 +40,8 @@ router = APIRouter(prefix="/auth/passkey")
 _pending_login_challenges = ExpiringDict(ttl=300)
 
 
-def _valid_session(request: Request, session: DBSession) -> SessionModel | None:
-    session_id = session_token(request)
-    if not session_id:
-        return None
-    db_session = session.exec(
-        select(SessionModel).where(SessionModel.session_id == session_id)
-    ).first()
+def _valid_session(request: Request, session: DBSession, allow_home: bool = False) -> SessionModel | None:
+    db_session = find_session(session, session_token(request, allow_home=allow_home))
     if (
         db_session
         and as_utc(db_session.expires_at) > datetime.now(timezone.utc)
@@ -117,13 +112,13 @@ def login_complete(
         raise HTTPException(status_code=401, detail="This passkey doesn't belong to any account on this server.")
 
     try:
-        verify_authentication_response(
+        verification = verify_authentication_response(
             credential=request_body,
             expected_challenge=challenge,
             expected_rp_id=rp_id,
             expected_origin=ORIGINS,
             credential_public_key=b64url_decode(stored_credential.public_key),
-            credential_current_sign_count=0,
+            credential_current_sign_count=stored_credential.sign_count or 0,
             require_user_verification=True,
         )
     except Exception:
@@ -132,6 +127,7 @@ def login_complete(
         raise HTTPException(status_code=401, detail="Invalid credentials.")
 
     stored_credential.last_used_at = datetime.now(timezone.utc)
+    stored_credential.sign_count = verification.new_sign_count
     session.add(stored_credential)
 
     response = Response(status_code=200)
@@ -148,7 +144,9 @@ def check(request: Request, session: DBSession = Depends(get_session)):
 
 @router.get("/me")
 def me(request: Request, session: DBSession = Depends(get_session)):
-    db_session = _valid_session(request, session)
+    """Who a request is, for the services (Store, Brain) checking a session themselves. A home-route
+    token is accepted here: they only take it for reading files (the gateway passes it on GET only)."""
+    db_session = _valid_session(request, session, allow_home=True)
     if db_session:
         user = session.get(User, db_session.user_id)
         if user:
@@ -164,11 +162,9 @@ def me(request: Request, session: DBSession = Depends(get_session)):
 
 @router.post("/logout")
 def logout(request: Request, session: DBSession = Depends(get_session)):
-    session_id = session_token(request)
-    if session_id:
-        db_session = session.exec(
-            select(SessionModel).where(SessionModel.session_id == session_id)
-        ).first()
+    token = session_token(request)
+    if token:
+        db_session = find_session(session, token)
         if db_session:
             record_event(request, db_session.user_id, "signout", db_session.auth_method)
             session.delete(db_session)
@@ -180,7 +176,12 @@ def logout(request: Request, session: DBSession = Depends(get_session)):
 
 @router.get("/validate")
 def validate(request: Request, session: DBSession = Depends(get_session)):
-    db_session = _valid_session(request, session)
+    # The gateway's check. A home-route token only reads: never a change, whatever it's sent to.
+    home = is_home_token(request)
+    reading = request.headers.get("X-Forwarded-Method", "GET").upper() in ("GET", "HEAD")
+    db_session = _valid_session(request, session, allow_home=reading) if (reading or not home) else None
+    if db_session and home:
+        return Response(status_code=200)
     if db_session:
         now = datetime.now(timezone.utc)
         response = Response(status_code=200)
@@ -202,7 +203,7 @@ def validate(request: Request, session: DBSession = Depends(get_session)):
             # Refresh the cookie's own Max-Age too, otherwise the client drops it at its
             # original expiry regardless of this server-side renewal. Caddy's forward_auth
             # must have `copy_headers Set-Cookie` for this to actually reach the client.
-            set_session_cookie(response, db_session.session_id, cookie_lifetime(db_session))
+            set_session_cookie(response, session_token(request), cookie_lifetime(db_session))
 
         if changed:
             session.add(db_session)

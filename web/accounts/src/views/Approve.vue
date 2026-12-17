@@ -46,12 +46,14 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => clearInterval(timer))
 
-async function decide(approve) {
-  busy.value = approve ? 'approve' : 'deny'
+// Approving is picking the number the other screen shows: a code someone sent you (with their own
+// screen behind it) can't be approved by just tapping Allow. A wrong number declines it.
+async function decide(approve, match = null) {
+  busy.value = approve ? `approve-${match}` : 'deny'
   try {
     await api(`/auth/qr/${encodeURIComponent(route.params.id)}/${approve ? 'approve' : 'deny'}`, {
       method: 'POST',
-      body: approve ? { remember: remember.value } : undefined,
+      body: approve ? { remember: remember.value, match } : undefined,
     })
     state.value = approve ? 'approved' : 'denied'
   } catch (e) {
@@ -96,11 +98,14 @@ async function decide(approve) {
         <p class="footnote">{{ t('Only allow it if you’re the one in front of that screen right now. If someone sent you this code, decline it.', 'Permítelo solo si eres tú quien está delante de esa pantalla ahora mismo. Si alguien te ha pasado este código, recházalo.') }}</p>
       </div>
 
+      <p class="headline pick">{{ t('To allow it, pick the number shown on that screen', 'Para permitirlo, elige el número que aparece en esa pantalla') }}</p>
       <div class="buttons">
-        <button class="btn btn-prominent block" type="button" :disabled="!!busy" @click="decide(true)">
-          <Spinner v-if="busy === 'approve'" :size="18" style="color: #fff" />
-          <span v-else>{{ t('Allow', 'Permitir') }}</span>
-        </button>
+        <div class="numbers">
+          <button v-for="n in request.choices" :key="n" class="btn btn-glass number" type="button" :disabled="!!busy" @click="decide(true, n)">
+            <Spinner v-if="busy === `approve-${n}`" :size="18" />
+            <span v-else>{{ n }}</span>
+          </button>
+        </div>
         <button class="btn btn-glass destructive block" type="button" :disabled="!!busy" @click="decide(false)">{{ t('No, decline', 'No, rechazar') }}</button>
       </div>
     </div>
@@ -130,6 +135,9 @@ async function decide(approve) {
 .warning { display: flex; gap: 10px; align-items: flex-start; padding: 0 20px 26px; color: var(--label-2); }
 .warning .icon { flex-shrink: 0; color: var(--orange); }
 .buttons { display: grid; gap: 12px; }
+.pick { text-align: center; margin: 0 0 12px; }
+.numbers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.number { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; min-height: 64px; }
 .result-icon { width: 84px; height: 84px; display: grid; place-items: center; border-radius: 50%; color: #fff; margin-bottom: 8px; animation: pop 0.5s var(--spring); }
 .result-icon.green { background: var(--green); }
 .result-icon.red { background: var(--red); }

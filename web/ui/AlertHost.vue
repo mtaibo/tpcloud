@@ -28,9 +28,11 @@ watch(() => alertState.open, async open => {
             ref="input"
             v-model="alertState.field.value"
             class="alert-field"
+            :type="alertState.field.type || 'text'"
+            :inputmode="alertState.field.inputmode"
+            :autocomplete="alertState.field.autocomplete || 'off'"
             :placeholder="alertState.field.placeholder"
             spellcheck="false"
-            autocomplete="off"
             @keydown.enter="answer('__field__')"
             @keydown.esc="answer(null)"
           />

@@ -328,7 +328,7 @@ fn open_in_browser(url: &str) {
 /// Signs in by approving it elsewhere: in this computer's browser (where passkeys work), or by
 /// scanning a QR code with a phone already signed in.
 fn approve_in_browser(remote: &mut Remote, qr: bool) -> Result<()> {
-    let (url, cookie) = remote.start_approval()?;
+    let (url, cookie, number) = remote.start_approval()?;
     println!();
     if qr {
         println!("  Scan this with a phone already signed in to TPCloud:");
@@ -339,6 +339,10 @@ fn approve_in_browser(remote: &mut Remote, qr: bool) -> Result<()> {
         println!("  {}", ui::dim("If it didn't open, this is the page:"));
         println!("  {}", ui::accent(&url));
         open_in_browser(&url);
+    }
+    if let Some(n) = number {
+        println!();
+        println!("  {} {}", ui::dim("When asked, pick this number:"), ui::bold(&n.to_string()));
     }
     println!();
     println!("  {} {}", ui::accent("›"), ui::dim("Waiting for the approval…"));

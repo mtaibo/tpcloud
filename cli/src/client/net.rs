@@ -537,8 +537,9 @@ impl Remote {
     }
 
     /// Starts a sign-in someone approves from a browser or a phone already signed in (the web's
-    /// QR sign-in): returns the page that approves it, and the secret to collect the session with.
-    pub fn start_approval(&self) -> Result<(String, String)> {
+    /// QR sign-in): returns the page that approves it, the secret to collect the session with, and
+    /// the number whoever approves must pick (a server before 0.9.21 sends none).
+    pub fn start_approval(&self) -> Result<(String, String, Option<u64>)> {
         let res = Self::finish(self.request("POST", "/auth/qr/start").call())?;
         let cookie = res
             .all("set-cookie")
@@ -548,7 +549,7 @@ impl Remote {
             .map(str::to_string)
             .context("the server didn't start the sign-in")?;
         let body = json_of(res)?;
-        Ok((body["url"].as_str().unwrap_or("").to_string(), cookie))
+        Ok((body["url"].as_str().unwrap_or("").to_string(), cookie, body["match"].as_u64()))
     }
 
     /// How that sign-in is going: pending, scanned, approved (then the token is kept), denied
@@ -573,6 +574,11 @@ impl Remote {
             self.token = Some(t.to_string());
         }
         let body = json_of(res)?;
+        // A password alone never signs in: an account with no two-step verification sets it up on
+        // the web's sign-in first (it shows the code to scan).
+        if body["enroll"].as_bool().unwrap_or(false) {
+            bail!("this account needs two-step verification first: sign in once on the web, set it up there, then `tpcloud login` again");
+        }
         Ok(body["totp_required"].as_bool().unwrap_or(false))
     }
 }

@@ -33,12 +33,28 @@ def init_db():
             "ALTER TABLE sessions ADD COLUMN name TEXT",
             "ALTER TABLE sessions ADD COLUMN kind TEXT",
             "ALTER TABLE passkey_credentials ADD COLUMN rp_id TEXT",
+            "ALTER TABLE passkey_credentials ADD COLUMN sign_count INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE sessions ADD COLUMN reauth_at DATETIME",
+            "ALTER TABLE sessions ADD COLUMN pending_enrollment BOOLEAN NOT NULL DEFAULT 0",
         ]:
             try:
                 conn.execute(text(sql))
                 conn.commit()
             except Exception:
                 pass
+        _hash_plain_session_tokens(conn)
+
+
+def _hash_plain_session_tokens(conn) -> None:
+    """Sessions made before tokens were hashed kept the token itself (32 hex characters): stored as
+    its hash from now on, so nobody is signed out and the database holds no usable token."""
+    from security import hash_token
+
+    rows = conn.execute(text("SELECT id, session_id FROM sessions WHERE length(session_id) = 32")).fetchall()
+    for row_id, token in rows:
+        conn.execute(text("UPDATE sessions SET session_id = :h WHERE id = :id"), {"h": hash_token(token), "id": row_id})
+    if rows:
+        conn.commit()
 
 
 def get_session():

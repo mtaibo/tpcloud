@@ -1,8 +1,20 @@
 import { t } from './i18n.js'
+import { confirmIdentity } from './reauth.js'
 
 // fetch for the auth API: JSON in and out, the server's `detail` as the error message, and
-// back to /login (remembering this page) when the session is gone.
-export async function api(path, { method = 'GET', body, signedOut = 'redirect' } = {}) {
+// back to /login (remembering this page) when the session is gone. A change that needs a recent
+// sign-in (403 `reauth_required`) asks for a passkey or a code first, then goes again, once.
+export async function api(path, options = {}) {
+  try {
+    return await request(path, options)
+  } catch (e) {
+    if (e.status !== 403 || e.message !== 'reauth_required') throw e
+    if (!(await confirmIdentity())) throw new Error(t('Not changed: you didn’t confirm it’s you.', 'Sin cambios: no has confirmado que eres tú.'))
+    return request(path, options)
+  }
+}
+
+async function request(path, { method = 'GET', body, signedOut = 'redirect' } = {}) {
   const res = await fetch(path, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },

@@ -7,7 +7,7 @@ from sqlmodel import Session as DBSession
 from config import NEXT_COOKIE
 from database import get_session
 from dependencies import _get_db_session_and_user
-from security import clear_cookie, safe_path, set_session_cookie, set_short_cookie
+from security import clear_cookie, safe_path, session_token, set_session_cookie, set_short_cookie
 from utils import cookie_lifetime, session_duration_for
 
 router = APIRouter(prefix="/auth")
@@ -59,5 +59,5 @@ def login_remember(body: dict, request: Request, session: DBSession = Depends(ge
     session.add(db_session)
     session.commit()
     response = JSONResponse({"remember": db_session.remember})
-    set_session_cookie(response, db_session.session_id, cookie_lifetime(db_session))
+    set_session_cookie(response, session_token(request), cookie_lifetime(db_session))
     return response

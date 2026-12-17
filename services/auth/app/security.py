@@ -1,3 +1,4 @@
+import hashlib
 import hmac
 import secrets
 import threading
@@ -45,9 +46,21 @@ def _session_of_home_token(token: str) -> str | None:
     return entry[0]
 
 
-def session_token(request: Request) -> str | None:
-    """The session a request carries: the cookie for browsers, the bearer token for the apps (or a
-    home-route token standing in for a browser's session)."""
+def new_token() -> str:
+    """A new session token (256 bits). Only its hash is stored (see `hash_token`)."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_token(token: str) -> str:
+    """What the database keeps of a session token: reading the database (or a backup of it) gives
+    no session anyone can use."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def session_token(request: Request, allow_home: bool = False) -> str | None:
+    """The session a request carries: the cookie for browsers, the bearer token for the apps. A
+    home-route token stands in for a browser's session only where `allow_home` says so: the session
+    checks the gateway and the services make for reading files, never the account or admin API."""
     token = request.cookies.get(SESSION_COOKIE)
     if token:
         return token
@@ -55,9 +68,32 @@ def session_token(request: Request) -> str | None:
     if scheme.lower() == "bearer" and value.strip():
         value = value.strip()
         if value.startswith(HOME_TOKEN_PREFIX):
-            return _session_of_home_token(value)
+            return _session_of_home_token(value) if allow_home else None
         return value
     return None
+
+
+def is_home_token(request: Request) -> bool:
+    if request.cookies.get(SESSION_COOKIE):
+        return False
+    scheme, _, value = request.headers.get("Authorization", "").partition(" ")
+    return scheme.lower() == "bearer" and value.strip().startswith(HOME_TOKEN_PREFIX)
+
+
+# Requests that change something, refused when a browser says they come from another site or from
+# another subdomain of this one (SameSite=Lax cookies still go to a same-site subdomain's requests).
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def cross_site(request: Request, origins: list[str]) -> bool:
+    """Whether a state-changing request comes from a page that isn't one of this network's own.
+    Native apps and the CLI send neither header and carry no browser cookies, so they pass."""
+    if request.method not in UNSAFE_METHODS:
+        return False
+    origin = request.headers.get("Origin")
+    if origin is not None:
+        return origin.rstrip("/").lower() not in {o.lower() for o in origins}
+    return request.headers.get("Sec-Fetch-Site", "").lower() in ("cross-site", "same-site")
 
 
 def set_session_cookie(response: Response, session_id: str, max_age: int | None) -> None:
@@ -89,7 +125,12 @@ def clear_cookie(response: Response, key: str) -> None:
 
 def safe_path(value: str | None) -> str:
     """Only ever a path on this host, so nothing can send a person elsewhere after signing in."""
-    if not value or not value.startswith("/") or value.startswith("//") or "\\" in value:
+    if not value or not value.startswith("/") or "\\" in value:
+        return "/"
+    # Browsers drop tabs and newlines from a URL, so "/\t/evil.com" would become "//evil.com".
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        return "/"
+    if value.startswith("//"):
         return "/"
     if value == "/login" or value.startswith("/login/") or value.startswith("/login?"):
         return "/"

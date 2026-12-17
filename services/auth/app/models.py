@@ -33,12 +33,17 @@ class PasskeyCredential(SQLModel, table=True):
     # The name it belongs to (WebAuthn's RP ID): the network's main domain, or one of its other
     # addresses (cloud.local), where it works with no domain and no internet. Empty: the main one.
     rp_id: Optional[str] = Field(default=None)
+    # The authenticator's signature counter (0 for synced passkeys, which don't keep one): a value
+    # that goes backwards means a cloned authenticator.
+    sign_count: int = Field(default=0)
 
 
 class Session(SQLModel, table=True):
     __tablename__ = "sessions"
 
     id: Optional[int] = Field(default=None, primary_key=True)
+    # The SHA-256 of the session's token (security.hash_token): the token itself is only ever in
+    # the client's cookie or keychain.
     session_id: str = Field(
         unique=True, index=True, default_factory=lambda: uuid.uuid4().hex
     )
@@ -62,6 +67,12 @@ class Session(SQLModel, table=True):
     name: Optional[str] = Field(default=None)
     # The kind of device its owner says it is (laptop, computer, phone, tablet), over the detected one.
     kind: Optional[str] = Field(default=None)
+    # When its owner last proved who they are (a passkey, or the password with its code, or a step-up):
+    # sensitive changes need it to be recent (dependencies.require_recent_auth).
+    reauth_at: Optional[datetime] = Field(default=None)
+    # A password sign-in on an account with no second factor: the session only becomes real once
+    # TOTP is set up (routes/password_auth.py enroll).
+    pending_enrollment: bool = Field(default=False)
 
 
 class LoginEvent(SQLModel, table=True):

@@ -14,14 +14,14 @@ from dataclasses import dataclass, field
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from sqlmodel import Session as DBSession, select
+from sqlmodel import Session as DBSession
 
 from config import PUBLIC_URL, QR_COOKIE
 from database import get_session
-from dependencies import require_login
+from dependencies import require_login, require_recent_auth
 from models import Session as SessionModel, User
 from security import ExpiringDict, FailureLimiter, clear_cookie, session_token, set_short_cookie
-from sessions import start_session
+from sessions import find_session, start_session
 from utils import device_for_request, get_client_ip, lookup_location, record_event, say
 
 router = APIRouter(prefix="/auth/qr")
@@ -43,6 +43,9 @@ class QRRequest:
     user_id: int | None = None
     approved_by: str | None = None
     remember: bool = True
+    # The number the browser shows next to the code. Whoever approves picks it among three, so a
+    # code sent to them by someone else (a phishing page showing its own QR) can't just be approved.
+    match: int = 0
 
 
 _requests = ExpiringDict(ttl=QR_LIFETIME + 10, max_size=2000)
@@ -68,14 +71,16 @@ def start(request: Request):
     _starts.check(f"ip:{ip}")
     _starts.fail(f"ip:{ip}")
 
-    request_id = secrets.token_urlsafe(12)
+    request_id = secrets.token_urlsafe(16)
     secret = secrets.token_urlsafe(32)
-    _requests.set(request_id, QRRequest(secret_hash=_hash(secret), ip=ip, device=device_for_request(request)))
+    match = 10 + secrets.randbelow(90)
+    _requests.set(request_id, QRRequest(secret_hash=_hash(secret), ip=ip, device=device_for_request(request), match=match))
 
     response = JSONResponse({
         "id": request_id,
         "url": f"{PUBLIC_URL}/accounts/approve/{request_id}",
         "expires_in": QR_LIFETIME,
+        "match": match,
     })
     set_short_cookie(response, QR_COOKIE, f"{request_id}.{secret}", QR_LIFETIME + 10)
     return response
@@ -104,8 +109,18 @@ def poll(request: Request, background_tasks: BackgroundTasks, session: DBSession
     return response
 
 
-def _approver(request: Request, db: DBSession) -> SessionModel:
-    return db.exec(select(SessionModel).where(SessionModel.session_id == session_token(request))).first()
+def _approver(request: Request, db: DBSession) -> SessionModel | None:
+    return find_session(db, session_token(request))
+
+
+def _choices(item: QRRequest) -> list[int]:
+    """The right number and two others, in an order that doesn't give it away."""
+    others = set()
+    while len(others) < 2:
+        n = 10 + secrets.randbelow(90)
+        if n != item.match:
+            others.add(n)
+    return sorted([item.match, *others])
 
 
 @router.get("/{request_id}")
@@ -125,6 +140,7 @@ def details(request_id: str, user: User = Depends(require_login)):
         "created_at": item.created,
         "expires_in": max(0, int(QR_LIFETIME - (time.time() - item.created))),
         "account": {"email": user.email, "display_name": user.display_name},
+        "choices": _choices(item),
     }
 
 
@@ -133,12 +149,21 @@ def approve(
     request_id: str,
     request: Request,
     body: dict | None = Body(default=None),
-    user: User = Depends(require_login),
+    user: User = Depends(require_recent_auth),
     db: DBSession = Depends(get_session),
 ):
     item = _get(request_id)
     if not item or item.status in ("approved", "denied"):
         raise HTTPException(status_code=410, detail=say(user, "This code is no longer valid. Make a new one on the sign-in screen.", "Este código ya no es válido. Genera otro en la pantalla de inicio de sesión."))
+    try:
+        picked = int((body or {}).get("match"))
+    except (TypeError, ValueError):
+        picked = -1
+    if picked != item.match:
+        # A wrong number ends the request: guessing again needs a new code on the other screen.
+        item.status = "denied"
+        record_event(request, user.id, "failed", "qr", f"Número equivocado al aprobar {item.device['label']} ({item.location or item.ip})")
+        raise HTTPException(status_code=400, detail=say(user, "That isn't the number on the other screen. Make a new code there.", "Ese no es el número de la otra pantalla. Genera otro código allí."))
     approver = _approver(request, db)
     item.remember = bool((body or {}).get("remember", True))
     item.status = "approved"

@@ -1,10 +1,10 @@
 from datetime import datetime, timezone
 
 from fastapi import BackgroundTasks, Request, Response
-from sqlmodel import Session as DBSession, delete
+from sqlmodel import Session as DBSession, delete, select
 
 from models import Session as SessionModel, User
-from security import SESSION_HEADER, set_session_cookie
+from security import SESSION_HEADER, hash_token, new_token, set_session_cookie
 from utils import (
     PENDING_TOTP_DURATION,
     cookie_lifetime,
@@ -28,6 +28,38 @@ def delete_expired_sessions(db: DBSession) -> int:
     return result.rowcount or 0
 
 
+def find_session(db: DBSession, token: str | None) -> SessionModel | None:
+    """The session a token belongs to (looked up by its hash), whatever its state."""
+    if not token:
+        return None
+    return db.exec(select(SessionModel).where(SessionModel.session_id == hash_token(token))).first()
+
+
+def _hand_out(request: Request, response: Response, db_session: SessionModel, token: str, max_age: int | None) -> None:
+    set_session_cookie(response, token, max_age)
+    if db_session.client_type == "native":
+        response.headers[SESSION_HEADER] = token
+
+
+def rotate_token(db: DBSession, request: Request, response: Response, db_session: SessionModel) -> None:
+    """A new token for the same session (same row, same device in Devices), whenever it gains
+    something: completing the second factor, proving who it is again. One that leaked before is
+    worth nothing afterwards, and a cookie someone else planted in the browser before it signed in
+    never becomes a signed-in one.
+
+    Browsers only: an app got its token straight in the answer to its own sign-in (no one could
+    plant it), and the `tpcloud` command and older apps keep the first token they were given."""
+    if db_session.client_type == "native":
+        db.add(db_session)
+        db.commit()
+        return
+    token = new_token()
+    db_session.session_id = hash_token(token)
+    db.add(db_session)
+    db.commit()
+    _hand_out(request, response, db_session, token, cookie_lifetime(db_session))
+
+
 def start_session(
     db: DBSession,
     background_tasks: BackgroundTasks,
@@ -38,10 +70,15 @@ def start_session(
     remember: bool,
     totp_pending: bool = False,
     approved_by: str | None = None,
+    enroll: bool = False,
 ) -> SessionModel:
     """Creates a session for whoever made this request and gives them its cookie. A password
     sign-in still waiting for its TOTP code gets ten minutes and only becomes a real session
-    once the code is right (`complete_totp`)."""
+    once the code is right (`complete_totp`); with `enroll`, once TOTP has been set up.
+
+    A session someone signed in to themselves counts as a fresh proof of who they are (for the
+    changes that need one); one approved from another device (QR) doesn't."""
+    token = new_token()
     ip = get_client_ip(request)
     ua_string = request.headers.get("User-Agent", "")
     client_type = detect_client_type(request)
@@ -49,6 +86,7 @@ def start_session(
     duration = PENDING_TOTP_DURATION if totp_pending else session_duration_for(client_type, remember)
 
     db_session = SessionModel(
+        session_id=hash_token(token),
         user_id=user.id,
         expires_at=now + duration,
         ip_address=ip,
@@ -62,35 +100,35 @@ def start_session(
         last_seen_at=now,
         last_ip=ip,
         approved_by=approved_by,
+        pending_enrollment=enroll,
+        reauth_at=None if (totp_pending or approved_by) else now,
     )
     db.add(db_session)
     db.commit()
-    background_tasks.add_task(update_session_location, db_session.session_id, ip)
+    background_tasks.add_task(update_session_location, db_session.id, ip)
     if not totp_pending:
         record_event(request, user.id, "signin", method, approved_by)
 
-    set_session_cookie(
-        response,
-        db_session.session_id,
+    _hand_out(
+        request, response, db_session, token,
         int(duration.total_seconds()) if totp_pending else cookie_lifetime(db_session),
     )
-    if client_type == "native":
-        response.headers[SESSION_HEADER] = db_session.session_id
     return db_session
 
 
 def complete_totp(
     db: DBSession, request: Request, response: Response, db_session: SessionModel
 ) -> None:
+    now = datetime.now(timezone.utc)
     db_session.totp_verified = True
-    db_session.expires_at = datetime.now(timezone.utc) + session_duration_for(db_session.client_type, db_session.remember)
-    db.add(db_session)
-    db.commit()
+    db_session.pending_enrollment = False
+    db_session.reauth_at = now
+    db_session.expires_at = now + session_duration_for(db_session.client_type, db_session.remember)
     record_event(request, db_session.user_id, "signin", "password", "con código de verificación")
-    set_session_cookie(response, db_session.session_id, cookie_lifetime(db_session))
+    rotate_token(db, request, response, db_session)
 
 
-def session_json(s: SessionModel, current_session_id: str | None = None) -> dict:
+def session_json(s: SessionModel, current_token: str | None = None) -> dict:
     """Everything worth knowing about a session, for the person it belongs to (never its token)."""
     device = describe_device(s.user_agent, s.client_type, _platform_of(s))
     if s.kind:
@@ -111,7 +149,7 @@ def session_json(s: SessionModel, current_session_id: str | None = None) -> dict
         "remember": s.remember or s.client_type == "native",
         "approved_by": s.approved_by,
         "name": s.name,
-        "current": current_session_id is not None and s.session_id == current_session_id,
+        "current": current_token is not None and s.session_id == hash_token(current_token),
     }
 
 

@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from sqlmodel import Session as DBSession, select
 from database import engine, init_db
 from models import User
@@ -14,8 +15,10 @@ from routes.flow import router as flow_router
 from routes.qr import router as qr_router
 from routes.network import router as network_router
 from routes.handoff import router as handoff_router
+from routes.reauth import router as reauth_router
 import home_ip
-from config import LOCAL_ADDRESSES
+from config import LOCAL_ADDRESSES, ORIGINS
+from security import cross_site
 
 # Expired sessions are deleted at startup and then every hour.
 EXPIRED_SESSIONS_SWEEP_SECONDS = 3600
@@ -58,6 +61,17 @@ app.include_router(flow_router)
 app.include_router(qr_router)
 app.include_router(network_router)
 app.include_router(handoff_router)
+app.include_router(reauth_router)
+
+
+@app.middleware("http")
+async def refuse_cross_site_writes(request: Request, call_next):
+    """No change is made on behalf of a page from another site, nor from another subdomain of this
+    one: SameSite=Lax cookies still go with a same-site subdomain's requests, so a flaw in any of
+    them would otherwise act here as whoever is signed in (approve a sign-in, change settings…)."""
+    if cross_site(request, ORIGINS):
+        return JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
+    return await call_next(request)
 
 @app.get("/health")
 def health():

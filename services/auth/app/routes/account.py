@@ -7,10 +7,10 @@ from fastapi.responses import Response
 from sqlmodel import Session as DBSession, select
 
 from database import get_session
-from dependencies import require_login
+from dependencies import require_login, require_recent_auth
 from config import ORIGINS, RP_ID, RP_NAME, passkey_address_for, rp_id_for
 from models import LoginEvent, PasskeyCredential, Session as SessionModel, User
-from security import ExpiringDict, session_token, user_failures
+from security import ExpiringDict, hash_token, session_token, user_failures
 from sessions import session_json
 from utils import LANGUAGES, device_for_request, iso, record_event, say
 import webauthn
@@ -155,7 +155,7 @@ def update_profile(
 def change_password(
     body: dict,
     request: Request,
-    user: User = Depends(require_login),
+    user: User = Depends(require_recent_auth),
     session: DBSession = Depends(get_session),
 ):
     new_password = str(body.get("new_password", "")).strip()
@@ -174,9 +174,9 @@ def change_password(
     db_user.password_hash = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt()).decode()
     session.add(db_user)
     # Whoever knew the old password is signed out everywhere except here.
-    current_session_id = session_token(request)
+    current = hash_token(session_token(request) or "")
     for s in session.exec(select(SessionModel).where(SessionModel.user_id == user.id)).all():
-        if s.session_id != current_session_id:
+        if s.session_id != current:
             session.delete(s)
     session.commit()
 
@@ -186,7 +186,8 @@ def change_password(
 @router.delete("/passkey/{credential_id}")
 def delete_passkey(
     credential_id: str,
-    user: User = Depends(require_login),
+    request: Request,
+    user: User = Depends(require_recent_auth),
     session: DBSession = Depends(get_session),
 ):
     passkeys = session.exec(
@@ -204,11 +205,12 @@ def delete_passkey(
 
     session.delete(target)
     session.commit()
+    record_event(request, user.id, "passkey_removed", "passkey", target.device_name)
     return {"status": "deleted"}
 
 
 @router.post("/passkey/add/begin")
-def add_passkey_begin(request: Request, user: User = Depends(require_login), session: DBSession = Depends(get_session)):
+def add_passkey_begin(request: Request, user: User = Depends(require_recent_auth), session: DBSession = Depends(get_session)):
     """A new passkey for the address this page is on (see config.rp_id_for)."""
     rp_id = rp_id_for(request.headers.get("host", ""))
     existing = [c for c in session.exec(select(PasskeyCredential).where(PasskeyCredential.user_id == user.id)).all() if (c.rp_id or RP_ID) == rp_id]
@@ -233,7 +235,7 @@ def add_passkey_begin(request: Request, user: User = Depends(require_login), ses
 def add_passkey_complete(
     request_body: dict,
     request: Request,
-    user: User = Depends(require_login),
+    user: User = Depends(require_recent_auth),
     session: DBSession = Depends(get_session),
 ):
     pending = _pending_add_challenges.pop(user.id)
@@ -255,11 +257,13 @@ def add_passkey_complete(
         user_id=user.id,
         credential_id=b64url_encode(verification.credential_id),
         public_key=b64url_encode(verification.credential_public_key),
+        sign_count=verification.sign_count,
         device_name=(str(request_body.get("device_name") or "").strip() or device_for_request(request)["label"])[:100],
         rp_id=None if rp_id == RP_ID else rp_id,
     )
     session.add(credential)
     session.commit()
+    record_event(request, user.id, "passkey_added", "passkey", credential.device_name)
 
     return {"status": "passkey añadida"}
 
@@ -324,10 +328,10 @@ def revoke_other_sessions(
     user: User = Depends(require_login),
     session: DBSession = Depends(get_session),
 ):
-    current_session_id = session_token(request)
+    current = hash_token(session_token(request) or "")
     others = [
         s for s in session.exec(select(SessionModel).where(SessionModel.user_id == user.id)).all()
-        if s.session_id != current_session_id
+        if s.session_id != current
     ]
     for s in others:
         session.delete(s)

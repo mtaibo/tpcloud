@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session as DBSession, select, func
 
 from database import get_session
-from dependencies import require_admin
+from dependencies import require_admin, require_recent_admin
 from models import LoginEvent, PasskeyCredential, Session as SessionModel, User
 from sessions import session_json
 from config import VERSION
@@ -53,7 +53,7 @@ def list_users(
 @router.post("/users")
 def create_user(
     body: dict,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_recent_admin),
     session: DBSession = Depends(get_session),
 ):
     email = body.get("email", "").strip().lower()
@@ -93,7 +93,7 @@ def create_user(
 @router.patch("/users/{user_id}")
 def toggle_admin(
     user_id: int,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_recent_admin),
     session: DBSession = Depends(get_session),
 ):
     if user_id == admin.id:
@@ -110,7 +110,7 @@ def toggle_admin(
 @router.delete("/users/{user_id}")
 def delete_user(
     user_id: int,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_recent_admin),
     session: DBSession = Depends(get_session),
 ):
     if user_id == admin.id:
@@ -155,7 +155,7 @@ def list_sessions(
 @router.delete("/sessions/{session_row_id}")
 def revoke_session(
     session_row_id: int,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_recent_admin),
     session: DBSession = Depends(get_session),
 ):
     db_session = session.get(SessionModel, session_row_id)
@@ -294,7 +294,7 @@ def host_settings_check(answers: dict, admin: User = Depends(require_admin)):
 
 
 @router.post("/host/settings/apply")
-def host_settings_apply(answers: dict, admin: User = Depends(require_admin)):
+def host_settings_apply(answers: dict, admin: User = Depends(require_recent_admin)):
     """Applies the settings; the host restarts with them at the end (follow /settings/progress)."""
     return _control("apply", answers=answers)
 
@@ -311,7 +311,7 @@ def host_backup(admin: User = Depends(require_admin)):
 
 
 @router.post("/host/renew-ca")
-def host_renew_ca(admin: User = Depends(require_admin)):
+def host_renew_ca(admin: User = Depends(require_recent_admin)):
     """A new certificate authority for the names at home, limited to local names; the host
     restarts with it (follow /settings/progress)."""
     return _control("renew_ca")

@@ -8,9 +8,13 @@ import Spinner from '@ui/Spinner.vue'
 import Toggle from '@ui/Toggle.vue'
 import { conditionalSupported, getCredential, passkeysSupported } from '@ui/webauthn.js'
 import PasswordInput from '@ui/PasswordInput.vue'
+import QRCode from 'qrcode'
 import QrPanel from './QrPanel.vue'
 
-const step = ref('start') // start | email | password | totp | qr | done | leaving
+const step = ref('start') // start | email | password | totp | enroll | qr | done | leaving
+// Setting up two-step verification during a password sign-in: the code to scan and its secret.
+const enrollSvg = ref('')
+const enrollSecret = ref('')
 const email = ref('')
 const password = ref('')
 const code = ref('')
@@ -44,6 +48,7 @@ const titles = {
   email: 'Sign in',
   password: 'Sign in',
   totp: 'Two-step verification',
+  enroll: 'Set up two-step verification',
   qr: 'Use another device',
   done: "You're in",
   leaving: "You're in",
@@ -53,6 +58,7 @@ const subtitles = computed(() => ({
   email: "Enter your account's email. If you saved a passkey, your browser will offer it right here.",
   password: "Enter your account's email. If you saved a passkey, your browser will offer it right here.",
   totp: 'Enter the 6-digit code from your authenticator app.',
+  enroll: 'A password alone isn\'t enough to sign in. Scan this with an authenticator app (like Passwords on iPhone), then enter the code it shows.',
   qr: 'Scan the code with an iPhone that is already signed in.',
   done: 'One last thing before you go in.',
   leaving: 'One moment…',
@@ -227,7 +233,8 @@ async function signInWithPassword() {
   error.value = ''
   try {
     const data = await post('/auth/password/login', { email: email.value, password: password.value, remember: false })
-    if (data.totp_required) go('totp')
+    if (data.enroll) await startEnrolment()
+    else if (data.totp_required) go('totp')
     else await finish()
   } catch (e) {
     password.value = ''
@@ -237,12 +244,20 @@ async function signInWithPassword() {
   }
 }
 
+async function startEnrolment() {
+  const data = await post('/auth/password/totp/enroll/begin')
+  enrollSecret.value = data.secret
+  // Drawn here: the secret never goes to any other service.
+  enrollSvg.value = await QRCode.toString(data.otpauth_uri, { type: 'svg', margin: 0, errorCorrectionLevel: 'M' })
+  go('enroll')
+}
+
 async function verifyCode() {
   if (busy.value || code.value.length !== 6) return
   busy.value = 'totp'
   error.value = ''
   try {
-    await post('/auth/password/totp/verify', { code: code.value })
+    await post(step.value === 'enroll' ? '/auth/password/totp/enroll/complete' : '/auth/password/totp/verify', { code: code.value })
     await finish()
   } catch (e) {
     code.value = ''
@@ -265,7 +280,7 @@ watch(code, value => {
 function back() {
   error.value = ''
   if (step.value === 'password') step.value = 'email'
-  else if (step.value === 'totp') { code.value = ''; step.value = 'password' }
+  else if (step.value === 'totp' || step.value === 'enroll') { code.value = ''; step.value = 'password' }
   else step.value = 'start'
 }
 
@@ -464,8 +479,12 @@ async function handOff() {
                 </div>
               </form>
 
-              <!-- TOTP -->
-              <div v-else-if="step === 'totp'" class="stack">
+              <!-- TOTP (and setting it up: the code to scan first) -->
+              <div v-else-if="step === 'totp' || step === 'enroll'" class="stack">
+                <template v-if="step === 'enroll'">
+                  <div class="enroll-qr" v-html="enrollSvg" />
+                  <p class="footnote secondary center">Can't scan it? Enter this key in the app: <code class="enroll-key">{{ enrollSecret }}</code></p>
+                </template>
                 <label class="code" :class="{ busy: busy === 'totp' }">
                   <input
                     ref="codeInput"
@@ -536,6 +555,17 @@ html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
 </style>
 
 <style scoped>
+.enroll-qr {
+  width: 176px;
+  height: 176px;
+  margin: 0 auto;
+  padding: 12px;
+  border-radius: 16px;
+  background: #fff;
+}
+.enroll-qr :deep(svg) { width: 100%; height: 100%; display: block; }
+.enroll-key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; user-select: all; }
+.center { text-align: center; }
 .login {
   height: 100dvh;
   /* Only a screen too short for the form scrolls, inside the page and without bouncing. */

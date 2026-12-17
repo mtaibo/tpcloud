@@ -30,14 +30,14 @@ from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
-from sqlmodel import Session as DBSession, select
+from sqlmodel import Session as DBSession
 
 import home_ip
 from config import ADDRESSES, NEXT_COOKIE
 from database import get_session
 from dependencies import _get_db_session_and_user
-from models import Session as SessionModel
-from security import HOME_TOKEN_LIFETIME, clear_cookie, issue_home_token, safe_path, set_session_cookie, set_short_cookie
+from security import HOME_TOKEN_LIFETIME, clear_cookie, issue_home_token, safe_path, session_token, set_session_cookie, set_short_cookie
+from sessions import find_session
 from utils import cookie_lifetime, get_client_ip
 
 router = APIRouter(prefix="/auth/handoff")
@@ -134,7 +134,8 @@ def start(request: Request, to: str, nonce: str, back: str | None = None, sessio
     with _lock:
         _sweep(now)
         _codes[code] = {
-            "session_id": db_session.session_id,
+            # The token itself (the database only has its hash): the other address's cookie gets it.
+            "token": session_token(request),
             "back": back,
             "target": target,
             "source": urlsplit(_here(request)).hostname or "",
@@ -161,15 +162,15 @@ def finish(request: Request, code: str, session: DBSession = Depends(get_session
         and nonce is not None
         and secrets.compare_digest(entry["nonce"], nonce)
     )
-    db_session = session.exec(select(SessionModel).where(SessionModel.session_id == entry["session_id"])).first() if ok else None
-    if db_session and db_session.expires_at.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc):
+    db_session = find_session(session, entry["token"]) if ok else None
+    if db_session and (not db_session.totp_verified or db_session.expires_at.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc)):
         db_session = None
     if not db_session:
         response = RedirectResponse((entry or {}).get("back") or "/login?handoff=none", status_code=302)
         clear_cookie(response, NONCE_COOKIE)
         return response
     response = RedirectResponse(entry["back"] or safe_path(request.cookies.get(NEXT_COOKIE)), status_code=302)
-    set_session_cookie(response, db_session.session_id, cookie_lifetime(db_session))
+    set_session_cookie(response, entry["token"], cookie_lifetime(db_session))
     clear_cookie(response, NONCE_COOKIE)
     clear_cookie(response, NEXT_COOKIE)
     if _is_local(_origin_of(f"https://{entry['source']}")):
@@ -208,4 +209,4 @@ def local_route(request: Request, session: DBSession = Depends(get_session)):
     db_session, _ = _get_db_session_and_user(request, session)
     if not db_session.totp_verified or db_session.client_type != "web":
         raise HTTPException(status_code=403, detail="Two-step verification pending")
-    return {"local": local, "token": issue_home_token(db_session.session_id), "expires_in": HOME_TOKEN_LIFETIME}
+    return {"local": local, "token": issue_home_token(session_token(request)), "expires_in": HOME_TOKEN_LIFETIME}
