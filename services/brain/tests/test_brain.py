@@ -263,7 +263,9 @@ def client(tmp_path, monkeypatch):
         if request.headers.get("cookie") != "session=ok":
             from fastapi import HTTPException
             raise HTTPException(401)
-        return {"email": OWNER}
+        # As auth's /me answers: whether the owner stepped up a moment ago, and whether it's a
+        # home-route token (x-test-* headers let a test play an old session or a home token).
+        return {"email": OWNER, "recent_auth": not request.headers.get("x-test-stale"), "home": bool(request.headers.get("x-test-home"))}
 
     monkeypatch.setattr(main, "get_current_user", fake_user)
     from starlette.testclient import TestClient
@@ -3497,3 +3499,23 @@ def test_a_folder_grant_covers_the_folder_itself(brains):
     b = brains.get(OWNER)
     a, _ = ai(brains, files_delete=["Brain/inbox/t/**"])
     assert b.file_delete_allowed(a, "Brain/inbox/t") and not b.file_delete_allowed(a, "Brain/inbox")
+
+
+def test_lasting_access_needs_a_recent_sign_in(client):
+    """A stolen session alone can't give an AI a grant or a token that outlives it (step-up)."""
+    stale = {"cookie": "session=ok", "x-test-stale": "1"}
+    r = client.post("/api/grants", headers=stale, json={"name": "x", "branches": ["**"]})
+    assert r.status_code == 403 and r.json()["detail"] == "reauth_required"
+    fresh = {"cookie": "session=ok"}
+    g = client.post("/api/grants", headers=fresh, json={"name": "x", "branches": ["**"]})
+    assert g.status_code == 200, g.text
+    gid = g.json()["grant"]["id"] if "grant" in g.json() else g.json()["id"]
+    assert client.post(f"/api/grants/{gid}/tokens", headers=stale).status_code == 403
+    # Reading and revoking stay with the plain session.
+    assert client.get("/api/grants", headers=stale).status_code == 200
+    assert client.delete(f"/api/grants/{gid}", headers=stale).status_code == 200
+
+
+def test_a_home_route_token_never_opens_the_brain(client):
+    assert client.get("/api/tree", headers={"cookie": "session=ok", "x-test-home": "1"}).status_code == 401
+    assert client.get("/api/tree", headers={"cookie": "session=ok"}).status_code == 200

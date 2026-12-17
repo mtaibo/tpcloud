@@ -109,8 +109,22 @@ async def grade_error(request: Request, exc: GradeError):
 
 async def owner(request: Request) -> Access:
     user = await get_current_user(request)
+    # A home-route token stands in for a session only to fetch photos and files at home: never the brain.
+    if user.get("home"):
+        raise HTTPException(401, "Not authenticated")
     ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or None
     return Access(owner=user["email"], ip=ip)
+
+
+async def recent_owner(request: Request) -> Access:
+    """`owner`, who also proved who they are a few minutes ago (TPCloud's step-up, /auth/reauth):
+    for what gives an AI lasting access (a grant, a token, an app's consent, more access, a host
+    action). A stolen session alone can't mint itself a key that outlives it."""
+    access = await owner(request)
+    user = await get_current_user(request)
+    if not user.get("recent_auth"):
+        raise HTTPException(403, "reauth_required")
+    return access
 
 
 def brain_of(access: Access):
@@ -385,7 +399,7 @@ def list_grants(access: Access = Depends(owner)):
 
 
 @app.post("/api/grants")
-def create_grant(body: GrantIn, access: Access = Depends(owner)):
+def create_grant(body: GrantIn, access: Access = Depends(recent_owner)):
     """A new grant and its first token (shown only now)."""
     try:
         g = brains.grants.create(access.owner, body.name, kind=body.kind, allow=body.allow, deny=body.deny,
@@ -399,7 +413,7 @@ def create_grant(body: GrantIn, access: Access = Depends(owner)):
 
 
 @app.patch("/api/grants/{grant_id}")
-def update_grant(grant_id: str, body: GrantPatch, access: Access = Depends(owner)):
+def update_grant(grant_id: str, body: GrantPatch, access: Access = Depends(recent_owner)):
     try:
         g = brains.grants.update(access.owner, grant_id, **body.model_dump(exclude_unset=True))
     except KeyError:
@@ -419,7 +433,7 @@ def revoke_grant(grant_id: str, access: Access = Depends(owner)):
 
 
 @app.post("/api/grants/{grant_id}/tokens")
-def new_token(grant_id: str, access: Access = Depends(owner)):
+def new_token(grant_id: str, access: Access = Depends(recent_owner)):
     try:
         return {"token": brains.grants.new_token(access.owner, grant_id)}
     except KeyError:
@@ -539,7 +553,7 @@ class ConsentIn(BaseModel):
 
 
 @app.post("/api/oauth/requests/{rid}/approve")
-def oauth_approve(rid: str, body: ConsentIn, access: Access = Depends(owner)):
+def oauth_approve(rid: str, body: ConsentIn, access: Access = Depends(recent_owner)):
     try:
         return {"redirect": oauth.approve(access.owner, rid, body.model_dump())}
     except ValueError as e:
@@ -563,7 +577,7 @@ DURATIONS = {"hour": 3600, "day": 86400, "week": 7 * 86400, "forever": None}
 
 
 @app.post("/api/requests/{pid}/approve")
-async def approve_request(pid: str, body: DecideIn, access: Access = Depends(owner)):
+async def approve_request(pid: str, body: DecideIn, access: Access = Depends(recent_owner)):
     p = brains.grants.proposal(access.owner, pid)
     if not p or p["status"] != "pending":
         raise HTTPException(404, "No pending request with that id.")
@@ -669,7 +683,7 @@ class TokenIn(BaseModel):
 
 
 @app.put("/api/sources/github-token")
-def github_token(body: TokenIn, access: Access = Depends(owner)):
+def github_token(body: TokenIn, access: Access = Depends(recent_owner)):
     brains.repos.set_token(access.owner, body.token)
     return {"github_token": bool(body.token)}
 

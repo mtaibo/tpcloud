@@ -150,12 +150,19 @@ def me(request: Request, session: DBSession = Depends(get_session)):
     if db_session:
         user = session.get(User, db_session.user_id)
         if user:
+            from dependencies import recently_authenticated
+
             return {
                 "email": user.email,
                 "display_name": user.display_name,
                 "is_admin": user.is_admin,
                 "language": user.language,
                 "modules": MODULES,
+                # For the services' own checks: a home-route token only reads files (Brain refuses
+                # it), and whether its owner proved who they are a moment ago (for the changes that
+                # give lasting access, like Brain's grants).
+                "home": is_home_token(request),
+                "recent_auth": recently_authenticated(db_session),
             }
     raise HTTPException(status_code=401, detail="Not signed in.")
 
