@@ -9,9 +9,9 @@ The password alone is offered only to an account with neither, so it can set one
 import base64
 from datetime import datetime, timezone
 
-import bcrypt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from sqlmodel import Session as DBSession, select
 from webauthn import generate_authentication_options, verify_authentication_response
 from webauthn.helpers import options_to_json
@@ -21,7 +21,7 @@ from config import ORIGINS, RP_ID, rp_id_for
 from database import get_session
 from dependencies import current_session
 from models import PasskeyCredential, Session as SessionModel, User
-from security import ExpiringDict, user_failures, verify_totp
+from security import ExpiringDict, user_failures, verify_password, verify_totp
 from sessions import rotate_token
 from utils import record_event
 
@@ -29,6 +29,14 @@ router = APIRouter(prefix="/auth/reauth")
 
 # Keyed by the session's row: a challenge only that session asked for.
 _challenges = ExpiringDict(ttl=300)
+
+
+class TotpBody(BaseModel):
+    code: str = ""
+
+
+class PasswordBody(BaseModel):
+    password: str = ""
 
 
 def _b64url_decode(data: str) -> bytes:
@@ -39,10 +47,17 @@ def _passkeys(db: DBSession, user_id: int) -> list[PasskeyCredential]:
     return list(db.exec(select(PasskeyCredential).where(PasskeyCredential.user_id == user_id)).all())
 
 
-def _methods(db: DBSession, user: User) -> dict:
-    passkey = bool(_passkeys(db, user.id))
+def _methods(db: DBSession, user: User, host: str = "") -> dict:
+    all_passkeys = _passkeys(db, user.id)
+    rp_id = rp_id_for(host)
+    passkey_here = any((c.rp_id or RP_ID) == rp_id for c in all_passkeys)
     totp = user.totp_secret is not None
-    return {"passkey": passkey, "totp": totp, "password": not passkey and not totp and user.password_hash is not None}
+    # Password-only step-up is offered ONLY if the user has neither ANY passkey nor TOTP.
+    return {
+        "passkey": passkey_here,
+        "totp": totp,
+        "password": not all_passkeys and not totp and user.password_hash is not None,
+    }
 
 
 def _done(db: DBSession, request: Request, db_session: SessionModel, how: str) -> Response:
@@ -54,13 +69,21 @@ def _done(db: DBSession, request: Request, db_session: SessionModel, how: str) -
 
 
 @router.get("/methods")
-def methods(db_session: SessionModel = Depends(current_session), db: DBSession = Depends(get_session)):
+def methods(
+    request: Request,
+    db_session: SessionModel = Depends(current_session),
+    db: DBSession = Depends(get_session),
+):
     user = db.get(User, db_session.user_id)
-    return _methods(db, user)
+    return _methods(db, user, request.headers.get("host", ""))
 
 
 @router.post("/passkey/begin")
-def passkey_begin(request: Request, db_session: SessionModel = Depends(current_session), db: DBSession = Depends(get_session)):
+def passkey_begin(
+    request: Request,
+    db_session: SessionModel = Depends(current_session),
+    db: DBSession = Depends(get_session),
+):
     rp_id = rp_id_for(request.headers.get("host", ""))
     mine = [c for c in _passkeys(db, db_session.user_id) if (c.rp_id or RP_ID) == rp_id]
     if not mine:
@@ -81,13 +104,16 @@ def passkey_complete(
     db_session: SessionModel = Depends(current_session),
     db: DBSession = Depends(get_session),
 ):
+    user_key = f"user:{db_session.user_id}"
+    user_failures.check(user_key)
     challenge = _challenges.pop(db_session.id)
     if not challenge:
         raise HTTPException(status_code=400, detail="The request expired. Please try again.")
-    user_key = f"user:{db_session.user_id}"
-    user_failures.check(user_key)
     # Only one of this account's own passkeys proves it's its owner.
-    credential = next((c for c in _passkeys(db, db_session.user_id) if c.credential_id == str(request_body.get("id", ""))), None)
+    credential = next(
+        (c for c in _passkeys(db, db_session.user_id) if c.credential_id == str(request_body.get("id", ""))),
+        None,
+    )
     if not credential:
         user_failures.fail(user_key)
         raise HTTPException(status_code=401, detail="That passkey isn't this account's.")
@@ -113,13 +139,18 @@ def passkey_complete(
 
 
 @router.post("/totp")
-def totp(body: dict, request: Request, db_session: SessionModel = Depends(current_session), db: DBSession = Depends(get_session)):
+def totp(
+    body: TotpBody,
+    request: Request,
+    db_session: SessionModel = Depends(current_session),
+    db: DBSession = Depends(get_session),
+):
     user = db.get(User, db_session.user_id)
     if not user.totp_secret:
         raise HTTPException(status_code=400, detail="Two-step verification isn't set up.")
     user_key = f"user:{user.id}"
     user_failures.check(user_key)
-    if not verify_totp(user.totp_secret, str(body.get("code", "")), user.id):
+    if not verify_totp(user.totp_secret, body.code, user.id):
         user_failures.fail(user_key)
         record_event(request, user.id, "failed", "totp", "Código incorrecto al confirmar la identidad")
         raise HTTPException(status_code=401, detail="Incorrect code.")
@@ -128,13 +159,18 @@ def totp(body: dict, request: Request, db_session: SessionModel = Depends(curren
 
 
 @router.post("/password")
-def password(body: dict, request: Request, db_session: SessionModel = Depends(current_session), db: DBSession = Depends(get_session)):
+def password(
+    body: PasswordBody,
+    request: Request,
+    db_session: SessionModel = Depends(current_session),
+    db: DBSession = Depends(get_session),
+):
     user = db.get(User, db_session.user_id)
-    if not _methods(db, user)["password"]:
+    if not _methods(db, user, request.headers.get("host", ""))["password"]:
         raise HTTPException(status_code=400, detail="Use a passkey or a code.")
     user_key = f"user:{user.id}"
     user_failures.check(user_key)
-    if not bcrypt.checkpw(str(body.get("password", "")).encode(), user.password_hash.encode()):
+    if not verify_password(body.password, user.password_hash):
         user_failures.fail(user_key)
         record_event(request, user.id, "failed", "password", "Contraseña incorrecta al confirmar la identidad")
         raise HTTPException(status_code=401, detail="Incorrect password.")

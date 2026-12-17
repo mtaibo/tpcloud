@@ -7,7 +7,7 @@ renewed together, signing out on either ends it on both). It travels in a top-le
 carries the address's own cookie:
 
   Pull (the login page at A, signed out, asks B; only public B, see the login page):
-    A  POST /auth/handoff/begin        → a nonce, kept in a short cookie on A
+    A  POST /auth/handoff/begin        → a nonce, kept in a __Host- short cookie on A
     A  → B /auth/handoff/start?to=A&nonce=…
          B signed in: a one-time code (60 s) for A and that nonce → A /auth/handoff/finish?code=…
          B signed out:                                            → A /login?handoff=none
@@ -17,13 +17,13 @@ carries the address's own cookie:
     A  → B /auth/handoff/pull?from=A&back=<page on A>   B sets its nonce and asks A as above,
     and B's finish goes back to that page on A.
 
-Every address named must be one of the network's own (no open redirect), a code works once, only
-on the address it was made for and only in the browser that started (the nonce), so nobody can
-sign a browser in as someone else by sending it a link.
+Every address named must be one of the network's own (no open redirect, no control characters), a
+code works once, only on the address it was made for and only in the browser that started (the
+__Host- nonce cookie), so nobody — not even a sibling subdomain — can sign a browser in as someone
+else by cookie tossing or sending it a link.
 """
 
 import secrets
-import threading
 import time
 from datetime import datetime, timezone
 from urllib.parse import quote, urlsplit
@@ -33,24 +33,31 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from sqlmodel import Session as DBSession
 
 import home_ip
-from config import ADDRESSES, NEXT_COOKIE
+from config import ADDRESSES, HANDOFF_COOKIE, LOCAL_SEEN_COOKIE, NEXT_COOKIE
 from database import get_session
 from dependencies import _get_db_session_and_user
-from security import HOME_TOKEN_LIFETIME, clear_cookie, issue_home_token, safe_path, session_token, set_session_cookie, set_short_cookie
+from security import (
+    ExpiringDict,
+    HOME_TOKEN_LIFETIME,
+    clear_cookie,
+    has_control_chars,
+    issue_home_token,
+    safe_origin_url,
+    safe_path,
+    session_token,
+    set_session_cookie,
+    set_short_cookie,
+)
 from sessions import find_session
-from utils import cookie_lifetime, get_client_ip
+from utils import as_utc, cookie_lifetime, get_client_ip
 
 router = APIRouter(prefix="/auth/handoff")
 
-NONCE_COOKIE = "tpcloud_handoff"
-# On a public address: this browser has been signed in at a local one before (set whenever a
-# session goes between them), so the public login page may look for its session there.
-LOCAL_SEEN_COOKIE = "tpcloud_local_seen"
+NONCE_COOKIE = HANDOFF_COOKIE
 LOCAL_SEEN_AGE = 365 * 24 * 3600
 CODE_LIFETIME = 60
 
-_codes: dict[str, dict] = {}
-_lock = threading.Lock()
+_codes = ExpiringDict(ttl=CODE_LIFETIME, max_size=5000)
 
 
 def _origins() -> set[str]:
@@ -66,11 +73,6 @@ def _here(request: Request) -> str:
     """This request's origin as the browser sees it: every address of a network is https, and
     the gateway passes the browser's Host on."""
     return f"https://{(request.headers.get('host') or '').lower()}"
-
-
-def _sweep(now: float) -> None:
-    for code in [c for c, v in _codes.items() if v["expires"] < now]:
-        _codes.pop(code, None)
 
 
 def _is_local(origin: str) -> bool:
@@ -118,30 +120,35 @@ def begin(request: Request):
 def start(request: Request, to: str, nonce: str, back: str | None = None, session: DBSession = Depends(get_session)):
     """On the address that may have the session: sends the browser back to `to` with a code if
     it's signed in here, or to its login page if not (to `back` for a push)."""
+    origins = _origins()
     target = to.rstrip("/").lower()
-    if target not in _origins() or target == _here(request) or not nonce:
+    if target not in origins or target == _here(request) or not nonce or has_control_chars(nonce):
         raise HTTPException(status_code=400, detail="Not an address of this network.")
-    if back and _origin_of(back) not in _origins():
-        raise HTTPException(status_code=400, detail="Not an address of this network.")
+    clean_back = None
+    if back is not None:
+        clean_back = safe_origin_url(back, origins)
+        if not clean_back:
+            raise HTTPException(status_code=400, detail="Not an address of this network.")
     try:
-        db_session, user = _get_db_session_and_user(request, session)
+        db_session, _ = _get_db_session_and_user(request, session)
         if not db_session.totp_verified or db_session.client_type != "web":
             raise HTTPException(status_code=401)
     except HTTPException:
-        return RedirectResponse(back or f"{target}/login?handoff=none", status_code=302)
+        return RedirectResponse(clean_back or f"{target}/login?handoff=none", status_code=302)
     code = secrets.token_urlsafe(32)
     now = time.time()
-    with _lock:
-        _sweep(now)
-        _codes[code] = {
+    _codes.set(
+        code,
+        {
             # The token itself (the database only has its hash): the other address's cookie gets it.
             "token": session_token(request),
-            "back": back,
+            "back": clean_back,
             "target": target,
             "source": urlsplit(_here(request)).hostname or "",
             "nonce": nonce,
             "expires": now + CODE_LIFETIME,
-        }
+        },
+    )
     response = RedirectResponse(f"{target}/auth/handoff/finish?code={quote(code)}", status_code=302)
     if _is_local(target):
         _mark_local_seen(response)
@@ -152,8 +159,7 @@ def start(request: Request, to: str, nonce: str, back: str | None = None, sessio
 def finish(request: Request, code: str, session: DBSession = Depends(get_session)):
     """Back on the address that had no session: the same session becomes valid here too (its
     cookie, with its token), and the browser goes where it was headed."""
-    with _lock:
-        entry = _codes.pop(code, None)
+    entry = _codes.pop(code)
     nonce = request.cookies.get(NONCE_COOKIE)
     ok = (
         entry is not None
@@ -163,7 +169,7 @@ def finish(request: Request, code: str, session: DBSession = Depends(get_session
         and secrets.compare_digest(entry["nonce"], nonce)
     )
     db_session = find_session(session, entry["token"]) if ok else None
-    if db_session and (not db_session.totp_verified or db_session.expires_at.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc)):
+    if db_session and (not db_session.totp_verified or as_utc(db_session.expires_at) <= datetime.now(timezone.utc)):
         db_session = None
     if not db_session:
         response = RedirectResponse((entry or {}).get("back") or "/login?handoff=none", status_code=302)
@@ -182,12 +188,17 @@ def finish(request: Request, code: str, session: DBSession = Depends(get_session
 def pull(request: Request, back: str):
     """On a public address, sent here by a local one right after signing in there: asks it for
     its session (as a pull would) and goes back to `back`, on that address, with it here too."""
-    source = _origin_of(back)
+    origins = _origins()
+    clean_back = safe_origin_url(back, origins)
+    source = _origin_of(clean_back) if clean_back else ""
     here = _here(request)
-    if source not in _origins() or source == here:
+    if not clean_back or source not in origins or source == here:
         raise HTTPException(status_code=400, detail="Not an address of this network.")
     nonce = secrets.token_urlsafe(24)
-    response = RedirectResponse(f"{source}/auth/handoff/start?to={quote(here, safe='')}&nonce={quote(nonce)}&back={quote(back, safe='')}", status_code=302)
+    response = RedirectResponse(
+        f"{source}/auth/handoff/start?to={quote(here, safe='')}&nonce={quote(nonce)}&back={quote(clean_back, safe='')}",
+        status_code=302,
+    )
     set_short_cookie(response, NONCE_COOKIE, nonce, 5 * 60)
     return response
 

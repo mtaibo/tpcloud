@@ -7,6 +7,7 @@ from models import Session as SessionModel, User
 from security import SESSION_HEADER, hash_token, new_token, set_session_cookie
 from utils import (
     PENDING_TOTP_DURATION,
+    as_utc,
     cookie_lifetime,
     describe_device,
     detect_client_type,
@@ -33,6 +34,27 @@ def find_session(db: DBSession, token: str | None) -> SessionModel | None:
     if not token:
         return None
     return db.exec(select(SessionModel).where(SessionModel.session_id == hash_token(token))).first()
+
+
+def validate_active_session(
+    db: DBSession,
+    token: str | None,
+    *,
+    require_totp: bool = True,
+) -> tuple[SessionModel, User] | None:
+    """Single source of truth for checking whether a raw token maps to a live session whose
+    account still exists. Never returns a session for a deleted user or an expired row."""
+    db_session = find_session(db, token)
+    if not db_session:
+        return None
+    if as_utc(db_session.expires_at) <= datetime.now(timezone.utc):
+        return None
+    if require_totp and not db_session.totp_verified:
+        return None
+    user = db.get(User, db_session.user_id)
+    if not user:
+        return None
+    return db_session, user
 
 
 def _hand_out(request: Request, response: Response, db_session: SessionModel, token: str, max_age: int | None) -> None:
@@ -117,14 +139,23 @@ def start_session(
 
 
 def complete_totp(
-    db: DBSession, request: Request, response: Response, db_session: SessionModel
+    db: DBSession,
+    request: Request,
+    response: Response,
+    db_session: SessionModel,
+    *,
+    grant_reauth: bool = True,
 ) -> None:
+    """Promotes a half-signed-in password session to a full session and rotates its token.
+    `grant_reauth=False` is used for initial TOTP enrollment on password-only accounts so a
+    first-time enrollment never grants free step-up privileges."""
     now = datetime.now(timezone.utc)
     db_session.totp_verified = True
     db_session.pending_enrollment = False
-    db_session.reauth_at = now
+    db_session.reauth_at = now if grant_reauth else None
     db_session.expires_at = now + session_duration_for(db_session.client_type, db_session.remember)
-    record_event(request, db_session.user_id, "signin", "password", "con código de verificación")
+    detail = "con código de verificación" if grant_reauth else "verificación en dos pasos configurada"
+    record_event(request, db_session.user_id, "signin", "password", detail)
     rotate_token(db, request, response, db_session)
 
 

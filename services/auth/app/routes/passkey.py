@@ -8,12 +8,13 @@ from sqlmodel import Session as DBSession, select
 from models import PasskeyCredential, Session as SessionModel, User
 
 from config import MODULES, ORIGINS, RP_ID, rp_id_for
+from dependencies import recently_authenticated
 from routes.flow import redirect_to_login
 from security import ExpiringDict, clear_session_cookie, ip_failures, is_home_token, session_token, set_session_cookie
-from sessions import find_session, start_session
+from sessions import find_session, start_session, validate_active_session
 from webauthn import generate_authentication_options, verify_authentication_response
 from webauthn.helpers import options_to_json
-from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
+from webauthn.helpers.structs import UserVerificationRequirement
 from utils import (
     LAST_SEEN_INTERVAL,
     as_utc,
@@ -40,35 +41,19 @@ router = APIRouter(prefix="/auth/passkey")
 _pending_login_challenges = ExpiringDict(ttl=300)
 
 
-def _valid_session(request: Request, session: DBSession, allow_home: bool = False) -> SessionModel | None:
-    db_session = find_session(session, session_token(request, allow_home=allow_home))
-    if (
-        db_session
-        and as_utc(db_session.expires_at) > datetime.now(timezone.utc)
-        and db_session.totp_verified
-    ):
-        return db_session
-    return None
+def _valid_session(request: Request, session: DBSession, allow_home: bool = False) -> tuple[SessionModel, User] | None:
+    return validate_active_session(session, session_token(request, allow_home=allow_home), require_totp=True)
 
 
 @router.post("/login/begin")
-def login_begin(request: Request, email: str | None = None, session: DBSession = Depends(get_session)):
+def login_begin(request: Request, email: str | None = None):
+    """Starts a discoverable (resident-key) passkey sign-in. Never returns per-email
+    `allowCredentials`, so this endpoint cannot enumerate accounts or their credential IDs."""
     ip_failures.check(f"ip:{get_client_ip(request)}")
     rp_id = rp_id_for(request.headers.get("host", ""))
-    allow = []
-    if email:
-        user = session.exec(select(User).where(User.email == email.strip().lower())).first()
-        credentials = (
-            session.exec(select(PasskeyCredential).where(PasskeyCredential.user_id == user.id)).all()
-            if user else []
-        )
-        # An unknown email gets the same answer as a known one (options with no credentials
-        # listed), so this endpoint can't be used to find out which accounts exist.
-        allow = [PublicKeyCredentialDescriptor(id=b64url_decode(c.credential_id)) for c in credentials if (c.rp_id or RP_ID) == rp_id]
-
     options = generate_authentication_options(
         rp_id=rp_id,
-        allow_credentials=allow,
+        allow_credentials=[],
         user_verification=UserVerificationRequirement.REQUIRED,
     )
     _pending_login_challenges.set(b64url_encode(options.challenge), options.challenge)
@@ -145,25 +130,23 @@ def check(request: Request, session: DBSession = Depends(get_session)):
 @router.get("/me")
 def me(request: Request, session: DBSession = Depends(get_session)):
     """Who a request is, for the services (Store, Brain) checking a session themselves. A home-route
-    token is accepted here: they only take it for reading files (the gateway passes it on GET only)."""
-    db_session = _valid_session(request, session, allow_home=True)
-    if db_session:
-        user = session.get(User, db_session.user_id)
-        if user:
-            from dependencies import recently_authenticated
-
-            return {
-                "email": user.email,
-                "display_name": user.display_name,
-                "is_admin": user.is_admin,
-                "language": user.language,
-                "modules": MODULES,
-                # For the services' own checks: a home-route token only reads files (Brain refuses
-                # it), and whether its owner proved who they are a moment ago (for the changes that
-                # give lasting access, like Brain's grants).
-                "home": is_home_token(request),
-                "recent_auth": recently_authenticated(db_session),
-            }
+    token is accepted here: they only take it for reading files (the gateway passes it on GET only),
+    and `recent_auth` is ALWAYS False for a home token (fail-closed)."""
+    pair = _valid_session(request, session, allow_home=True)
+    if pair:
+        db_session, user = pair
+        home = is_home_token(request)
+        return {
+            "email": user.email,
+            "display_name": user.display_name,
+            "is_admin": user.is_admin,
+            "language": user.language,
+            "modules": MODULES,
+            # For the services' own checks: a home-route token only reads files (Brain refuses
+            # it), and `recent_auth` is strictly False when a home token is presented.
+            "home": home,
+            "recent_auth": False if home else recently_authenticated(db_session),
+        }
     raise HTTPException(status_code=401, detail="Not signed in.")
 
 
@@ -186,7 +169,8 @@ def validate(request: Request, session: DBSession = Depends(get_session)):
     # The gateway's check. A home-route token only reads: never a change, whatever it's sent to.
     home = is_home_token(request)
     reading = request.headers.get("X-Forwarded-Method", "GET").upper() in ("GET", "HEAD")
-    db_session = _valid_session(request, session, allow_home=reading) if (reading or not home) else None
+    pair = _valid_session(request, session, allow_home=reading) if (reading or not home) else None
+    db_session = pair[0] if pair else None
     if db_session and home:
         return Response(status_code=200)
     if db_session:

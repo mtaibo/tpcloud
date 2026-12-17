@@ -4,18 +4,25 @@ import socket
 import time
 from datetime import datetime, timezone
 
-import bcrypt
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
 from sqlmodel import Session as DBSession, select, func
 
 from database import get_session
 from dependencies import require_admin, require_recent_admin
 from models import LoginEvent, PasskeyCredential, Session as SessionModel, User
+from security import hash_password, validate_new_password
 from sessions import session_json
 from config import VERSION
-from utils import iso, say
+from utils import iso, record_event, say
 
 router = APIRouter(prefix="/auth/admin")
+
+
+class CreateUserBody(BaseModel):
+    email: str = ""
+    display_name: str = ""
+    password: str = ""
 
 
 @router.get("/users")
@@ -52,18 +59,17 @@ def list_users(
 
 @router.post("/users")
 def create_user(
-    body: dict,
+    body: CreateUserBody,
+    request: Request,
     admin: User = Depends(require_recent_admin),
     session: DBSession = Depends(get_session),
 ):
-    email = body.get("email", "").strip().lower()
-    display_name = body.get("display_name", "").strip()
-    password = body.get("password", "")
+    email = body.email.strip().lower()
+    display_name = body.display_name.strip()
 
     if not email:
         raise HTTPException(status_code=400, detail=say(admin, "An email is required", "Email requerido"))
-    if not password or len(password) < 12:
-        raise HTTPException(status_code=400, detail=say(admin, "The password must be at least 12 characters long", "La contraseña debe tener al menos 12 caracteres"))
+    password = validate_new_password(body.password, admin)
     if not display_name:
         display_name = email.split("@")[0]
 
@@ -71,7 +77,7 @@ def create_user(
     if existing:
         raise HTTPException(status_code=409, detail=say(admin, "There's already a user with that email", "Ya existe un usuario con ese email"))
 
-    password_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+    password_hash = hash_password(password)
     new_user = User(
         email=email,
         display_name=display_name,
@@ -81,6 +87,7 @@ def create_user(
     session.add(new_user)
     session.commit()
     session.refresh(new_user)
+    record_event(request, admin.id, "admin_user_created", None, email)
 
     return {
         "id": new_user.id,
@@ -93,6 +100,7 @@ def create_user(
 @router.patch("/users/{user_id}")
 def toggle_admin(
     user_id: int,
+    request: Request,
     admin: User = Depends(require_recent_admin),
     session: DBSession = Depends(get_session),
 ):
@@ -104,12 +112,14 @@ def toggle_admin(
     user.is_admin = not user.is_admin
     session.add(user)
     session.commit()
+    record_event(request, admin.id, "admin_role_changed", None, f"{user.email}: admin={user.is_admin}")
     return {"id": user.id, "is_admin": user.is_admin}
 
 
 @router.delete("/users/{user_id}")
 def delete_user(
     user_id: int,
+    request: Request,
     admin: User = Depends(require_recent_admin),
     session: DBSession = Depends(get_session),
 ):
@@ -118,6 +128,7 @@ def delete_user(
     user = session.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail=say(admin, "User not found", "Usuario no encontrado"))
+    deleted_email = user.email
 
     for p in session.exec(select(PasskeyCredential).where(PasskeyCredential.user_id == user_id)).all():
         session.delete(p)
@@ -127,6 +138,7 @@ def delete_user(
         session.delete(e)
     session.delete(user)
     session.commit()
+    record_event(request, admin.id, "admin_user_deleted", None, deleted_email)
     return {"status": "eliminado"}
 
 
@@ -155,14 +167,19 @@ def list_sessions(
 @router.delete("/sessions/{session_row_id}")
 def revoke_session(
     session_row_id: int,
+    request: Request,
     admin: User = Depends(require_recent_admin),
     session: DBSession = Depends(get_session),
 ):
     db_session = session.get(SessionModel, session_row_id)
     if not db_session:
         raise HTTPException(status_code=404, detail=say(admin, "Session not found", "Sesión no encontrada"))
+    target_user_id = db_session.user_id
+    target_device = db_session.device_info
+    target_method = db_session.auth_method
     session.delete(db_session)
     session.commit()
+    record_event(request, target_user_id, "revoked", target_method, f"Revocada por admin ({target_device})")
     return {"status": "revocada"}
 
 
@@ -230,13 +247,14 @@ def host_check(admin: User = Depends(require_admin)):
 
 
 @router.post("/host/update")
-def host_update(admin: User = Depends(require_admin)):
+def host_update(request: Request, admin: User = Depends(require_admin)):
     """Update the host to the newest TPCloud: it downloads it, checks it against GitHub's checksum
     and installs it, restarting in a few seconds."""
     update = _read_json("update.json") or {}
     if update.get("state") in _UPDATING and time.time() - update.get("at", 0) < 900:
         raise HTTPException(status_code=409, detail="It's updating already.")
     _request("update")
+    record_event(request, admin.id, "admin_host_update")
     return {"status": "starting"}
 
 
@@ -294,9 +312,11 @@ def host_settings_check(answers: dict, admin: User = Depends(require_admin)):
 
 
 @router.post("/host/settings/apply")
-def host_settings_apply(answers: dict, admin: User = Depends(require_recent_admin)):
+def host_settings_apply(answers: dict, request: Request, admin: User = Depends(require_recent_admin)):
     """Applies the settings; the host restarts with them at the end (follow /settings/progress)."""
-    return _control("apply", answers=answers)
+    result = _control("apply", answers=answers)
+    record_event(request, admin.id, "admin_host_settings_apply")
+    return result
 
 
 @router.get("/host/settings/progress")
@@ -311,7 +331,9 @@ def host_backup(admin: User = Depends(require_admin)):
 
 
 @router.post("/host/renew-ca")
-def host_renew_ca(admin: User = Depends(require_recent_admin)):
+def host_renew_ca(request: Request, admin: User = Depends(require_recent_admin)):
     """A new certificate authority for the names at home, limited to local names; the host
     restarts with it (follow /settings/progress)."""
-    return _control("renew_ca")
+    result = _control("renew_ca")
+    record_event(request, admin.id, "admin_host_renew_ca")
+    return result

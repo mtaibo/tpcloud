@@ -14,9 +14,16 @@ RP_ID = os.environ.get("RP_ID") or _url.hostname
 RP_NAME = os.environ.get("RP_NAME") or "TPCloud"
 
 COOKIE_SECURE = _url.scheme == "https"
-# `__Host-` makes the browser refuse the cookie unless it's Secure, host-only and on Path=/,
-# so no other site or subdomain can set or overwrite it.
-SESSION_COOKIE = "__Host-tpcloud_session" if COOKIE_SECURE else "tpcloud_session"
+
+
+def cookie_name(base: str) -> str:
+    """Every cookie auth sets goes through here. Under HTTPS, `__Host-` makes the browser refuse
+    the cookie unless it is Secure, host-only (no Domain attribute) and on Path=/, so no other
+    site or sibling subdomain (`*.example.com`) can plant or overwrite it."""
+    return f"__Host-{base}" if COOKIE_SECURE else base
+
+
+SESSION_COOKIE = cookie_name("tpcloud_session")
 
 # Modules this server runs (store, home, admin…), so clients only show what's there.
 MODULES = [m.strip() for m in os.environ.get("TPCLOUD_MODULES", "").split(",") if m.strip()]
@@ -26,9 +33,13 @@ GEOIP = os.environ.get("TPCLOUD_GEOIP") == "1"
 
 # Where to go back to after signing in, kept in a short-lived cookie so the login page's address
 # stays a plain /login.
-NEXT_COOKIE = "__Host-tpcloud_next" if COOKIE_SECURE else "tpcloud_next"
+NEXT_COOKIE = cookie_name("tpcloud_next")
 # Ties a browser to the QR sign-in it's showing, so only that browser can collect the session.
-QR_COOKIE = "__Host-tpcloud_qr" if COOKIE_SECURE else "tpcloud_qr"
+QR_COOKIE = cookie_name("tpcloud_qr")
+# Ties a browser to a cross-address session handoff it started (routes/handoff.py).
+HANDOFF_COOKIE = cookie_name("tpcloud_handoff")
+# Remembers that this browser has signed in on a local address before (routes/handoff.py).
+LOCAL_SEEN_COOKIE = cookie_name("tpcloud_local_seen")
 
 # The network this server is the host of, as /.well-known/tpcloud tells the apps. The id never
 # changes once made (the `tpcloud` command writes it); the name is what people see.

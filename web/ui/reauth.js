@@ -14,7 +14,11 @@ async function post(path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : null
-  if (!res.ok) throw new Error(typeof data?.detail === 'string' ? data.detail : t('Something went wrong. Try again.', 'Algo ha fallado. Vuelve a intentarlo.'))
+  if (!res.ok) {
+    const err = new Error(typeof data?.detail === 'string' ? data.detail : t('Something went wrong. Try again.', 'Algo ha fallado. Vuelve a intentarlo.'))
+    err.status = res.status
+    throw err
+  }
   return data
 }
 
@@ -54,6 +58,11 @@ export function confirmIdentity() {
 
 async function run() {
   const res = await fetch('/auth/reauth/methods')
+  if (res.status === 401) {
+    const here = window.location.pathname + window.location.search
+    window.location.href = `/auth/signin?next=${encodeURIComponent(here)}`
+    return false
+  }
   if (!res.ok) return false
   const methods = await res.json()
   const passkey = methods.passkey && passkeysSupported()

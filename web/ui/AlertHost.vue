@@ -43,7 +43,7 @@ watch(() => alertState.open, async open => {
               type="button"
               class="btn"
               :class="a.role === 'cancel' ? 'btn-cancel' : a.role === 'destructive' ? 'btn-prominent destructive' : 'btn-prominent'"
-              :disabled="a.value === '__field__' && !alertState.field.value.trim()"
+              :disabled="a.value === '__field__' && !(alertState.field.type === 'password' || alertState.field.trim === false ? alertState.field.value : alertState.field.value.trim())"
               @click="answer(a.value)"
             >{{ a.label }}</button>
           </div>

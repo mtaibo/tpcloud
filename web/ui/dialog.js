@@ -6,6 +6,13 @@ import { t } from './i18n.js'
 export const alertState = reactive({ open: false, title: '', message: '', actions: [], field: null, resolve: null })
 
 export function ask({ title, message = '', actions, field = null }) {
+  // Never leave a previous caller's promise hanging if another alert opens on top (e.g. a toast
+  // error while reauth.js is waiting on confirmIdentity).
+  if (alertState.resolve) {
+    const prev = alertState.resolve
+    alertState.resolve = null
+    prev(alertState.field ? null : false)
+  }
   return new Promise(resolve => {
     Object.assign(alertState, { open: true, title, message, actions, field, resolve })
   })
@@ -39,7 +46,9 @@ export function confirmDestructive(title, message, label = t('Delete', 'Eliminar
 export function answer(value) {
   const resolve = alertState.resolve
   if (value === '__field__') {
-    const text = alertState.field.value.trim()
+    const raw = alertState.field.value
+    const keepSpaces = alertState.field.type === 'password' || alertState.field.trim === false
+    const text = keepSpaces ? raw : raw.trim()
     if (!text) return
     value = text
   }

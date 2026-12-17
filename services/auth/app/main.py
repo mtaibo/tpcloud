@@ -1,9 +1,20 @@
+"""TPCloud Auth service.
+
+Security contract & checklist for adding/changing features:
+  - Brain note: `projects/tpcloud/auth-security`
+  - Enforcement: `services/auth/tests/test_auth_invariants.py` (every route MUST be registered in
+    the route-policy matrix there, or CI fails).
+  - Primitives: `security.py` (passwords, TOTP, tokens, cookies, CSRF, limiters, URL guards).
+  - Access tiers: `dependencies.py` (never roll ad-hoc session lookups in routes).
+"""
+
 import asyncio
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import Session as DBSession, select
 from database import engine, init_db
+from dependencies import require_internal_loopback
 from models import User
 from sessions import delete_expired_sessions
 from routes.passkey import router as passkey_router
@@ -79,13 +90,10 @@ def health():
 
 
 @app.get("/internal/accounts/{email}")
-def account_exists(email: str, request: Request):
+def account_exists(email: str, _internal: None = Depends(require_internal_loopback)):
     """For other services on this machine (Brain): whether an account still exists, so the grants
     and tokens of a deleted one stop working. Outside /auth on purpose: the gateway only forwards
     /auth/*, and anything that came through a proxy is refused."""
-    if request.client is None or request.client.host not in ("127.0.0.1", "::1") \
-            or request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip"):
-        raise HTTPException(status_code=404)
     with DBSession(engine) as db:
         user = db.exec(select(User).where(User.email == email.strip().lower())).first()
     return {"exists": user is not None}

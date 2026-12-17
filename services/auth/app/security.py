@@ -1,3 +1,11 @@
+"""Single source of truth for auth's security primitives.
+
+Every route in `services/auth` must rely on these helpers instead of rolling its own crypto,
+cookie handling, rate limiting, CSRF check, or redirect sanitisation. See
+`projects/tpcloud/auth-security` in the brain and `tests/test_auth_invariants.py` for the
+invariants enforced across all routes.
+"""
+
 import hashlib
 import hmac
 import secrets
@@ -5,16 +13,73 @@ import threading
 import time
 from collections import deque
 from datetime import datetime
+from urllib.parse import urlsplit
 
+import bcrypt
 import pyotp
 
 from fastapi import HTTPException, Request, Response
 
 from config import COOKIE_SECURE, SESSION_COOKIE
+from utils import say
 
 # Where a native app gets its session's token: it sends it back as `Authorization: Bearer`, so
 # one session works on every address of the network (a cookie belongs to a single host).
 SESSION_HEADER = "X-TP-Session"
+
+# Password bounds: bcrypt 5.x rejects inputs over 72 UTF-8 bytes with ValueError instead of
+# silently truncating, so every password write/check goes through the helpers below.
+MIN_PASSWORD_LENGTH = 12
+MAX_PASSWORD_BYTES = 72
+
+# Checked against when an account doesn't exist, has no password, or the input exceeds bcrypt's
+# 72-byte limit, so failed attempts take constant time and never leak account existence.
+_DUMMY_PASSWORD_HASH = bcrypt.hashpw(b"tpcloud-dummy-password", bcrypt.gensalt()).decode()
+
+
+def validate_new_password(password: str, user=None) -> str:
+    """Validates a password being created or changed (never strips whitespace: spaces may be
+    intentional in passphrases)."""
+    if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=say(
+                user,
+                f"The password must be at least {MIN_PASSWORD_LENGTH} characters long",
+                f"La contraseña debe tener al menos {MIN_PASSWORD_LENGTH} caracteres",
+            ),
+        )
+    if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=say(
+                user,
+                f"The password can be at most {MAX_PASSWORD_BYTES} bytes long",
+                f"La contraseña puede tener como máximo {MAX_PASSWORD_BYTES} bytes",
+            ),
+        )
+    return password
+
+
+def hash_password(password: str) -> str:
+    """Hashes a validated password with bcrypt. Refuses >72 UTF-8 bytes cleanly."""
+    encoded = password.encode("utf-8")
+    if len(encoded) > MAX_PASSWORD_BYTES:
+        raise ValueError(f"Password exceeds {MAX_PASSWORD_BYTES} UTF-8 bytes")
+    return bcrypt.hashpw(encoded, bcrypt.gensalt()).decode()
+
+
+def verify_password(password: str, stored_hash: str | None) -> bool:
+    """Constant-time password check that never raises on >72-byte inputs or missing hashes."""
+    encoded = password.encode("utf-8") if isinstance(password, str) else b""
+    too_long = len(encoded) > MAX_PASSWORD_BYTES
+    candidate = b"tpcloud-overlength-dummy" if too_long else encoded
+    target = stored_hash if (stored_hash and not too_long) else _DUMMY_PASSWORD_HASH
+    try:
+        matched = bcrypt.checkpw(candidate, target.encode("utf-8"))
+    except ValueError:
+        return False
+    return bool(stored_hash) and not too_long and matched
 
 
 # Home-route tokens: the public address's pages, at home, fetch their heavy content (thumbnails,
@@ -24,6 +89,7 @@ SESSION_HEADER = "X-TP-Session"
 # until it asks for a new one). See routes/handoff.py `local_route`.
 HOME_TOKEN_PREFIX = "home_"
 HOME_TOKEN_LIFETIME = 3600
+MAX_HOME_TOKENS = 2000
 _home_tokens: dict[str, tuple[str, float]] = {}
 _home_lock = threading.Lock()
 
@@ -34,6 +100,8 @@ def issue_home_token(session_id: str) -> str:
     with _home_lock:
         for t in [t for t, (_, until) in _home_tokens.items() if until < now]:
             _home_tokens.pop(t, None)
+        while len(_home_tokens) >= MAX_HOME_TOKENS:
+            del _home_tokens[next(iter(_home_tokens))]
         _home_tokens[token] = (session_id, now + HOME_TOKEN_LIFETIME)
     return token
 
@@ -41,9 +109,10 @@ def issue_home_token(session_id: str) -> str:
 def _session_of_home_token(token: str) -> str | None:
     with _home_lock:
         entry = _home_tokens.get(token)
-    if not entry or entry[1] < time.time():
-        return None
-    return entry[0]
+        if not entry or entry[1] < time.time():
+            _home_tokens.pop(token, None)
+            return None
+        return entry[0]
 
 
 def new_token() -> str:
@@ -123,12 +192,16 @@ def clear_cookie(response: Response, key: str) -> None:
     response.delete_cookie(key=key, path="/", secure=COOKIE_SECURE, httponly=True, samesite="lax")
 
 
+def has_control_chars(value: str) -> bool:
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in value)
+
+
 def safe_path(value: str | None) -> str:
     """Only ever a path on this host, so nothing can send a person elsewhere after signing in."""
     if not value or not value.startswith("/") or "\\" in value:
         return "/"
     # Browsers drop tabs and newlines from a URL, so "/\t/evil.com" would become "//evil.com".
-    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+    if has_control_chars(value):
         return "/"
     if value.startswith("//"):
         return "/"
@@ -137,16 +210,29 @@ def safe_path(value: str | None) -> str:
     return value[:2000]
 
 
+def safe_origin_url(url: str | None, allowed_origins: set[str]) -> str | None:
+    """Validates a full URL (e.g. handoff `back`): no control chars or backslashes, and its
+    origin must belong to `allowed_origins`."""
+    if not url or has_control_chars(url) or "\\" in url:
+        return None
+    parts = urlsplit(url)
+    origin = f"{parts.scheme}://{parts.netloc}".lower()
+    if parts.scheme not in ("http", "https") or not parts.netloc or origin not in allowed_origins:
+        return None
+    return url[:2000]
+
+
 class FailureLimiter:
-    """Counts failed attempts per key (an email, an IP, a user) in a sliding window and turns the
-    key away once it reaches the limit, until the oldest failure falls out of the window. In memory:
-    the service runs as a single process, and a restart only gives an attacker a fresh window."""
+    """Thread-safe sliding-window failure counter per key (email, IP, user). Strictly bounded to
+    `max_keys` with expired pruning + oldest-key FIFO eviction so random keys cannot grow memory
+    or CPU unboundedly."""
 
     def __init__(self, limit: int, window_seconds: float, max_keys: int = 10_000):
         self.limit = limit
         self.window = window_seconds
         self.max_keys = max_keys
         self._failures: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
 
     def _recent(self, key: str, now: float) -> deque[float]:
         failures = self._failures.get(key)
@@ -160,48 +246,76 @@ class FailureLimiter:
 
     def check(self, *keys: str) -> None:
         now = time.monotonic()
-        if any(len(self._recent(k, now)) >= self.limit for k in keys):
+        with self._lock:
+            blocked = any(len(self._recent(k, now)) >= self.limit for k in keys)
+        if blocked:
             raise HTTPException(status_code=429, detail="Too many attempts. Wait a few minutes.")
 
     def fail(self, *keys: str) -> None:
         now = time.monotonic()
-        if len(self._failures) >= self.max_keys:
-            for k in list(self._failures):
-                self._recent(k, now)
-        for k in keys:
-            self._failures.setdefault(k, deque()).append(now)
+        with self._lock:
+            if len(self._failures) >= self.max_keys:
+                for k in list(self._failures):
+                    self._recent(k, now)
+                while len(self._failures) >= self.max_keys:
+                    del self._failures[next(iter(self._failures))]
+            for k in keys:
+                self._failures.setdefault(k, deque()).append(now)
 
     def reset(self, *keys: str) -> None:
-        for k in keys:
-            self._failures.pop(k, None)
+        with self._lock:
+            for k in keys:
+                self._failures.pop(k, None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._failures.clear()
 
 
 class ExpiringDict:
-    """A dict whose entries vanish after `ttl` seconds and that never holds more than `max_size`,
-    for state anyone can create without signing in (passkey challenges), so it can't grow forever."""
+    """Thread-safe bounded dict whose entries vanish after `ttl` seconds, for ephemeral state
+    (passkey challenges, QR requests, handoff codes, pending TOTP setups)."""
 
     def __init__(self, ttl: float, max_size: int = 10_000):
         self.ttl = ttl
         self.max_size = max_size
         self._items: dict = {}
+        self._lock = threading.Lock()
 
     def _prune(self, now: float) -> None:
         for k in [k for k, (_, t) in self._items.items() if t <= now]:
             del self._items[k]
 
-    def set(self, key, value) -> None:
+    def set(self, key, value, ttl: float | None = None) -> None:
         now = time.monotonic()
-        if len(self._items) >= self.max_size:
-            self._prune(now)
-            while len(self._items) >= self.max_size:
-                del self._items[next(iter(self._items))]
-        self._items[key] = (value, now + self.ttl)
+        with self._lock:
+            if len(self._items) >= self.max_size and key not in self._items:
+                self._prune(now)
+                while len(self._items) >= self.max_size:
+                    del self._items[next(iter(self._items))]
+            self._items[key] = (value, now + (self.ttl if ttl is None else ttl))
+
+    def get(self, key):
+        """Non-mutating read: never resets TTL."""
+        now = time.monotonic()
+        with self._lock:
+            item = self._items.get(key)
+            if item is None or item[1] <= now:
+                self._items.pop(key, None)
+                return None
+            return item[0]
 
     def pop(self, key):
-        item = self._items.pop(key, None)
-        if item is None or item[1] <= time.monotonic():
-            return None
-        return item[0]
+        now = time.monotonic()
+        with self._lock:
+            item = self._items.pop(key, None)
+            if item is None or item[1] <= now:
+                return None
+            return item[0]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
 
 
 # 5 wrong passwords for one account, or 20 from one address, in 15 minutes.
@@ -212,12 +326,14 @@ user_failures = FailureLimiter(limit=5, window_seconds=15 * 60)
 
 
 _last_totp_step: dict[int, int] = {}
+_totp_lock = threading.Lock()
 
 
 def verify_totp(secret: str, code: str, user_id: int) -> bool:
     """A code from the current 30 s step or the one either side of it, each usable only once per
-    user, so a code seen over someone's shoulder can't be replayed while it's still valid. `secret`
-    as stored (encrypted, see secrets_box) or a fresh one being set up."""
+    user, so a code seen over someone's shoulder can't be replayed while it's still valid. Atomic
+    under `_totp_lock` so concurrent requests cannot both accept the same code. `secret` as stored
+    (encrypted, see secrets_box) or a fresh one being set up."""
     from secrets_box import unseal
 
     secret = unseal(secret)
@@ -228,10 +344,11 @@ def verify_totp(secret: str, code: str, user_id: int) -> bool:
         return False
     totp = pyotp.TOTP(secret)
     now_step = totp.timecode(datetime.now())
-    for step in (now_step - 1, now_step, now_step + 1):
-        if hmac.compare_digest(totp.generate_otp(step), code):
-            if step <= _last_totp_step.get(user_id, -1):
-                return False
-            _last_totp_step[user_id] = step
-            return True
+    with _totp_lock:
+        for step in (now_step - 1, now_step, now_step + 1):
+            if hmac.compare_digest(totp.generate_otp(step), code):
+                if step <= _last_totp_step.get(user_id, -1):
+                    return False
+                _last_totp_step[user_id] = step
+                return True
     return False

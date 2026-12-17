@@ -11,12 +11,15 @@ its next password sign-in.
 """
 
 import os
+import secrets
+import threading
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
 PREFIX = "fernet:"
 _fernet: Fernet | None = None
+_lock = threading.Lock()
 
 
 def _key_file() -> Path:
@@ -31,19 +34,33 @@ def _key_file() -> Path:
 
 def _load() -> Fernet:
     global _fernet
-    if _fernet is None:
-        path = _key_file()
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                # Exclusive create, owner-only from the first byte.
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, "wb") as f:
-                    f.write(Fernet.generate_key())
-            except FileExistsError:
-                pass
-        _fernet = Fernet(path.read_bytes().strip())
-    return _fernet
+    if _fernet is not None:
+        return _fernet
+    with _lock:
+        if _fernet is None:
+            path = _key_file()
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # Write completely to a 0600 sibling temp file, then link exclusively so no
+                # concurrent reader can ever observe a half-written or empty key file.
+                tmp = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(Fernet.generate_key())
+                        f.flush()
+                        os.fsync(f.fileno())
+                    try:
+                        os.link(tmp, path)
+                    except FileExistsError:
+                        pass
+                finally:
+                    try:
+                        os.unlink(tmp)
+                    except FileNotFoundError:
+                        pass
+            _fernet = Fernet(path.read_bytes().strip())
+        return _fernet
 
 
 def seal(secret: str) -> str:

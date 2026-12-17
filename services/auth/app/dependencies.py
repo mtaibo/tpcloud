@@ -1,6 +1,27 @@
+"""Authorization tiers for every route in `services/auth`.
+
+Every endpoint MUST declare the narrowest dependency for its job (enforced by
+`tests/test_auth_invariants.py`, which fails CI if a new route is added without classifying its
+tier):
+
+  1. Public                — no auth dependency (explicitly listed in the invariant matrix)
+  2. require_half_session  — unverified password session waiting for TOTP or enrollment
+  3. require_login /       — verified full session + existing user (NEVER accepts home tokens)
+     current_session
+  4. require_recent_auth / — tier 3 + `reauth_at` within REAUTH_WINDOW (5 min); required for all
+     current_recent_session  credential, factor, QR-approve, and lasting-session mutations
+  5. require_admin         — tier 3 + `user.is_admin`
+  6. require_recent_admin  — tier 4 + `user.is_admin`
+  7. require_internal_loopback — loopback only, never through a proxy (`/internal/*`)
+
+Home-route tokens (`home_...`) are intentionally rejected by every dependency here: they are only
+accepted inside `routes/passkey.py` (`/validate` for GET/HEAD and `/me` with `recent_auth=False`).
+"""
+
+from datetime import datetime, timedelta, timezone
+
 from fastapi import Depends, HTTPException, Request
 from sqlmodel import Session as DBSession
-from datetime import datetime, timedelta, timezone
 
 from database import get_session
 from models import Session as SessionModel, User
@@ -14,18 +35,31 @@ from utils import as_utc
 REAUTH_WINDOW = timedelta(minutes=5)
 
 
-def _get_db_session_and_user(request: Request, session: DBSession):
+def _get_db_session_and_user(request: Request, session: DBSession) -> tuple[SessionModel, User]:
     # Never a home-route token: those only stand in for a session to read files (security.py).
-    db_session = find_session(session, session_token(request))
+    db_session = find_session(session, session_token(request, allow_home=False))
     if not db_session:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    if as_utc(db_session.expires_at) < datetime.now(timezone.utc):
+    if as_utc(db_session.expires_at) <= datetime.now(timezone.utc):
         raise HTTPException(status_code=401, detail="Session expired.")
 
     user = session.get(User, db_session.user_id)
     if not user:
         raise HTTPException(status_code=401, detail="User not found.")
 
+    return db_session, user
+
+
+def require_half_session(request: Request, session: DBSession = Depends(get_session)) -> tuple[SessionModel, User]:
+    """A password sign-in still waiting for its second factor (or initial TOTP enrollment)."""
+    db_session = find_session(session, session_token(request, allow_home=False))
+    if not db_session:
+        raise HTTPException(status_code=401, detail="Invalid session.")
+    if as_utc(db_session.expires_at) <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=401, detail="That took too long. Please sign in again.")
+    user = session.get(User, db_session.user_id)
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found.")
     return db_session, user
 
 
@@ -48,16 +82,25 @@ def recently_authenticated(db_session: SessionModel) -> bool:
     return at is not None and datetime.now(timezone.utc) - at <= REAUTH_WINDOW
 
 
-def require_recent_auth(request: Request, session: DBSession = Depends(get_session)) -> User:
-    """`require_login`, and its owner proved who they are in the last few minutes. Otherwise a 403
-    the apps recognise (`reauth_required`): they ask for a passkey or a code (/auth/reauth) and try
-    again. A stolen session alone can't add a passkey, change the password or approve a sign-in."""
+def current_recent_session(
+    request: Request, session: DBSession = Depends(get_session)
+) -> tuple[SessionModel, User]:
+    """Both the verified session row and its user, requiring a fresh step-up (`reauth_at`)."""
     db_session, user = _get_db_session_and_user(request, session)
     if not db_session.totp_verified:
         raise HTTPException(status_code=403, detail="Two-step verification pending")
     if not recently_authenticated(db_session):
         raise HTTPException(status_code=403, detail="reauth_required")
-    return user
+    return db_session, user
+
+
+def require_recent_auth(
+    pair: tuple[SessionModel, User] = Depends(current_recent_session),
+) -> User:
+    """`require_login`, and its owner proved who they are in the last few minutes. Otherwise a 403
+    the apps recognise (`reauth_required`): they ask for a passkey or a code (/auth/reauth) and try
+    again. A stolen session alone can't add a passkey, change the password or approve a sign-in."""
+    return pair[1]
 
 
 def require_admin(user: User = Depends(require_login)) -> User:
@@ -70,3 +113,15 @@ def require_recent_admin(user: User = Depends(require_recent_auth)) -> User:
     if not user.is_admin:
         raise HTTPException(status_code=403, detail="Admin required")
     return user
+
+
+def require_internal_loopback(request: Request) -> None:
+    """Loopback-only service-to-service endpoints: refused if called from outside localhost or
+    through any proxy (Caddy always injects X-Real-IP / X-Forwarded-For)."""
+    if (
+        request.client is None
+        or request.client.host not in ("127.0.0.1", "::1")
+        or request.headers.get("x-forwarded-for")
+        or request.headers.get("x-real-ip")
+    ):
+        raise HTTPException(status_code=404)

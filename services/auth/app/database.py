@@ -1,13 +1,21 @@
 import os
 from dotenv import load_dotenv, find_dotenv
 from sqlmodel import create_engine, SQLModel, Session as DBSession
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.exc import OperationalError
 
 load_dotenv(find_dotenv())
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///tpauth.db")
 
 engine = create_engine(DATABASE_URL, echo=False, connect_args={"check_same_thread": False})
+
+
+@event.listens_for(engine, "connect")
+def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record):
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
 
 
 def init_db():
@@ -40,8 +48,9 @@ def init_db():
             try:
                 conn.execute(text(sql))
                 conn.commit()
-            except Exception:
-                pass
+            except OperationalError as e:
+                if "duplicate column name" not in str(e).lower():
+                    raise
         _hash_plain_session_tokens(conn)
         _seal_plain_totp_secrets(conn)
 

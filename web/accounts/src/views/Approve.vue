@@ -7,6 +7,7 @@ import ListRow from '@ui/ListRow.vue'
 import Spinner from '@ui/Spinner.vue'
 import Toggle from '@ui/Toggle.vue'
 import { api } from '@ui/api.js'
+import { toast } from '@ui/dialog.js'
 import { deviceIcon } from '@ui/format.js'
 import { t } from '@ui/i18n.js'
 
@@ -57,8 +58,13 @@ async function decide(approve, match = null) {
     })
     state.value = approve ? 'approved' : 'denied'
   } catch (e) {
-    state.value = 'gone'
-    message.value = e.message
+    if (!e.status) {
+      // Cancelled step-up confirmation: keep the still-valid approval screen open.
+      toast(e.message, 'warning')
+    } else {
+      state.value = 'gone'
+      message.value = e.message
+    }
   } finally {
     busy.value = ''
   }

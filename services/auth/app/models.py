@@ -1,7 +1,6 @@
 from sqlmodel import SQLModel, Field
 from datetime import datetime, timezone
 from typing import Optional
-import uuid
 
 
 class User(SQLModel, table=True):
@@ -43,10 +42,9 @@ class Session(SQLModel, table=True):
 
     id: Optional[int] = Field(default=None, primary_key=True)
     # The SHA-256 of the session's token (security.hash_token): the token itself is only ever in
-    # the client's cookie or keychain.
-    session_id: str = Field(
-        unique=True, index=True, default_factory=lambda: uuid.uuid4().hex
-    )
+    # the client's cookie or keychain. No default_factory on purpose: callers must create sessions
+    # through sessions.start_session() so a raw unhashed token can never be saved by accident.
+    session_id: str = Field(unique=True, index=True)
     user_id: int = Field(foreign_key="users.id", index=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     expires_at: datetime

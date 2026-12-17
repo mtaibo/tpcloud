@@ -1,18 +1,24 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel
 from sqlmodel import Session as DBSession
 
 from config import NEXT_COOKIE
 from database import get_session
-from dependencies import _get_db_session_and_user
+from dependencies import current_recent_session
+from models import Session as SessionModel, User
 from security import clear_cookie, safe_path, session_token, set_session_cookie, set_short_cookie
 from utils import cookie_lifetime, session_duration_for
 
 router = APIRouter(prefix="/auth")
 
 NEXT_COOKIE_AGE = 15 * 60
+
+
+class RememberBody(BaseModel):
+    remember: bool = False
 
 
 def redirect_to_login(next_path: str | None) -> RedirectResponse:
@@ -43,18 +49,22 @@ def login_continue(request: Request):
     return response
 
 
-
 @router.post("/login/remember")
-def login_remember(body: dict, request: Request, session: DBSession = Depends(get_session)):
+def login_remember(
+    body: RememberBody,
+    request: Request,
+    pair: tuple[SessionModel, User] = Depends(current_recent_session),
+    session: DBSession = Depends(get_session),
+):
     """The login page asks "keep me signed in?" once the browser is already in: every web sign-in
-    starts as a browser-session one, and this turns it into a month-long one (or leaves it)."""
-    db_session, _ = _get_db_session_and_user(request, session)
-    if not db_session.totp_verified:
-        raise HTTPException(status_code=403, detail="Two-step verification pending")
+    starts as a browser-session one, and this turns it into a month-long one (or leaves it).
+    Requires a recent proof of identity (`current_recent_session`) so a stolen 12-hour session
+    cannot later extend itself to 30 days."""
+    db_session, _ = pair
     response = JSONResponse({"remember": db_session.remember})
     if db_session.client_type != "web":
         return response
-    db_session.remember = bool(body.get("remember", False))
+    db_session.remember = bool(body.remember)
     db_session.expires_at = datetime.now(timezone.utc) + session_duration_for(db_session.client_type, db_session.remember)
     session.add(db_session)
     session.commit()

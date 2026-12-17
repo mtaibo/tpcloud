@@ -1,17 +1,25 @@
 import base64
 from datetime import datetime, timezone
 
-import bcrypt
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session as DBSession, select
 
 from database import get_session
-from dependencies import require_login, require_recent_auth
+from dependencies import current_recent_session, require_login, require_recent_auth
 from config import ORIGINS, RP_ID, RP_NAME, passkey_address_for, rp_id_for
 from models import LoginEvent, PasskeyCredential, Session as SessionModel, User
-from security import ExpiringDict, hash_token, session_token, user_failures
-from sessions import session_json
+from security import (
+    ExpiringDict,
+    hash_password,
+    hash_token,
+    session_token,
+    user_failures,
+    validate_new_password,
+    verify_password,
+)
+from sessions import rotate_token, session_json
 from utils import LANGUAGES, device_for_request, iso, record_event, say
 import webauthn
 from webauthn.helpers import options_to_json
@@ -155,32 +163,39 @@ def update_profile(
 def change_password(
     body: dict,
     request: Request,
-    user: User = Depends(require_recent_auth),
+    pair: tuple[SessionModel, User] = Depends(current_recent_session),
     session: DBSession = Depends(get_session),
 ):
-    new_password = str(body.get("new_password", "")).strip()
-    if not new_password or len(new_password) < 12:
-        raise HTTPException(status_code=400, detail=say(user, "The password must be at least 12 characters long", "La contraseña debe tener al menos 12 caracteres"))
+    db_session, user = pair
+    raw_new = body.get("new_password")
+    if not isinstance(raw_new, str):
+        raw_new = ""
+    new_password = validate_new_password(raw_new, user)
 
     if user.password_hash:
         user_key = f"user:{user.id}"
         user_failures.check(user_key)
-        current_password = str(body.get("current_password", ""))
-        if not bcrypt.checkpw(current_password.encode(), user.password_hash.encode()):
+        raw_current = body.get("current_password")
+        current_password = raw_current if isinstance(raw_current, str) else ""
+        if not verify_password(current_password, user.password_hash):
             user_failures.fail(user_key)
             raise HTTPException(status_code=401, detail=say(user, "The current password is incorrect", "Contraseña actual incorrecta"))
+        user_failures.reset(user_key)
 
     db_user = session.get(User, user.id)
-    db_user.password_hash = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt()).decode()
+    db_user.password_hash = hash_password(new_password)
     session.add(db_user)
     # Whoever knew the old password is signed out everywhere except here.
-    current = hash_token(session_token(request) or "")
+    current = db_session.session_id
     for s in session.exec(select(SessionModel).where(SessionModel.user_id == user.id)).all():
         if s.session_id != current:
             session.delete(s)
     session.commit()
+    record_event(request, user.id, "password_changed", "password")
 
-    return {"status": "Contraseña actualizada"}
+    response = JSONResponse({"status": "Contraseña actualizada"})
+    rotate_token(session, request, response, db_session)
+    return response
 
 
 @router.delete("/passkey/{credential_id}")
@@ -210,8 +225,13 @@ def delete_passkey(
 
 
 @router.post("/passkey/add/begin")
-def add_passkey_begin(request: Request, user: User = Depends(require_recent_auth), session: DBSession = Depends(get_session)):
+def add_passkey_begin(
+    request: Request,
+    pair: tuple[SessionModel, User] = Depends(current_recent_session),
+    session: DBSession = Depends(get_session),
+):
     """A new passkey for the address this page is on (see config.rp_id_for)."""
+    db_session, user = pair
     rp_id = rp_id_for(request.headers.get("host", ""))
     existing = [c for c in session.exec(select(PasskeyCredential).where(PasskeyCredential.user_id == user.id)).all() if (c.rp_id or RP_ID) == rp_id]
     options = webauthn.generate_registration_options(
@@ -227,7 +247,7 @@ def add_passkey_begin(request: Request, user: User = Depends(require_recent_auth
         ),
         exclude_credentials=[PublicKeyCredentialDescriptor(id=b64url_decode(c.credential_id)) for c in existing],
     )
-    _pending_add_challenges.set(user.id, (options.challenge, rp_id))
+    _pending_add_challenges.set(db_session.id, (options.challenge, rp_id))
     return Response(content=options_to_json(options), media_type="application/json")
 
 
@@ -235,10 +255,11 @@ def add_passkey_begin(request: Request, user: User = Depends(require_recent_auth
 def add_passkey_complete(
     request_body: dict,
     request: Request,
-    user: User = Depends(require_recent_auth),
+    pair: tuple[SessionModel, User] = Depends(current_recent_session),
     session: DBSession = Depends(get_session),
 ):
-    pending = _pending_add_challenges.pop(user.id)
+    db_session, user = pair
+    pending = _pending_add_challenges.pop(db_session.id)
     challenge, rp_id = pending if pending else (None, None)
     if not challenge:
         raise HTTPException(status_code=400, detail=say(user, "No passkey is being added", "No hay registro pendiente"))
@@ -249,6 +270,7 @@ def add_passkey_complete(
             expected_challenge=challenge,
             expected_rp_id=rp_id,
             expected_origin=ORIGINS,
+            require_user_verification=True,
         )
     except Exception:
         raise HTTPException(status_code=400, detail=say(user, "The passkey couldn't be verified", "Verificación fallida"))
@@ -262,7 +284,14 @@ def add_passkey_complete(
         rp_id=None if rp_id == RP_ID else rp_id,
     )
     session.add(credential)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=say(user, "This passkey is already registered", "Esta passkey ya está registrada"),
+        )
     record_event(request, user.id, "passkey_added", "passkey", credential.device_name)
 
     return {"status": "passkey añadida"}

@@ -127,11 +127,26 @@ const totpBusy = ref(false)
 const totpError = ref('')
 
 async function openTotpSheet() {
+  if (profile.value.totp_enabled) {
+    const ok = await confirmDestructive(
+      t('Turn off two-step verification?', '¿Desactivar la verificación en dos pasos?'),
+      t('Password sign-ins will require setting up two-step verification again. You can only turn it off if your account has a passkey.', 'Si vuelves a entrar con contraseña tendrás que activarla de nuevo. Solo puedes desactivarla si tu cuenta tiene una passkey.'),
+      t('Turn off', 'Desactivar'),
+    )
+    if (!ok) return
+    try {
+      await api('/auth/account/totp', { method: 'DELETE' })
+      await store.reload()
+      toast(t('Two-step verification turned off', 'Verificación en dos pasos desactivada'))
+    } catch (e) {
+      toast(e.message, 'warning')
+    }
+    return
+  }
   totpCode.value = ''
   totpError.value = ''
   totpSetup.value = null
   totpSheet.value = true
-  if (profile.value.totp_enabled) return
   try {
     const data = await api('/auth/account/totp/setup/begin', { method: 'POST' })
     totpSetup.value = { ...data, qr: await QRCode.toDataURL(data.otpauth_uri, { margin: 1, width: 360 }) }
@@ -145,14 +160,13 @@ async function confirmTotp() {
   totpBusy.value = true
   totpError.value = ''
   try {
-    const enabling = !profile.value.totp_enabled
-    await api(enabling ? '/auth/account/totp/setup/complete' : '/auth/account/totp', {
-      method: enabling ? 'POST' : 'DELETE',
+    await api('/auth/account/totp/setup/complete', {
+      method: 'POST',
       body: { code: totpCode.value },
     })
     await store.reload()
     totpSheet.value = false
-    toast(enabling ? t('Two-step verification turned on', 'Verificación en dos pasos activada') : t('Two-step verification turned off', 'Verificación en dos pasos desactivada'))
+    toast(t('Two-step verification turned on', 'Verificación en dos pasos activada'))
   } catch (e) {
     totpError.value = e.message
     totpCode.value = ''

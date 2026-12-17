@@ -11,12 +11,10 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-import bcrypt
 from sqlmodel import Session as DBSession, select
 from database import engine, init_db
 from models import User
-
-MIN_PASSWORD = 12
+from security import MAX_PASSWORD_BYTES, MIN_PASSWORD_LENGTH, hash_password
 
 
 def list_users() -> None:
@@ -35,15 +33,17 @@ def add_user(email: str, admin: bool) -> None:
     password = os.environ.get("NEW_PASSWORD", "")
     if "@" not in email:
         sys.exit("That doesn't look like an email.")
-    if len(password) < MIN_PASSWORD:
-        sys.exit(f"The password needs {MIN_PASSWORD} characters or more.")
+    if len(password) < MIN_PASSWORD_LENGTH:
+        sys.exit(f"The password needs {MIN_PASSWORD_LENGTH} characters or more.")
+    if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        sys.exit(f"The password can be at most {MAX_PASSWORD_BYTES} bytes long.")
     with DBSession(engine) as session:
         if session.exec(select(User).where(User.email == email)).first():
             sys.exit(f"{email} already has an account.")
         session.add(User(
             email=email,
             display_name=email.split("@")[0],
-            password_hash=bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode(),
+            password_hash=hash_password(password),
             is_admin=admin,
         ))
         session.commit()
