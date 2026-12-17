@@ -43,6 +43,19 @@ def init_db():
             except Exception:
                 pass
         _hash_plain_session_tokens(conn)
+        _seal_plain_totp_secrets(conn)
+
+
+def _seal_plain_totp_secrets(conn) -> None:
+    """Two-step verification secrets stored before they were encrypted: encrypted now."""
+    from secrets_box import is_sealed, seal
+
+    rows = conn.execute(text("SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL")).fetchall()
+    plain = [(row_id, secret) for row_id, secret in rows if not is_sealed(secret)]
+    for row_id, secret in plain:
+        conn.execute(text("UPDATE users SET totp_secret = :s WHERE id = :id"), {"s": seal(secret), "id": row_id})
+    if plain:
+        conn.commit()
 
 
 def _hash_plain_session_tokens(conn) -> None:

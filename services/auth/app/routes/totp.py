@@ -7,6 +7,7 @@ from dependencies import require_login, require_recent_auth
 from config import RP_NAME
 from models import User
 from security import user_failures, verify_totp
+from secrets_box import seal
 from utils import record_event, say
 
 router = APIRouter(prefix="/auth/account/totp")
@@ -45,7 +46,7 @@ def totp_setup_complete(
         raise HTTPException(status_code=401, detail=say(user, "Incorrect code", "Código incorrecto"))
 
     db_user = session.get(User, user.id)
-    db_user.totp_secret = secret
+    db_user.totp_secret = seal(secret)
     session.add(db_user)
     session.commit()
     del _pending_totp_secrets[user.id]

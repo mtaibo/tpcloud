@@ -400,6 +400,9 @@ enum UsersAction {
     Remove { email: String },
     /// Make an account an admin, or stop it being one.
     Admin { email: String },
+    /// Remove an account's two-step verification: it sets it up again at its next password sign-in
+    /// (a lost authenticator, or a restore without its keys). On the server only.
+    ResetTotp { email: String },
 }
 
 fn main() {
@@ -500,6 +503,7 @@ fn run() -> Result<()> {
             Some(UsersAction::Add { email, admin }) => client::UsersRemote::Add { email, admin },
             Some(UsersAction::Remove { email }) => client::UsersRemote::Remove { email },
             Some(UsersAction::Admin { email }) => client::UsersRemote::Admin { email },
+            Some(UsersAction::ResetTotp { .. }) => anyhow::bail!("two-step verification is reset on the server itself: `sudo tpcloud users reset-totp <email>` there"),
         }),
         #[cfg(feature = "host")]
         Some(Command::Users { action }) => match action {
@@ -508,6 +512,10 @@ fn run() -> Result<()> {
                 install::require_root("Adding accounts")?;
                 let password = ui::secret("Password for the new account (12 characters or more)")?;
                 users::add(&email, &password, admin)
+            }
+            Some(UsersAction::ResetTotp { email }) => {
+                install::require_root("Resetting two-step verification")?;
+                users::reset_totp(&email)
             }
             Some(_) => anyhow::bail!("removing accounts and changing roles is done signed in: `tpcloud login`, then again"),
         },

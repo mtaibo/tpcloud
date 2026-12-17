@@ -10,6 +10,7 @@ from config import RP_NAME
 from database import get_session
 from models import Session as SessionModel, User
 from security import ip_failures, login_failures, session_token, user_failures, verify_totp
+from secrets_box import seal
 from sessions import complete_totp, find_session, start_session
 from utils import as_utc, get_client_ip, record_event
 
@@ -107,7 +108,7 @@ def enroll_complete(body: dict, request: Request, session: DBSession = Depends(g
         raise HTTPException(status_code=401, detail="Incorrect code.")
     user_failures.reset(user_key)
     _enroll_secrets.pop(db_session.id, None)
-    user.totp_secret = secret
+    user.totp_secret = seal(secret)
     session.add(user)
     session.commit()
     response = JSONResponse({"status": "ok"})

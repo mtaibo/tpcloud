@@ -71,7 +71,8 @@ def test_password_without_totp_must_enrol_before_signing_in():
     assert r.status_code == 200, r.text
     assert c.get("/auth/passkey/me").status_code == 200
     with DBSession(engine) as db:
-        assert db.exec(select(User).where(User.email == email)).first().totp_secret == secret
+        from secrets_box import unseal
+        assert unseal(db.exec(select(User).where(User.email == email)).first().totp_secret) == secret
 
 
 def test_enrolment_is_only_for_accounts_without_totp(owner):
@@ -274,3 +275,41 @@ def test_native_sign_in_keeps_its_token_through_totp(owner):
     bearer = {**native, "Authorization": f"Bearer {token}"}
     assert app.post("/auth/password/totp/verify", json={"code": next_code(secret)}, headers=bearer).status_code == 200
     assert app.get("/auth/passkey/me", headers=bearer).status_code == 200
+
+
+# ── M8: two-step verification secrets are encrypted at rest ──
+
+def test_totp_secret_is_encrypted_and_plain_ones_are_migrated():
+    import os
+    import stat
+    from secrets_box import unseal
+    email = _email()
+    with DBSession(engine) as db:
+        db.add(User(email=email, display_name="p", password_hash=None, totp_secret="JBSWY3DPEHPK3PXP"))
+        db.commit()
+    init_db()
+    with DBSession(engine) as db:
+        stored = db.exec(select(User).where(User.email == email)).first().totp_secret
+    assert stored.startswith("fernet:") and "JBSWY3DPEHPK3PXP" not in stored
+    assert unseal(stored) == "JBSWY3DPEHPK3PXP"
+    key = os.environ["TPCLOUD_TOTP_KEY_FILE"]
+    assert stat.S_IMODE(os.stat(key).st_mode) == 0o600
+
+
+def test_enrolled_secret_is_stored_encrypted():
+    email = _email()
+    make_user(email)
+    c = client()
+    c.post("/auth/password/login", json={"email": email, "password": PASSWORD})
+    secret = c.post("/auth/password/totp/enroll/begin").json()["secret"]
+    c.post("/auth/password/totp/enroll/complete", json={"code": pyotp.TOTP(secret).now()})
+    with DBSession(engine) as db:
+        stored = db.exec(select(User).where(User.email == email)).first().totp_secret
+    assert stored.startswith("fernet:") and secret not in stored
+
+
+def test_a_secret_this_key_cant_open_accepts_no_code():
+    from security import verify_totp
+    from cryptography.fernet import Fernet
+    other = "fernet:" + Fernet(Fernet.generate_key()).encrypt(b"JBSWY3DPEHPK3PXP").decode()
+    assert not verify_totp(other, pyotp.TOTP("JBSWY3DPEHPK3PXP").now(), 999999)

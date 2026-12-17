@@ -216,7 +216,13 @@ _last_totp_step: dict[int, int] = {}
 
 def verify_totp(secret: str, code: str, user_id: int) -> bool:
     """A code from the current 30 s step or the one either side of it, each usable only once per
-    user, so a code seen over someone's shoulder can't be replayed while it's still valid."""
+    user, so a code seen over someone's shoulder can't be replayed while it's still valid. `secret`
+    as stored (encrypted, see secrets_box) or a fresh one being set up."""
+    from secrets_box import unseal
+
+    secret = unseal(secret)
+    if not secret:
+        return False
     code = code.strip()
     if not (len(code) == 6 and code.isdigit()):
         return False

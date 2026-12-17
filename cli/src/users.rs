@@ -18,6 +18,7 @@ fn python(script: &str, args: &[&str], extra_env: &[(&str, &str)]) -> Result<Out
         .env("PYTHONPATH", format!("{}:{}", rt.join("py/auth").display(), code.display()))
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("DATABASE_URL", format!("sqlite:///{}", db.display()))
+        .env("TPCLOUD_TOTP_KEY_FILE", paths::state_dir().join("keys/auth/totp.key"))
         .env("TPCLOUD_URL", "http://localhost");
     for (k, v) in extra_env {
         cmd.env(k, v);
@@ -26,6 +27,10 @@ fn python(script: &str, args: &[&str], extra_env: &[(&str, &str)]) -> Result<Out
     if unsafe { libc::geteuid() } == 0 {
         if let Some(owner) = crate::harden::service_ids() {
             crate::harden::chown_tree(db.parent().unwrap(), owner);
+            // The key auth encrypts two-step verification secrets with (made by the first one to need it).
+            let keys = paths::state_dir().join("keys/auth");
+            let _ = std::fs::create_dir_all(&keys);
+            crate::harden::chown_tree(&keys, owner);
             unsafe {
                 use std::os::unix::process::CommandExt;
                 cmd.pre_exec(move || crate::harden::drop_to(owner));
@@ -71,6 +76,15 @@ pub fn add(email: &str, password: &str, admin: bool) -> Result<()> {
         args.push("--admin");
     }
     let out = python("manage.py", &args, &[("NEW_PASSWORD", password)])?;
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    ui::done(String::from_utf8_lossy(&out.stdout).trim());
+    Ok(())
+}
+
+pub fn reset_totp(email: &str) -> Result<()> {
+    let out = python("manage.py", &["reset-totp", email], &[])?;
     if !out.status.success() {
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }

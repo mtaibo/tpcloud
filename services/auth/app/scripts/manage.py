@@ -3,6 +3,7 @@ the server, so no session is involved.
 
     python scripts/manage.py list                       one JSON object per line
     NEW_PASSWORD=... python scripts/manage.py add <email> [--admin]
+    python scripts/manage.py reset-totp <email>     two-step verification set up again at next sign-in
 """
 import json
 import os
@@ -49,6 +50,19 @@ def add_user(email: str, admin: bool) -> None:
     print(f"{email} can sign in now{' (admin)' if admin else ''}.")
 
 
+def reset_totp(email: str) -> None:
+    email = email.strip().lower()
+    with DBSession(engine) as session:
+        user = session.exec(select(User).where(User.email == email)).first()
+        if not user:
+            sys.exit(f"There's no account {email}")
+        user.totp_secret = None
+        session.add(user)
+        # Whoever is signed in keeps going; a password sign-in now sets up a new code first.
+        session.commit()
+        print(f"Two-step verification removed from {email}: it's set up again at the next password sign-in")
+
+
 if __name__ == "__main__":
     init_db()
     args = sys.argv[1:]
@@ -56,5 +70,7 @@ if __name__ == "__main__":
         list_users()
     elif args[:1] == ["add"] and len(args) >= 2:
         add_user(args[1], "--admin" in args[2:])
+    elif args[:1] == ["reset-totp"] and len(args) == 2:
+        reset_totp(args[1])
     else:
         sys.exit(__doc__)

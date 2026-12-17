@@ -92,6 +92,12 @@ pub fn secure_state() {
     set(&state.join("data/store"), 0o700, root);
     set(&state.join("data/auth"), 0o700, svc);
     chown_tree(&state.join("data/auth"), svc);
+    // Keys of what the databases keep encrypted, apart from them (backups too, see backup.rs):
+    // auth's own, made by auth the first time.
+    std::fs::create_dir_all(state.join("keys/auth")).ok();
+    set(&state.join("keys"), 0o711, root);
+    set(&state.join("keys/auth"), 0o700, svc);
+    chown_tree(&state.join("keys/auth"), svc);
     // Brain: every account's notes, in the clear like the rest for now; the service user's only.
     set(&state.join("data/brain"), 0o700, svc);
     chown_tree(&state.join("data/brain"), svc);

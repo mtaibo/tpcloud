@@ -175,6 +175,8 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         env.entry(k.clone()).or_insert_with(|| v.clone());
     }
     env.insert("DATABASE_URL".into(), format!("sqlite:///{}", state.join("data/auth/tpauth.db").display()));
+    // Two-step verification secrets are encrypted with this, kept out of the database's folder.
+    env.insert("TPCLOUD_TOTP_KEY_FILE".into(), state.join("keys/auth/totp.key").display().to_string());
     env.insert("TPCLOUD_VERSION".into(), env!("CARGO_PKG_VERSION").into());
     // Where the host's update state and admins' requests live (the Server screen).
     env.insert("TPCLOUD_STATE_DIR".into(), state.display().to_string());

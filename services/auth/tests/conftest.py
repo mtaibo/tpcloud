@@ -10,6 +10,7 @@ _tmp = tempfile.mkdtemp(prefix="tpcloud-auth-tests-")
 os.environ["TPCLOUD_URL"] = "https://cloud.test"
 os.environ["TPCLOUD_ADDRESSES"] = "https://cloud.local"
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/tpauth.db"
+os.environ["TPCLOUD_TOTP_KEY_FILE"] = f"{_tmp}/keys/totp.key"
 os.environ.pop("TPCLOUD_GEOIP", None)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 
@@ -23,6 +24,7 @@ import main  # noqa: E402
 import security  # noqa: E402
 from database import engine, init_db  # noqa: E402
 from models import User  # noqa: E402
+from secrets_box import seal  # noqa: E402
 
 PASSWORD = "correct horse battery staple"
 init_db()
@@ -44,7 +46,7 @@ def make_user(email: str, *, totp: bool = False, admin: bool = False) -> tuple[U
             email=email,
             display_name=email.split("@")[0],
             password_hash=bcrypt.hashpw(PASSWORD.encode(), bcrypt.gensalt(4)).decode(),
-            totp_secret=secret,
+            totp_secret=seal(secret) if secret else None,
             is_admin=admin,
         )
         db.add(user)

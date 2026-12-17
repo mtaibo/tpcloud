@@ -17,8 +17,37 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// In every copy, so `restore` only ever takes a folder that really is one.
 const MANIFEST: &str = "TPCLOUD-BACKUP";
 
-/// Never copied: what's made again (logs, the supervisor's state, thumbnails and previews).
-const SKIP: [&str; 4] = ["logs", "run", "data/store/media", "data/store/thumbs"];
+/// Never copied: what's made again (logs, the supervisor's state, thumbnails and previews), and the
+/// keys, which go beside the copies instead (KEYS).
+const SKIP: [&str; 5] = ["logs", "run", "data/store/media", "data/store/thumbs", "keys"];
+
+/// The keys that open what the databases keep encrypted (two-step verification secrets): kept in
+/// one folder of their own next to the dated copies, never inside one, so a copy taken somewhere on
+/// its own (a dated folder sent elsewhere, synced, lost) carries no usable secret. `restore` puts
+/// them back from the folder beside the copy it restores.
+const KEYS: &str = "keys";
+
+/// The state's keys into `root/keys`, replacing what was there (a key never changes once made, so
+/// the newest is right for every copy).
+fn save_keys(root: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let from = paths::state_dir().join(KEYS);
+    if !from.is_dir() {
+        return Ok(());
+    }
+    let tmp = root.join(".keys.partial");
+    if tmp.exists() {
+        std::fs::remove_dir_all(&tmp)?;
+    }
+    copy_all(&from, &tmp)?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700))?;
+    let done = root.join(KEYS);
+    if done.exists() {
+        std::fs::remove_dir_all(&done)?;
+    }
+    std::fs::rename(&tmp, &done).with_context(|| format!("saving the keys in {}", done.display()))?;
+    Ok(())
+}
 
 pub fn dir() -> Option<PathBuf> {
     envfile::get(&paths::env_file(), "TPCLOUD_BACKUP_DIR").filter(|d| !d.is_empty()).map(PathBuf::from)
@@ -136,6 +165,17 @@ fn mirror(copy: &Path, root: &Path) -> Result<PathBuf> {
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
     let name = copy.file_name().context("a backup without a name")?;
     let done = root.join(name);
+    if let Some(keys) = copy.parent().map(|p| p.join(KEYS)).filter(|k| k.is_dir()) {
+        let tmp = root.join(".keys.partial");
+        if tmp.exists() {
+            std::fs::remove_dir_all(&tmp)?;
+        }
+        copy_all(&keys, &tmp)?;
+        if root.join(KEYS).exists() {
+            std::fs::remove_dir_all(root.join(KEYS))?;
+        }
+        std::fs::rename(&tmp, root.join(KEYS))?;
+    }
     if done.exists() {
         return Ok(done);
     }
@@ -225,6 +265,7 @@ fn make_locked(root: &Path) -> Result<PathBuf> {
     )?;
     let done = root.join(&name);
     std::fs::rename(&tmp, &done)?;
+    save_keys(root)?;
     prune(root)?;
     Ok(done)
 }
@@ -404,7 +445,15 @@ pub fn restore(copy: &Path) -> Result<()> {
         crate::platform::service::stop()?;
     }
     ui::step(&format!("Restoring {}", copy.display()));
-    let result = put_back(copy, Path::new(""), &state);
+    let keys = copy.parent().map(|p| p.join(KEYS)).filter(|k| k.is_dir());
+    let result = put_back(copy, Path::new(""), &state).and_then(|_| match &keys {
+        Some(k) => put_back(k, Path::new(""), &state.join(KEYS)),
+        None => {
+            ui::warn("This copy has no keys beside it: two-step verification will have to be set up again.");
+            Ok(())
+        }
+    });
+    crate::harden::secure_state();
     if was_running {
         ui::step("Starting TPCloud");
         crate::platform::service::start_once()?;
@@ -461,7 +510,7 @@ pub fn human(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_sqlite, list, mirror, MANIFEST};
+    use super::{copy_tree, is_sqlite, list, mirror, KEYS, MANIFEST};
 
     #[test]
     fn copies_a_backup_whole_into_the_second_folder_and_keeps_the_last_ones() {
@@ -504,5 +553,30 @@ mod tests {
         assert!(!is_sqlite(&mosquitto));
         assert!(!is_sqlite(&short));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keys_stay_out_of_the_dated_copies_and_follow_them_beside() {
+        let base = std::env::temp_dir().join(format!("tpcloud-keys-test-{}", std::process::id()));
+        let state = base.join("state");
+        std::fs::create_dir_all(state.join("keys/auth")).unwrap();
+        std::fs::create_dir_all(state.join("data/auth")).unwrap();
+        std::fs::write(state.join("keys/auth/totp.key"), "secret-key").unwrap();
+        std::fs::write(state.join("data/auth/notes.txt"), "x").unwrap();
+        let copy = base.join("first/2026-12-17_0300");
+        let mut dbs = Vec::new();
+        copy_tree(&state, std::path::Path::new(""), &copy, None, &mut dbs).unwrap();
+        assert!(copy.join("data/auth/notes.txt").exists());
+        assert!(!copy.join(KEYS).exists(), "a dated copy must never hold the keys");
+        // Beside the copies, the keys go with them to the second folder.
+        std::fs::create_dir_all(base.join("first").join(KEYS).join("auth")).unwrap();
+        std::fs::write(base.join("first").join(KEYS).join("auth/totp.key"), "secret-key").unwrap();
+        std::fs::write(copy.join(MANIFEST), "TPCloud test\n").unwrap();
+        let second = base.join("second");
+        let mirrored = mirror(&copy, &second).unwrap();
+        assert_eq!(std::fs::read_to_string(second.join(KEYS).join("auth/totp.key")).unwrap(), "secret-key");
+        assert!(!mirrored.join(KEYS).exists());
+        assert_eq!(list(&second), vec![mirrored]);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
