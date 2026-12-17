@@ -558,11 +558,23 @@ class Repos:
             rows = self.db.execute("select * from repo_sources where owner = ? order by name", (owner,)).fetchall()
         return [RepoInfo(r["name"], r["url"], r["head"], r["branch"], r["last_fetch"], r["last_error"]) for r in rows]
 
+    def _local_allowed(self, url: str) -> bool:
+        """A repo on this machine, but never inside Brain's own data (every account's vault and
+        mirrors live there, under the same system user: one account would read another's brain) nor
+        TPCloud's state (databases, keys)."""
+        target = Path(url).resolve()
+        forbidden = [self.root.parent.resolve()]
+        if os.getenv("TPCLOUD_STATE_DIR"):
+            forbidden.append(Path(os.environ["TPCLOUD_STATE_DIR"]).resolve())
+        return not any(target == f or target.is_relative_to(f) for f in forbidden)
+
     def add(self, owner: str, name: str, url: str | None = None) -> None:
         _safe(name)
         url = url or f"https://github.com/{name}.git"
         if not url.startswith(("https://", "/")):
             raise SourceError("Only https (or local) repos.")
+        if url.startswith("/") and not self._local_allowed(url):
+            raise SourceError("That folder holds TPCloud's own data: not a repo to read.")
         with self.lock:
             self.db.execute("insert or ignore into repo_sources (owner, name, url, added) values (?,?,?,?)",
                             (owner, name, url, time.time()))
@@ -588,7 +600,10 @@ class Repos:
             if not r:
                 return
             url = r["url"]
-            token = self.token(owner) if url.startswith("https://") else None
+            if url.startswith("/") and not self._local_allowed(url):
+                raise SourceError("That folder holds TPCloud's own data: not a repo to read.")
+            # The GitHub token only ever goes to GitHub.
+            token = self.token(owner) if url.startswith("https://github.com/") else None
             auth = {"username": "x-access-token", "password": token} if token else {}
             path = self._path(owner, name)
             err = None

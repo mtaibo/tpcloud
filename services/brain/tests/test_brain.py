@@ -3519,3 +3519,14 @@ def test_lasting_access_needs_a_recent_sign_in(client):
 def test_a_home_route_token_never_opens_the_brain(client):
     assert client.get("/api/tree", headers={"cookie": "session=ok", "x-test-home": "1"}).status_code == 401
     assert client.get("/api/tree", headers={"cookie": "session=ok"}).status_code == 200
+
+
+def test_a_repo_cant_point_into_brains_own_data(client, tmp_path):
+    """Every account's vault lives under the same folder, read by the same system user: a "local
+    repo" there would let one account read another's brain."""
+    owner = {"cookie": "session=ok"}
+    vault_like = tmp_path / "data" / "users" / "someone@example.com" / "vault"
+    r = client.post("/api/sources/repos", headers=owner, json={"name": "x/y", "url": str(vault_like)})
+    assert r.status_code in (400, 422), r.text
+    r = client.post("/api/sources/repos", headers=owner, json={"name": "x/z", "url": str(tmp_path / "data" / ".." / "data")})
+    assert r.status_code in (400, 422), r.text
