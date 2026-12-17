@@ -49,10 +49,19 @@ async function viaHome(request, url) {
     }
     // Handed over as this address's own answer: the pages' policy only lets them read answers
     // from their own address, and checks where an answer came from, not only where it was asked.
+    // Security headers MUST survive this hop (especially Store's sandbox CSP on /view and /preview),
+    // otherwise an uploaded HTML/SVG viewed at home would run scripts on this main origin.
     const headers = new Headers()
-    for (const name of ['Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges', 'Content-Disposition', 'Cache-Control', 'ETag', 'Last-Modified']) {
+    for (const name of ['Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges', 'Content-Disposition', 'Cache-Control', 'ETag', 'Last-Modified', 'Content-Security-Policy', 'X-Content-Type-Options']) {
       const value = response.headers.get(name)
       if (value) headers.set(name, value)
+    }
+    headers.set('X-Content-Type-Options', 'nosniff')
+    if (/^\/store\/api\/files\/(view|preview)$/.test(url.pathname)) {
+      const ct = (headers.get('Content-Type') || '').toLowerCase()
+      if (!ct.startsWith('application/pdf') && !headers.has('Content-Security-Policy')) {
+        headers.set('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'unsafe-inline'")
+      }
     }
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
   } catch {

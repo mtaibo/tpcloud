@@ -116,7 +116,14 @@ onMounted(async () => {
     if (await trusted()) {
       location.replace(`https://${location.host}/auth/handoff/start?to=${encodeURIComponent(to)}&nonce=${encodeURIComponent(nonce)}`)
     } else if (/^https:\/\/[^/]+$/.test(to)) {
-      location.replace(`${to}/login?handoff=none`)
+      // Only ever redirect back to one of this network's own addresses (no open redirect).
+      try {
+        const card = await (await fetch('/auth/network', { cache: 'no-store' })).json()
+        const targetOrigin = new URL(to).origin
+        if (card?.addresses?.some(a => new URL(a.url).origin === targetOrigin)) {
+          location.replace(`${targetOrigin}/login?handoff=none`)
+        }
+      } catch { /* refuse unknown target */ }
     }
     return
   }

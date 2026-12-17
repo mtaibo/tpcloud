@@ -44,9 +44,10 @@ async function decide(yes) {
   try {
     const allow = [...chosen].filter(b => b !== 'manual').map(b => `${b}/**`)
     for (const line of extra.value.split(/[\n,]/).map(s => s.trim()).filter(Boolean)) allow.push(line)
+    const rid = encodeURIComponent(route.query.r || '')
     const r = yes
-      ? await send('POST', `/oauth/requests/${route.query.r}/approve`, { allow, ceiling: form.ceiling, write: form.write, system: form.system })
-      : await send('POST', `/oauth/requests/${route.query.r}/deny`)
+      ? await send('POST', `/oauth/requests/${rid}/approve`, { allow, ceiling: form.ceiling, write: form.write, system: form.system })
+      : await send('POST', `/oauth/requests/${rid}/deny`)
     window.location.href = r.redirect
   } catch (e) {
     error.value = e.message
