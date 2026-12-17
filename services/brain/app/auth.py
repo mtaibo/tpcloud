@@ -9,7 +9,8 @@ AUTH_SERVICE_URL = os.getenv("AUTH_SERVICE_URL", "http://auth:8000")
 
 _client = httpx.AsyncClient()
 _cache: dict[str, tuple[dict, float]] = {}
-_CACHE_TTL = 30.0
+# Short: a session signed out or revoked stops working here within seconds.
+_CACHE_TTL = 5.0
 _in_flight: dict[str, asyncio.Future] = {}
 
 

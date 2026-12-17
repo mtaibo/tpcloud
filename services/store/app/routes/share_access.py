@@ -84,6 +84,21 @@ def _share_resolve(share: ShareLink, subpath: str) -> Path:
     return resolve_path(share_root, subpath)
 
 
+def _require_not_root(share: ShareLink, item: Path) -> None:
+    """Whoever has an editable link changes what's inside the shared folder, never the folder
+    itself: deleting or renaming it would take the owner's whole folder with it."""
+    if item.resolve() == _share_resolve(share, "").resolve():
+        raise HTTPException(403, "The shared folder itself can't be changed")
+
+
+def drop_share_sessions(db: Session, token: str) -> None:
+    """Signs out everyone who opened a password-protected link (its password changed or it's gone)."""
+    for sess in db.exec(select(ShareSession).where(ShareSession.share_token == token)).all():
+        db.delete(sess)
+    for ft in db.exec(select(ShareFileToken).where(ShareFileToken.share_token == token)).all():
+        db.delete(ft)
+
+
 def _share_is_file(share: ShareLink) -> bool:
     try:
         return _share_resolve(share, "").is_file()
@@ -163,6 +178,7 @@ def authenticate_share(token: str, body: AuthBody, request: Request, db: Session
     share = _get_share(token, db)
     if not share.password_hash:
         raise HTTPException(400, "Share has no password")
+    # Set by the gateway for every request (a client's own X-Real-IP never gets through it).
     ip = request.headers.get("X-Real-IP") or (request.client.host if request.client else "?")
     keys = {"ip": f"ip:{ip}", "share": f"share:{token}"}
     now = time.time()
@@ -569,6 +585,7 @@ def rename_item(
 
     if not item.exists():
         raise HTTPException(404, "Not found")
+    _require_not_root(share, item)
     new_name = Path(body.new_name).name
     if not new_name:
         raise HTTPException(400, "Invalid name")
@@ -596,6 +613,7 @@ def delete_item(
 
     if not item.exists():
         raise HTTPException(404, "Not found")
+    _require_not_root(share, item)
     if item.is_file() or item.is_symlink():
         item.unlink()
     else:

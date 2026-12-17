@@ -31,6 +31,7 @@ from app.utils import (
     get_base as _base,
     resolve_path as _resolve,
     check_access as _check_access,
+    protected_root,
     list_directory_entries as _list_entries,
     guess_media_type as _guess_media_type,
     inline_response,
@@ -401,6 +402,10 @@ async def upload_files(
     return {"uploaded": uploaded}
 
 
+# The apps send 8–16 MB chunks; anything far bigger is refused before it's read.
+MAX_CHUNK = 64 * 1024 * 1024
+
+
 def _write_chunk_at_offset(part_file: Path, offset: int, data: bytes) -> None:
     # "r+b" requires the file to already exist; create it empty first if this is chunk 0 (or any
     # chunk arriving before chunk 0, since chunks may arrive out of order over parallel connections).
@@ -438,8 +443,13 @@ async def upload_chunk(
     safe_name = Path(filename).name
     if not safe_name:
         raise HTTPException(400, "Invalid filename")
-    if chunk_index < 0 or chunk_index >= total_chunks or chunk_size <= 0:
+    if chunk_index < 0 or chunk_index >= total_chunks or chunk_size <= 0 or chunk_size > MAX_CHUNK:
         raise HTTPException(400, "Invalid chunk parameters")
+    # An upload is its owner's: another account naming the same id (a photo's checksum, say) mustn't
+    # add chunks to it or mark it done.
+    existing = db.get(PendingUpload, upload_id)
+    if existing is not None and existing.owner_email != user["email"]:
+        raise HTTPException(409, "That upload id is in use")
 
     dest = (dir_path / safe_name).resolve()
     if not _inside(dest, dir_path):
@@ -447,7 +457,14 @@ async def upload_chunk(
 
     # Read the request body before taking the lock - streaming it in is the slow part and
     # doesn't need to be serialized against other chunks of the same upload.
-    body = b"".join([chunk async for chunk in request.stream()])
+    parts, received_bytes = [], 0
+    async for piece in request.stream():
+        received_bytes += len(piece)
+        # Never more than the chunk it says it is: nobody can make the server hold gigabytes.
+        if received_bytes > chunk_size:
+            raise HTTPException(413, "Chunk larger than its declared size")
+        parts.append(piece)
+    body = b"".join(parts)
     if len(body) == 0:
         raise HTTPException(400, "Empty chunk")
 
@@ -906,13 +923,8 @@ async def delete_item(
     base = _base(location)
     item_path = _resolve(base, path)
 
-    if item_path == base.resolve():
-        raise HTTPException(400, "Cannot delete root")
-
-    clean = path.lstrip("/")
-    parts = Path(clean).parts if clean else ()
-    if len(parts) == 1 and parts[0] == "shared":
-        raise HTTPException(403, "Cannot delete the shared folder")
+    if protected_root(item_path, base, user["email"]):
+        raise HTTPException(403, "This folder can't be deleted")
 
     if not item_path.exists():
         raise HTTPException(404, "Not found")
@@ -986,6 +998,8 @@ async def rename_item(request: Request, body: RenameBody):
 
     if not item.exists():
         raise HTTPException(404, "Not found")
+    if protected_root(item, base, user["email"]):
+        raise HTTPException(403, "This folder can't be renamed")
 
     new_name = Path(body.new_name).name
     if not new_name:
@@ -1099,6 +1113,8 @@ async def move_item(request: Request, body: MoveBody):
         raise HTTPException(404, "Source not found")
     if not dest_dir.is_dir():
         raise HTTPException(400, "Destination is not a directory")
+    if protected_root(item, base, user["email"]):
+        raise HTTPException(403, "This folder can't be moved")
 
     if item.is_dir() and str(dest_dir).startswith(str(item) + os.sep):
         raise HTTPException(400, "Cannot move a folder into itself")
@@ -1202,6 +1218,9 @@ async def decompress_item(request: Request, body: DecompressBody):
                 member_path = (dest_dir / member).resolve()
                 if not str(member_path).startswith(str(dest_dir) + os.sep) and str(member_path) != str(dest_dir):
                     raise HTTPException(400, "Zip contains unsafe paths")
+            # Never more than the disk has left (a zip bomb would fill it).
+            if sum(m.file_size for m in zf.infolist()) > shutil.disk_usage(dest_dir).free - 1024 * 1024 * 1024:
+                raise HTTPException(507, "Not enough free space to unpack it")
             zf.extractall(dest_dir)
     except zipfile.BadZipFile:
         raise HTTPException(400, "Invalid or corrupted zip file")

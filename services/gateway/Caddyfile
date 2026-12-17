@@ -88,6 +88,9 @@
 	# Only TPCloud's own processes may say who they act for (Brain reading its owner's Store).
 	request_header -X-TPCloud-Internal-Key
 	request_header -X-TPCloud-Internal-User
+	# The client's address as the gateway sees it (see trusted_proxies), for every service: one a
+	# client sent itself never gets through (Store's share-password limits count by it).
+	request_header X-Real-IP {client_ip}
 
 	# No change on behalf of a page from another site, nor from another subdomain of this one
 	# (SameSite=Lax cookies still go with those): a browser says where a request comes from. The

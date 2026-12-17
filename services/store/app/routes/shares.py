@@ -10,7 +10,7 @@ from sqlmodel import Session, select
 from app.auth import get_current_user
 from app.database import get_session
 from app.models import ShareLink
-from app.routes.share_access import _invalidate_share_cache, _share_is_file
+from app.routes.share_access import _invalidate_share_cache, _share_is_file, drop_share_sessions
 from app.utils import PUBLIC_URL, check_access
 
 router = APIRouter(prefix="/api/shares", tags=["shares"])
@@ -120,6 +120,9 @@ async def update_share(
     if not share or share.owner_email != user["email"]:
         raise HTTPException(404, "Share not found")
 
+    if body.clear_password or body.password:
+        # Whoever got in with the old password has to know the new one.
+        drop_share_sessions(db, token)
     if body.clear_password:
         share.password_hash = None
     elif body.password:
@@ -147,6 +150,7 @@ async def delete_share(
     share = db.exec(select(ShareLink).where(ShareLink.token == token)).first()
     if not share or share.owner_email != user["email"]:
         raise HTTPException(404, "Share not found")
+    drop_share_sessions(db, token)
     db.delete(share)
     db.commit()
     _invalidate_share_cache(token)

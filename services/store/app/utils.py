@@ -102,6 +102,23 @@ def check_access(location: str, path: str, email: str, allow_photos: bool = Fals
     raise HTTPException(403, "Access denied")
 
 
+def protected_root(target: Path, base: Path, email: str) -> bool:
+    """Folders that hold other folders' worth of everyone's things: the disk itself, `shared`, `users`,
+    `photos`, and the caller's own `users/<email>` and `photos/<email>`. Their contents can be
+    changed, never the folders themselves: moving `shared` into one's own folder would take
+    everybody's shared files, renaming `users/<me>` could take a future account's place."""
+    root = base.resolve()
+    target = target.resolve()
+    return target in {
+        root,
+        root / "shared",
+        root / "users",
+        root / "photos",
+        root / "users" / email,
+        root / "photos" / email,
+    }
+
+
 def list_directory_entries(dir_path: Path) -> list[dict]:
     try:
         items = sorted(dir_path.iterdir(), key=lambda x: (x.is_file(), x.name.lower()))

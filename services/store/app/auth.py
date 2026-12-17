@@ -15,7 +15,8 @@ INTERNAL_KEY = os.getenv("TPCLOUD_INTERNAL_KEY", "")
 
 _client = httpx.AsyncClient()
 _cache: dict[str, tuple[dict, float]] = {}
-_CACHE_TTL = 30.0
+# Short: a session signed out or revoked stops working here within seconds.
+_CACHE_TTL = 5.0
 _in_flight: dict[str, asyncio.Future] = {}
 
 

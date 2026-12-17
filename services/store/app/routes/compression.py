@@ -1,4 +1,5 @@
 import os
+import shutil
 import threading
 import time
 import uuid
@@ -39,6 +40,10 @@ def _do_extract(job_id: str, zip_path: Path, dest_dir: Path) -> None:
                         raise ValueError(f"Unsafe path in zip: {m.filename}")
 
                 total = sum(m.file_size for m in members)
+                # A zip that says it unpacks to more than the disk has left (a zip bomb, or just
+                # too big) is refused before a byte is written, rather than filling the disk.
+                if total > shutil.disk_usage(dest_root).free - 1024 * 1024 * 1024:
+                    raise ValueError("Not enough free space to unpack it")
                 job.total_bytes = total
                 db.add(job)
                 db.commit()
