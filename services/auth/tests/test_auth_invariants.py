@@ -65,6 +65,7 @@ def _add_dummy_passkey(user_id: int, rp_id: str | None = None) -> PasskeyCredent
 #   public       - intentionally unauthenticated (login, public metadata, QR start/poll, handoff)
 #   half         - requires `require_half_session` (unverified password session for TOTP/enroll)
 #   login        - requires `require_login` or `current_session`
+#   fresh        - requires `current_fresh_session` (signed in <= 15 min ago, or step-up <= 5 min)
 #   recent       - requires `require_recent_auth` or `current_recent_session` (step-up <= 5 min)
 #   admin        - requires `require_admin`
 #   recent_admin - requires `require_recent_admin` (admin + step-up <= 5 min)
@@ -82,7 +83,7 @@ ROUTE_POLICY: dict[tuple[str, str], str] = {
     # Login flow & redirects
     ("GET", "/auth/signin"): "public",
     ("POST", "/auth/login/continue"): "public",
-    ("POST", "/auth/login/remember"): "recent",
+    ("POST", "/auth/login/remember"): "fresh",
     # Handoff & home route
     ("POST", "/auth/handoff/begin"): "public",
     ("GET", "/auth/handoff/start"): "public",
@@ -152,6 +153,7 @@ ROUTE_POLICY: dict[tuple[str, str], str] = {
 TIER_DEPENDENCIES = {
     "half": {dependencies.require_half_session},
     "login": {dependencies.require_login, dependencies.current_session},
+    "fresh": {dependencies.current_fresh_session},
     "recent": {dependencies.require_recent_auth, dependencies.current_recent_session},
     "admin": {dependencies.require_admin},
     "recent_admin": {dependencies.require_recent_admin},
@@ -423,15 +425,40 @@ def test_passkey_login_begin_does_not_enumerate_emails(owner):
     assert unknown.get("allowCredentials", []) == []
 
 
-# ── A-R8: POST /auth/login/remember requires fresh step-up ───────────────────
+# ── A-R8: POST /auth/login/remember only right after signing in ──────────────
 
-def test_login_remember_requires_recent_auth(owner):
+def _age_signin(c, minutes: int) -> None:
+    token = c.cookies.get(SESSION_COOKIE)
+    with DBSession(engine) as db:
+        s = db.exec(select(SessionModel).where(SessionModel.session_id == hash_token(token))).first()
+        s.created_at = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+        db.add(s)
+        db.commit()
+
+
+def test_login_remember_only_right_after_signing_in(owner):
     user, secret = owner
     c = sign_in(user.email, secret)
     assert c.post("/auth/login/remember", json={"remember": True}).status_code == 200
+    # Still fresh (a slow "keep me signed in?" answer) even once the step-up window is over.
     _age_reauth(c)
+    assert c.post("/auth/login/remember", json={"remember": True}).status_code == 200
+    # Hours later, a stolen session can't stretch itself to a month.
+    _age_signin(c, 60)
     r = c.post("/auth/login/remember", json={"remember": True})
     assert r.status_code == 403 and r.json()["detail"] == "reauth_required"
+
+
+def test_login_remember_works_after_first_totp_enrolment():
+    """A first enrolment grants no step-up, but the page's "keep me signed in?" must still work."""
+    user, _ = make_user("enrol-remember@example.com")
+    c = client()
+    r = c.post("/auth/password/login", json={"email": user.email, "password": PASSWORD, "remember": False})
+    assert r.json()["enroll"] is True
+    secret = c.post("/auth/password/totp/enroll/begin").json()["secret"]
+    assert c.post("/auth/password/totp/enroll/complete", json={"code": pyotp.TOTP(secret).now()}).status_code == 200
+    assert c.get("/auth/passkey/me").json()["recent_auth"] is False
+    assert c.post("/auth/login/remember", json={"remember": True}).json() == {"remember": True}
 
 
 # ── A-R9: Home-route tokens always report recent_auth=False on /me ───────────

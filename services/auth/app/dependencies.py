@@ -33,6 +33,8 @@ from utils import as_utc
 # step-up at /auth/reauth) for a session to make a sensitive change: passkeys, password, two-step
 # verification, approving a sign-in, managing users and the host.
 REAUTH_WINDOW = timedelta(minutes=5)
+# How long after signing in the login page may still settle the session's lifetime.
+SIGNIN_WINDOW = timedelta(minutes=15)
 
 
 def _get_db_session_and_user(request: Request, session: DBSession) -> tuple[SessionModel, User]:
@@ -90,6 +92,23 @@ def current_recent_session(
     if not db_session.totp_verified:
         raise HTTPException(status_code=403, detail="Two-step verification pending")
     if not recently_authenticated(db_session):
+        raise HTTPException(status_code=403, detail="reauth_required")
+    return db_session, user
+
+
+def current_fresh_session(
+    request: Request, session: DBSession = Depends(get_session)
+) -> tuple[SessionModel, User]:
+    """A verified session that was signed in a moment ago (`SIGNIN_WINDOW`) or stepped up recently.
+    For the login page's own follow-ups ("keep me signed in?"), which come right after any kind of
+    sign-in, including a first TOTP enrolment that grants no step-up: a session stolen later can't use
+    them to stretch itself to 30 days."""
+    db_session, user = _get_db_session_and_user(request, session)
+    if not db_session.totp_verified:
+        raise HTTPException(status_code=403, detail="Two-step verification pending")
+    created = as_utc(db_session.created_at)
+    fresh = created is not None and datetime.now(timezone.utc) - created <= SIGNIN_WINDOW
+    if not fresh and not recently_authenticated(db_session):
         raise HTTPException(status_code=403, detail="reauth_required")
     return db_session, user
 

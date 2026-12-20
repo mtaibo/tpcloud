@@ -7,7 +7,7 @@ from sqlmodel import Session as DBSession
 
 from config import NEXT_COOKIE
 from database import get_session
-from dependencies import current_recent_session
+from dependencies import current_fresh_session
 from models import Session as SessionModel, User
 from security import clear_cookie, safe_path, session_token, set_session_cookie, set_short_cookie
 from utils import cookie_lifetime, session_duration_for
@@ -53,13 +53,13 @@ def login_continue(request: Request):
 def login_remember(
     body: RememberBody,
     request: Request,
-    pair: tuple[SessionModel, User] = Depends(current_recent_session),
+    pair: tuple[SessionModel, User] = Depends(current_fresh_session),
     session: DBSession = Depends(get_session),
 ):
     """The login page asks "keep me signed in?" once the browser is already in: every web sign-in
     starts as a browser-session one, and this turns it into a month-long one (or leaves it).
-    Requires a recent proof of identity (`current_recent_session`) so a stolen 12-hour session
-    cannot later extend itself to 30 days."""
+    Only right after signing in (or a recent step-up, `current_fresh_session`), so a stolen 12-hour
+    session can't later extend itself to 30 days."""
     db_session, _ = pair
     response = JSONResponse({"remember": db_session.remember})
     if db_session.client_type != "web":
