@@ -207,7 +207,9 @@ class Vault:
             raise VaultError("Invalid git tree in bundle.")
         for entry in tree.items():
             name = entry.path.decode("utf-8", "replace")
-            if not name or name in (".", "..") or name.startswith(".") or "/" in name or "\\" in name:
+            # Dotfiles (`.gitignore`, `.obsidian/`) may come along: the vault never serves hidden
+            # paths (check_path). A `.git` entry never may: it would plant git internals in the checkout.
+            if not name or name in (".", "..") or name.casefold() == ".git" or "/" in name or "\\" in name:
                 raise VaultError(f"Bundle contains disallowed path: {prefix}{name}")
             if stat.S_ISLNK(entry.mode):
                 raise VaultError(f"Bundle contains a symlink (refused): {prefix}{name}")

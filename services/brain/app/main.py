@@ -1058,10 +1058,11 @@ async def grant_list_files(
 MAX_ZIP = 500 * 1024 * 1024
 
 
-def _link_access(link) -> tuple[Access, object]:
-    """The grant behind a link as it stands now: a revoked grant's links stop working at once."""
+async def _link_access(link) -> tuple[Access, object]:
+    """The grant behind a link as it stands now: a revoked grant's (or a deleted account's) links stop
+    working at once."""
     grant = brains.grants.current(link.owner, link.grant_id)
-    if grant is None:
+    if grant is None or not await owners.exists(link.owner):
         raise HTTPException(403, "The access that made this link no longer exists.")
     return Access(owner=link.owner, grant=grant), brains.get(link.owner)
 
@@ -1080,7 +1081,7 @@ async def link_download(token: str):
     """A download link: the file's bytes (with `X-SHA256`), or a folder as a zip with a SHA256SUMS
     inside. Permissions are checked again now, as the grant stands."""
     link = _take_link(token, "download")
-    access, brain = _link_access(link)
+    access, brain = await _link_access(link)
     clean, folder, name = clean_store_file_path(link.path)
     entry = next((e for e in await brains.files.list(access.owner, folder) if e["name"] == name), None)
     if entry is None:
@@ -1097,7 +1098,7 @@ async def link_download(token: str):
     from fastapi.responses import StreamingResponse
 
     return StreamingResponse(_zip_stream(access, brain, clean, name, files, truncated), media_type="application/zip",
-                             headers={"Content-Disposition": f'attachment; filename="{name}.zip"',
+                             headers={"Content-Disposition": _file_headers(f"{name}.zip", 0, "")["Content-Disposition"],
                                       "Cache-Control": "no-store", "X-Files": str(len(files))})
 
 
@@ -1165,7 +1166,7 @@ async def link_upload(token: str, request: Request, name: str = Query(default=""
     or by the multipart filename."""
     link = _take_link(token, "upload")
     try:
-        access, brain = _link_access(link)
+        access, brain = await _link_access(link)
         ctype = (request.headers.get("content-type") or "").lower()
         raw_cl = request.headers.get("content-length")
         if raw_cl and raw_cl.isdigit() and int(raw_cl) > MAX_UPLOAD + (1024 * 1024 if ctype.startswith("multipart/form-data") else 0):
@@ -1220,11 +1221,11 @@ def _file_headers(name: str, size: int, sha: str) -> dict:
 # ── share links (public) and their management ──
 
 @app.get("/b/{token}", response_class=PlainTextResponse)
-def open_link(token: str, request: Request):
+async def open_link(token: str, request: Request):
     if brains.shares.limited(client_ip(request)):
         raise HTTPException(429, "Too many requests.")
     found = brains.shares.find(token)
-    if not found:
+    if not found or not await owners.exists(found[0].owner):
         raise HTTPException(404, "This link doesn't exist, expired or was revoked.")
     share, snapshot = found
     text = brains.get(share.owner).share_pack(share, snapshot)
@@ -1540,7 +1541,7 @@ async def calendar_feed(name: str, request: Request):
         return PlainTextResponse("", headers={"Allow": "GET, HEAD, OPTIONS"})
     token = name.removesuffix(".ics")
     probe = brains.get_feed(token)
-    if probe is None:
+    if probe is None or not await owners.exists(probe[0]):
         raise HTTPException(404, "No such calendar.")
     owner_, feed = probe
     if GRADE_CAL_ID in (feed.calendars or []) and brains.grade.is_configured(owner_):
@@ -1549,7 +1550,7 @@ async def calendar_feed(name: str, request: Request):
         except GradeError:
             pass
     body = brains.get(owner_).feed_ics(feed)
-    headers = {"Cache-Control": "no-cache", "Content-Disposition": f'inline; filename="{name if name.endswith(".ics") else name + ".ics"}"'}
+    headers = {"Cache-Control": "no-cache", "Content-Disposition": 'inline; filename="calendar.ics"'}
     if request.method == "HEAD":
         return PlainTextResponse("", media_type="text/calendar; charset=utf-8", headers=headers | {"Content-Length": str(len(body.encode()))})
     return PlainTextResponse(body, media_type="text/calendar; charset=utf-8", headers=headers)

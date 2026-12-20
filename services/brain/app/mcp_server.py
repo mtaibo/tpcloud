@@ -447,10 +447,15 @@ def build(brains: Brains, public_url: str = "http://localhost") -> MCPServer:
             brain._log(access, "grade_read", [path])
             return brains.grade.format_open(snap, sub, meta)
         if path.startswith("share:"):
+            # Codes are short (40 random bits): opening them is throttled per access like the public
+            # link (a token can't try codes at full speed), and logged in the share owner's activity.
+            if brains.shares.limited(f"grant:{access.grant.id if access.grant else access.owner}"):
+                raise BrainError("Too many shares opened in a minute. Wait a moment.")
             found = brains.shares.find(path[len("share:"):].strip())
-            if not found:
+            if not found or not await owners.exists(found[0].owner):
                 raise BrainError("No active share with that code.")
             share, snapshot = found
+            brains.grants.log(share.owner, None, "share_view", [share.branch], f"{share.code} · MCP ({access.owner})")
             return brains.get(share.owner).share_pack(share, snapshot)
         folder = path.strip("/").removesuffix("/")
         if not folder or brain.is_folder(access, folder):

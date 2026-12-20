@@ -242,6 +242,24 @@ def test_import_bundle_keeps_history(tmp_path, me):
         b.vault.import_bundle((tmp_path / "a.bundle").read_bytes())
 
 
+def test_import_bundle_takes_dotfiles_but_never_git_internals(tmp_path):
+    src = tmp_path / "vault"
+    src.mkdir()
+    run = lambda *a: subprocess.run(["git", "-C", str(src), *a], check=True, capture_output=True)
+    run("init", "-b", "main")
+    run("config", "user.email", "dev@example.com")
+    run("config", "user.name", "Dev")
+    (src / ".gitignore").write_text(".DS_Store\n")
+    (src / "projects").mkdir()
+    (src / "projects" / "a.md").write_text("# A\n")
+    run("add", ".")
+    run("commit", "-m", "docs: start")
+    run("bundle", "create", str(tmp_path / "ok.bundle"), "--all")
+    b = Brains(tmp_path / "brain").get(OWNER)
+    assert b.vault.import_bundle((tmp_path / "ok.bundle").read_bytes()) >= 1
+    assert b.vault.read("projects/a.md") == "# A\n"
+
+
 def test_bad_paths(brains, me):
     b = brains.get(OWNER)
     for bad in ("../x.md", ".git/config", "a/.hidden.md", "/", ""):
@@ -706,6 +724,21 @@ def test_share_links(client):
     tok = client.post("/api/grants", headers=owner, json={"name": "x", "allow": ["projects/**"]}).json()["token"]
     res = rpc(client, tok, "tools/call", {"name": "open", "arguments": {"path": "share:" + frozen["code"]}}).json()["result"]
     assert "Processes." in res["content"][0]["text"]
+
+
+def test_public_links_die_with_the_account(client, monkeypatch):
+    from app import owners
+
+    owner = {"cookie": "session=ok"}
+    client.put("/api/note", headers=owner, json={"path": "udc/so/p3.md", "content": "---\ntitle: P3\n---\n\nProcesses.\n"})
+    s = client.post("/api/shares", headers=owner, json={"branch": "udc/so"}).json()
+    assert client.get(f"/b/{s['token']}").status_code == 200
+
+    async def gone(_owner):
+        return False
+
+    monkeypatch.setattr(owners, "exists", gone)
+    assert client.get(f"/b/{s['token']}").status_code == 404
 
 
 def test_superseded_and_task_context(brains, me):
