@@ -64,6 +64,8 @@ struct Data {
     shares: Vec<Value>,
     message: Option<(String, Color, Instant)>,
     loaded: bool,
+    /// A change the server wants a recent sign-in for: asked in the footer, then done again.
+    reauth: Option<(Job, bool)>,
 }
 
 /// Something typed or confirmed in the footer.
@@ -76,8 +78,11 @@ enum Prompt {
     Delete(String, String),
     Revoke(String),
     Unsync(String, String),
+    /// Prove it's you (a code, or the password when `true`), then do the job again.
+    Reauth(Box<Job>, bool),
 }
 
+#[derive(Clone)]
 enum Job {
     List(String),
     Download(String, String),
@@ -99,6 +104,7 @@ enum Job {
     ToggleAdmin(i64, String),
     HostCheck,
     HostUpdate,
+    Reauth(String, bool, Box<Job>),
 }
 
 struct App {
@@ -117,6 +123,9 @@ pub fn run(remote: Remote, network: Value) -> Result<()> {
     // The worker: the first load, then every few seconds, and whatever a key asked for.
     {
         let data = data.clone();
+        let mut remote = remote;
+        // Never a question on the terminal under the full-screen app: it asks in its footer.
+        remote.ask_reauth = false;
         std::thread::spawn(move || worker(remote, data, rx));
     }
     // Wait a moment for the first load, so the menu knows what this account may see.
@@ -143,6 +152,11 @@ pub fn run(remote: Remote, network: Value) -> Result<()> {
     let mut terminal = ratatui::init();
     let result = (|| -> Result<()> {
         loop {
+            if app.prompt.is_none() {
+                if let Some((job, password)) = app.data.lock().unwrap().reauth.take() {
+                    app.prompt = Some((Prompt::Reauth(Box::new(job), password), String::new()));
+                }
+            }
             terminal.draw(|f| draw(f, &mut app, &network))?;
             if !event::poll(Duration::from_millis(250))? {
                 continue;
@@ -201,10 +215,26 @@ fn worker(remote: Remote, data: Arc<Mutex<Data>>, jobs: mpsc::Receiver<Job>) {
     };
     refresh(&data);
     let mut last = Instant::now();
+    let mut again: Option<Job> = None;
     loop {
-        match jobs.recv_timeout(Duration::from_millis(400)) {
+        let next = match again.take() {
+            Some(job) => Ok(job),
+            None => jobs.recv_timeout(Duration::from_millis(400)),
+        };
+        match next {
             Ok(job) => {
+                let retry = job.clone();
                 let said = match job {
+                    Job::Reauth(secret, password, job) => {
+                        let proved = if password { remote.reauth_password(&secret) } else { remote.reauth_totp(&secret) };
+                        match proved {
+                            Ok(()) => {
+                                again = Some(*job);
+                                Ok((String::new(), DIM))
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
                     Job::List(path) => {
                         let mut d = data.lock().unwrap();
                         d.cwd = path;
@@ -271,6 +301,17 @@ fn worker(remote: Remote, data: Arc<Mutex<Data>>, jobs: mpsc::Receiver<Job>) {
                         .map(|v| (format!("{email} is {}.", if v["is_admin"] == true { "an admin now" } else { "no longer an admin" }), GREEN)),
                     Job::HostCheck => remote.send("POST", "/auth/admin/host/check", None).map(|_| ("Looking for a newer TPCloud…".to_string(), ACCENT)),
                     Job::HostUpdate => remote.send("POST", "/auth/admin/host/update", None).map(|_| ("Updating the host: it restarts by itself.".to_string(), ACCENT)),
+                };
+                let said = match said {
+                    // A change that needs a recent sign-in: ask for whatever this account has, in the footer.
+                    Err(e) if super::net::is_reauth(&e) => match remote.reauth_methods() {
+                        Ok(m) if m["totp"] == true || m["password"] == true => {
+                            data.lock().unwrap().reauth = Some((retry, m["totp"] != true));
+                            Ok(("Confirm it's you to do that.".to_string(), ACCENT))
+                        }
+                        _ => Err(anyhow::anyhow!("That needs a passkey to confirm it's you: do it on the web or in the app.")),
+                    },
+                    other => other,
                 };
                 let (text, color) = match said {
                     Ok(m) => m,
@@ -393,6 +434,7 @@ fn handle_prompt(app: &mut App, key: KeyCode) {
                     }
                 }
                 Prompt::AddSync => Some(Job::SyncAdd(text)),
+                Prompt::Reauth(job, password) if !text.is_empty() => Some(Job::Reauth(typed.clone(), password, job)),
                 _ => None,
             };
             if let Some(job) = job {
@@ -752,6 +794,11 @@ fn draw(f: &mut Frame, app: &mut App, network: &Value) {
         Prompt::Delete(_, name) => format!(" Delete {name} for good? y / anything else keeps it"),
         Prompt::Revoke(_) => " Revoke this link (it stops opening)? y / anything else keeps it".to_string(),
         Prompt::Unsync(_, folder) => format!(" Stop syncing {folder} (its files stay)? y / anything else keeps it"),
+        Prompt::Reauth(_, password) => format!(
+            " Confirm it's you. {}: {}▏  (⏎ confirm, esc cancel)",
+            if *password { "Your password" } else { "Code from your authenticator" },
+            "•".repeat(typed.chars().count())
+        ),
     });
     let footer = match (prompt, d.message.as_ref().filter(|m| m.2.elapsed() < Duration::from_secs(5))) {
         (Some(text), _) => Line::from(Span::styled(text, Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),

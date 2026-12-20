@@ -354,6 +354,17 @@ pub struct Remote {
     pub base: String,
     agent: ureq::Agent,
     pub token: Option<String>,
+    /// Whether a change that needs a recent sign-in may ask for a code on the terminal (false in
+    /// the full-screen app, which asks in its own footer).
+    pub ask_reauth: bool,
+}
+
+/// What the server says when a change needs its owner to prove who they are again (a code or a
+/// password a moment ago): `/auth/reauth`, then the same request once more.
+pub const REAUTH: &str = "reauth_required";
+
+pub fn is_reauth(err: &anyhow::Error) -> bool {
+    err.to_string() == REAUTH
 }
 
 impl Remote {
@@ -369,7 +380,7 @@ impl Remote {
             }
         }
         let agent = agent_with(Verifier { roots: webpki(system_roots()), anchored, seen: None }, Duration::from_secs(120));
-        Remote { base: base.trim_end_matches('/').to_string(), agent, token }
+        Remote { base: base.trim_end_matches('/').to_string(), agent, token, ask_reauth: true }
     }
 
     fn request(&self, method: &str, path: &str) -> ureq::Request {
@@ -475,7 +486,8 @@ impl Remote {
         self.post_multipart(path, &[], field, file)
     }
 
-    /// Multipart form with text fields and one file streamed from disk.
+    /// Multipart form with text fields and one file streamed from disk (opened again if the server
+    /// wants a recent sign-in first).
     pub fn post_multipart(&self, path: &str, fields: &[(&str, &str)], file_field: &str, file: &std::path::Path) -> Result<Value> {
         let name = file.file_name().map(|n| n.to_string_lossy().replace('"', "%22")).unwrap_or_default();
         let boundary = format!("tpcloud{:016x}", rand_u64());
@@ -485,20 +497,22 @@ impl Remote {
         }
         head.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"));
         let tail = format!("\r\n--{boundary}--\r\n");
-        let f = std::fs::File::open(file)?;
-        let len = f.metadata()?.len();
-        let head_bytes = head.into_bytes();
-        let tail_bytes = tail.into_bytes();
-        let total = head_bytes.len() as u64 + len + tail_bytes.len() as u64;
-        let body = std::io::Read::chain(std::io::Read::chain(std::io::Cursor::new(head_bytes), f), std::io::Cursor::new(tail_bytes));
-        let res = Self::finish(
-            self.request("POST", path)
-                .timeout(Duration::from_secs(24 * 3600))
-                .set("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
-                .set("Content-Length", &total.to_string())
-                .send(body),
-        )?;
-        Ok(json_of(res).unwrap_or(Value::Null))
+        self.again_after_reauth(|| {
+            let f = std::fs::File::open(file)?;
+            let len = f.metadata()?.len();
+            let head_bytes = head.clone().into_bytes();
+            let tail_bytes = tail.clone().into_bytes();
+            let total = head_bytes.len() as u64 + len + tail_bytes.len() as u64;
+            let body = std::io::Read::chain(std::io::Read::chain(std::io::Cursor::new(head_bytes), f), std::io::Cursor::new(tail_bytes));
+            let res = Self::finish(
+                self.request("POST", path)
+                    .timeout(Duration::from_secs(24 * 3600))
+                    .set("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
+                    .set("Content-Length", &total.to_string())
+                    .send(body),
+            )?;
+            Ok(json_of(res).unwrap_or(Value::Null))
+        })
     }
 
     /// One MCP message to a Streamable HTTP endpoint (stateless, JSON answers): the answer, or
@@ -532,12 +546,59 @@ impl Remote {
     }
 
     pub fn send(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
-        let r = self.request(method, path);
-        let res = Self::finish(match body {
-            Some(b) => send_json(r, b),
-            None => r.call(),
-        })?;
-        Ok(json_of(res).unwrap_or(Value::Null))
+        self.again_after_reauth(|| {
+            let r = self.request(method, path);
+            let res = Self::finish(match body.clone() {
+                Some(b) => send_json(r, b),
+                None => r.call(),
+            })?;
+            Ok(json_of(res).unwrap_or(Value::Null))
+        })
+    }
+
+    /// Runs `call`; if the server wants a recent sign-in first and there's a terminal to ask on,
+    /// asks for the code (or the password), confirms it and runs `call` once more.
+    fn again_after_reauth<T>(&self, call: impl Fn() -> Result<T>) -> Result<T> {
+        use std::io::IsTerminal;
+        match call() {
+            Err(e) if is_reauth(&e) && self.ask_reauth && std::io::stdin().is_terminal() => {
+                self.confirm_identity_interactively()?;
+                call()
+            }
+            other => other,
+        }
+    }
+
+    /// Which ways this account can prove who it is again: `{passkey, totp, password}`.
+    pub fn reauth_methods(&self) -> Result<Value> {
+        self.get("/auth/reauth/methods")
+    }
+
+    /// Proves who this is with a code from the authenticator app (valid a few minutes).
+    pub fn reauth_totp(&self, code: &str) -> Result<()> {
+        Self::finish(send_json(self.request("POST", "/auth/reauth/totp"), serde_json::json!({ "code": code.trim() })))?;
+        Ok(())
+    }
+
+    /// Proves who this is with the password (only for accounts with neither a code nor a passkey).
+    pub fn reauth_password(&self, password: &str) -> Result<()> {
+        Self::finish(send_json(self.request("POST", "/auth/reauth/password"), serde_json::json!({ "password": password })))?;
+        Ok(())
+    }
+
+    /// On the terminal: what this account can use to prove who it is, asked and sent.
+    pub fn confirm_identity_interactively(&self) -> Result<()> {
+        let methods = self.reauth_methods()?;
+        println!("  This change needs you to confirm it's you.");
+        if methods["totp"] == true {
+            let code = crate::ui::secret("  Code from your authenticator app")?;
+            return self.reauth_totp(&code);
+        }
+        if methods["password"] == true {
+            let password = crate::ui::secret("  Your password")?;
+            return self.reauth_password(&password);
+        }
+        bail!("this account confirms it's you with a passkey, which the terminal can't use: make this change on the web or in the app")
     }
 
     /// Starts a sign-in someone approves from a browser or a phone already signed in (the web's
