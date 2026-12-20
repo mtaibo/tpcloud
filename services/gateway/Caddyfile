@@ -104,6 +104,15 @@
 		not path /brain/mcp /brain/mcp/* /brain/oauth/token /brain/oauth/register /brain/oauth/revoke /brain/files/upload /brain/files/t/*
 	}
 	rewrite @cross_site_write /.tpcloud/cross-site-refused
+	# Browsers without Sec-Fetch-Site still send Origin on every write: it must be this very
+	# address (an app or a script sends none, and passes). "null" (a sandboxed frame) is refused too.
+	@foreign_origin_write {
+		method POST PUT PATCH DELETE
+		header Origin *
+		expression `{http.request.header.Origin} != "https://" + {http.request.hostport}`
+		not path /brain/mcp /brain/mcp/* /brain/oauth/token /brain/oauth/register /brain/oauth/revoke /brain/files/upload /brain/files/t/*
+	}
+	rewrite @foreign_origin_write /.tpcloud/cross-site-refused
 	handle /.tpcloud/cross-site-refused {
 		respond "Cross-site request refused" 403
 	}
