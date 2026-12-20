@@ -9,7 +9,7 @@ import ListSection from '@ui/ListSection.vue'
 import ListRow from '@ui/ListRow.vue'
 import PasswordInput from '@ui/PasswordInput.vue'
 import { confirmDestructive, toast } from '@ui/dialog.js'
-import { reauth } from '@ui/reauth.js'
+import { confirmIdentity } from '@ui/reauth.js'
 import FileIcon from './FileIcon.vue'
 import { t } from '@ui/i18n.js'
 import { apiError } from '../apiErrors.js'
@@ -79,7 +79,7 @@ async function fetchWithReauth(url, init) {
   let res = await fetch(url, init)
   let data = await res.json().catch(() => ({}))
   if (res.status === 403 && data.detail === 'reauth_required') {
-    const ok = await reauth()
+    const ok = await confirmIdentity()
     if (!ok) return { res, data, cancelled: true }
     res = await fetch(url, init)
     data = await res.json().catch(() => ({}))
