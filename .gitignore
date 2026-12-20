@@ -28,3 +28,6 @@ services/gateway/extra/*.caddy
 
 # Wrangler's local state (wrangler dev): carries the connection's location
 .wrangler/
+pentest/totp.json
+pentest/evil.pem
+pentest/*.png
