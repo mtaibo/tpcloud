@@ -78,6 +78,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: mtaibo/tphome
+          # A fixed commit: what a release bundles of tphome is reviewed, never whatever its main has.
+          ref: 1ed062d7bf7ef055eb86e79896b9754482fa7a92
           path: tphome
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
