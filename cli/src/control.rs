@@ -391,7 +391,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tpcloud-control-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("run")).unwrap();
         std::fs::write(dir.join("tpcloud.env"), "TPCLOUD_URL=https://cloud.example.org\nTPCLOUD_NETWORK_NAME=Casa\nTPCLOUD_LOCAL=on\nTPCLOUD_LOCAL_HOST=tpcloud\nTPCLOUD_MODULES=store\nEXTERNAL_DISK_PATH=/tmp\n").unwrap();
-        std::env::set_var("TPCLOUD_STATE_DIR", &dir);
+        let dir = crate::paths::TEST_STATE_DIR.get_or_init(|| dir.clone()).clone();
         super::serve();
         std::thread::sleep(std::time::Duration::from_millis(200));
         let o = super::ask(&serde_json::json!({"op": "overview"})).unwrap();

@@ -40,21 +40,28 @@ pub fn auth_ids() -> Option<(u32, u32)> {
     user_for(AUTH)
 }
 
-/// uid and gid of a system user, if it exists (never root).
+/// uid and gid of a system user, if it exists (never root). Reentrant (`getpwnam_r`): the control
+/// socket asks this from a thread per connection, and plain `getpwnam` shares one static buffer
+/// (two at once crashed the process).
 pub fn ids_of(user: &str) -> Option<(u32, u32)> {
     let name = CString::new(user).ok()?;
-    let pw = unsafe { libc::getpwnam(name.as_ptr()) };
-    if pw.is_null() {
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut out: *mut libc::passwd = std::ptr::null_mut();
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    let rc = unsafe { libc::getpwnam_r(name.as_ptr(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
+    if rc != 0 || out.is_null() {
         return None;
     }
-    let (uid, gid) = unsafe { ((*pw).pw_uid, (*pw).pw_gid) };
-    (uid != 0).then_some((uid, gid))
+    (pw.pw_uid != 0).then_some((pw.pw_uid, pw.pw_gid))
 }
 
 fn group_gid() -> Option<u32> {
     let name = CString::new(USER).ok()?;
-    let gr = unsafe { libc::getgrnam(name.as_ptr()) };
-    (!gr.is_null()).then(|| unsafe { (*gr).gr_gid })
+    let mut gr: libc::group = unsafe { std::mem::zeroed() };
+    let mut out: *mut libc::group = std::ptr::null_mut();
+    let mut buf = vec![0 as libc::c_char; 64 * 1024];
+    let rc = unsafe { libc::getgrnam_r(name.as_ptr(), &mut gr, buf.as_mut_ptr(), buf.len(), &mut out) };
+    (rc == 0 && !out.is_null()).then_some(gr.gr_gid)
 }
 
 /// The `tpcloud` group (people allowed to read status and logs) and the `tpcloud` system user
@@ -506,6 +513,16 @@ mod tests {
         for k in ["TPCLOUD_URL", "RP_ID", "TUNNEL_TOKEN", "WIFI_SSID", "MQTT_PORT", "TPCLOUD_GEOIP"] {
             assert!(!is_dangerous(k), "{k}");
         }
+    }
+
+    #[test]
+    fn user_lookups_are_safe_from_many_threads() {
+        // The control socket looks users up from a thread per connection.
+        let threads: Vec<_> = (0..16)
+            .map(|_| std::thread::spawn(|| (0..2000).for_each(|_| { let _ = (super::ids_of("nobody"), super::ids_of("root"), super::group_gid()); })))
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        assert_eq!(super::ids_of("root"), None, "root is never a service user");
     }
 
     #[test]

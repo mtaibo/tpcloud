@@ -19,8 +19,17 @@ pub fn runtime_dir() -> PathBuf {
 
 /// /var/lib/tpcloud: tpcloud.env, data/, home/, gateway-extra/, caddy/, logs/, run/.
 pub fn state_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_STATE_DIR.get() {
+        return dir.clone();
+    }
     from_env("TPCLOUD_STATE_DIR", platform::STATE_DIR)
 }
+
+/// A state folder for tests, set once: changing the environment while other tests read it in
+/// parallel is undefined behaviour (it crashed the test binary under musl now and then).
+#[cfg(test)]
+pub static TEST_STATE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Where the `tpcloud` command (and `tphome`, a link to it) live.
 pub fn bin_dir() -> PathBuf {
