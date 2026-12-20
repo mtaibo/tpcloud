@@ -39,8 +39,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      # The release's toolchain, as root (some tests check what root hands to the services).
+      # The release's toolchain, as root (some tests check what root hands to the services). The
+      # runtime the binary carries is built only for releases: an empty one stands in for the tests.
       - name: Test
         run: >
           docker run --rm -v "$PWD/cli":/src -w /src rust:1.88-alpine
-          sh -c 'apk add -q musl-dev >/dev/null && cargo test --locked && cargo test --locked --no-default-features'
+          sh -c 'apk add -q musl-dev >/dev/null && touch runtime.tar.zst && cargo test --locked && cargo test --locked --no-default-features'
