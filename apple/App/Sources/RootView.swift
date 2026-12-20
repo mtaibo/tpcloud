@@ -1,5 +1,6 @@
 import SwiftUI
 import TPCore
+import TPUI
 import TPCloudFeature
 import TPStoreFeature
 import TPHomeFeature
@@ -43,6 +44,8 @@ struct RootView: View {
     }()
     @State private var moreResetSignal = 0
     @State private var photosScrollSignal = 0
+    /// "Confirm it's you" for changes that need a recent sign-in (share links, two-step, password).
+    @StateObject private var identity = IdentityConfirmationModel()
 
     var body: some View {
         Group {
@@ -56,7 +59,9 @@ struct RootView: View {
                 tabs(for: profile)
             }
         }
+        .identityConfirmation(identity)
         .task {
+            identity.install()
             // iOS also launches the app in the background (photo uploads, background tasks):
             // Home's socket only opens once the app is in the foreground (see onChange below).
             homeStore.setAppActive(scenePhase == .active)

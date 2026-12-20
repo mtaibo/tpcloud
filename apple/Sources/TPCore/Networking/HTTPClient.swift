@@ -271,7 +271,19 @@ public struct HTTPClient: Sendable {
         )
     }
 
+    /// A change that needs a recent sign-in (403 `reauth_required`) asks the app to have the person
+    /// confirm it's them (`IdentityConfirmation`), then goes once more.
     private func executeRaw(path: String, method: String, query: [String: String], contentType: String?, body: Data?) async throws -> Data {
+        do {
+            return try await executeOnce(path: path, method: method, query: query, contentType: contentType, body: body)
+        } catch let APIError.server(status, message) where status == 403 && message == IdentityConfirmation.required {
+            guard let confirm = IdentityConfirmation.currentHandler() else { throw APIError.server(status: status, message: message) }
+            guard await confirm() else { throw APIError.server(status: 403, message: IdentityConfirmation.notConfirmed) }
+            return try await executeOnce(path: path, method: method, query: query, contentType: contentType, body: body)
+        }
+    }
+
+    private func executeOnce(path: String, method: String, query: [String: String], contentType: String?, body: Data?) async throws -> Data {
         let request = makeRequest(path: path, method: method, query: query, contentType: contentType, body: body)
 
         let data: Data
