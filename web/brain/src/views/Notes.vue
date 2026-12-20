@@ -320,7 +320,7 @@ onMounted(async () => {
           <button v-for="h in hits" :key="h.path" type="button" class="item" :class="{ active: note?.path === h.path }" @click="go('notes', { path: h.path })">
             <i class="dot" :style="{ background: `var(--${tintOf(h.path)})` }" />
             <span class="i-text"><span class="i-title">{{ h.title }}</span>
-              <span class="i-path" v-html="(h.snippet || '').replace(/</g, '&lt;').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')" /></span>
+              <span class="i-path" v-html="(h.snippet || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')" /></span>
           </button>
         </template>
         <p v-if="!titleMatches.length && !hits?.length" class="footnote tertiary r-label">{{ t('Nothing found', 'Nada encontrado') }}</p>

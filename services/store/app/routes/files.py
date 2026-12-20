@@ -559,6 +559,8 @@ async def upload_chunk(
             os.utime(dest, (mtime, mtime))
         db.delete(pending)
         db.commit()
+    # Done with this id: its lock goes too (one per upload would otherwise pile up for good).
+    _release_upload_lock(upload_id)
     return {"status": "complete", "filename": safe_name}
 
 

@@ -23,7 +23,7 @@ onUnmounted(() => { document.title = 'Shared · TPCloud' })
     <video v-else-if="isVideo" :src="fileUrl" controls autoplay class="viewer-video" />
     <audio v-else-if="isAudio" :src="fileUrl" controls autoplay class="viewer-audio" />
     <PdfViewer v-else-if="isPdf" :url="fileUrl" :name="filename" />
-    <iframe v-else :src="fileUrl" class="viewer-frame" />
+    <iframe v-else :src="fileUrl" class="viewer-frame" sandbox="" referrerpolicy="no-referrer" />
   </div>
 </template>
 
