@@ -673,8 +673,8 @@ fn tools() -> Vec<Tool> {
     ]
 }
 
-fn mcp_call(token: &str, tool: &str) -> Result<String> {
-    let (mut remote, _) = connect()?;
+fn mcp_call_with(remote: &Remote, token: &str, tool: &str) -> Result<String> {
+    let mut remote = remote.clone();
     remote.token = Some(token.to_string());
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": {}}}).to_string();
     let answer = remote.mcp_post("/brain/mcp", &body)?.ok_or_else(|| anyhow::anyhow!("the brain didn't answer"))?;
@@ -689,8 +689,13 @@ fn mcp_call(token: &str, tool: &str) -> Result<String> {
     Ok(text)
 }
 
-fn token_works(token: &str) -> Option<usize> {
-    let (mut remote, _) = connect().ok()?;
+fn mcp_call(token: &str, tool: &str) -> Result<String> {
+    let (remote, _) = connect()?;
+    mcp_call_with(&remote, token, tool)
+}
+
+fn token_works_with(remote: &Remote, token: &str) -> Option<usize> {
+    let mut remote = remote.clone();
     remote.token = Some(token.to_string());
     let answer = remote.mcp_post("/brain/mcp", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#).ok()??;
     let v: Value = serde_json::from_str(&answer).ok()?;
@@ -725,14 +730,17 @@ pub fn overview(hook: bool) -> Result<()> {
 /// picked by itself), puts a short block in each one's instruction file, and in Claude Code a
 /// SessionStart hook so every session starts with the brain's overview already loaded.
 pub fn install(copy: bool) -> Result<()> {
-    if connect().is_err() {
-        println!("  {}", ui::dim("First, sign in to your TPCloud: the brain is part of it."));
-        super::login(None, None, false)?;
-    }
-    let (remote, _) = connect()?;
+    let (remote, _) = match connect() {
+        Ok(c) => c,
+        Err(_) => {
+            println!("  {}", ui::dim("First, sign in to your TPCloud: the brain is part of it."));
+            super::login(None, None, false)?;
+            connect()?
+        }
+    };
     let mut cfg = load_config();
     let host = hostname();
-    let kept = cfg["token"].as_str().and_then(token_works).is_some();
+    let kept = cfg["token"].as_str().and_then(|t| token_works_with(&remote, t)).is_some();
     if kept {
         ui::done("This computer's brain access works: kept.");
     } else {
@@ -879,8 +887,9 @@ pub fn doctor() -> Result<()> {
     };
     let net = connect();
     line(net.is_ok(), "Signed in, and the network answers", &net.as_ref().err().map(|e| e.to_string()).unwrap_or_default());
+    let remote = net.ok().map(|(r, _)| r);
     let cfg = load_config();
-    let tools_count = cfg["token"].as_str().and_then(token_works);
+    let tools_count = remote.as_ref().and_then(|r| cfg["token"].as_str().and_then(|t| token_works_with(r, t)));
     line(tools_count.is_some(), &format!("This computer's brain access works{}", tools_count.map(|n| format!(" ({n} tools)")).unwrap_or_default()),
          "run `tpcloud brain install`");
     let exe = stable_exe().unwrap_or_default();
@@ -904,8 +913,8 @@ pub fn doctor() -> Result<()> {
             line(h, &format!("{}: the overview loads at session start (hook)", t.name), "run `tpcloud brain install`");
         }
     }
-    if let Some(token) = cfg["token"].as_str() {
-        if let Ok(text) = mcp_call(token, "overview") {
+    if let (Some(r), Some(token)) = (remote.as_ref(), cfg["token"].as_str()) {
+        if let Ok(text) = mcp_call_with(r, token, "overview") {
             println!("  {}", ui::dim(&format!("The overview is about {} tokens.", text.len() / 4)));
         }
     }

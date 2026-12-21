@@ -10,15 +10,19 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
-#[command(name = "tphome", version, about = "Control the house's blinds and lights from the terminal.", styles = crate::help::styles())]
-#[command(after_help = "Examples:\n  tphome                                  every blind and its state\n  tphome --blind B0301 up                 raise it (also: down, stop)\n  tphome --blind B0301 50                 move it to 50 % open (0 closed, 100 open)\n  tphome firmware upload fw.uf2           interactive firmware upload wizard\n  tphome firmware upload fw.uf2 -v 2.0.4  upload and activate in one command\n  tphome firmware ota lights              update every light switch, a few at a time")]
+#[command(name = "tphome", version, about = "Control the house's blinds, lights and scenes from the terminal.", styles = crate::help::styles())]
+#[command(after_help = "Examples:\n  tphome                                  every blind and its state\n  tphome lights                           every light and its state\n  tphome --blind B0301 up                 raise it (also: down, stop, 0–100)\n  tphome --light L0502 toggle             toggle it (also: on, off)\n  tphome scenes                           every scene\n  tphome scene \"Buenas noches\"            run a scene (by id or name)\n  tphome firmware upload fw.uf2           interactive firmware upload wizard\n  tphome firmware ota lights              update every light switch, a few at a time")]
 pub struct HomeCli {
     /// The blind to act on (e.g. B0301); alone, shows its state.
-    #[arg(short, long, value_name = "ID")]
+    #[arg(short, long, value_name = "ID", conflicts_with = "light")]
     blind: Option<String>,
 
-    /// What to do with --blind: up, down, stop, or a position from 0 (closed) to 100 (open).
-    #[arg(value_name = "ACTION", requires = "blind")]
+    /// The light to act on (e.g. L0502); alone, shows its state.
+    #[arg(short, long, value_name = "ID", conflicts_with = "blind")]
+    light: Option<String>,
+
+    /// What to do: for a blind (up, down, stop, 0–100) or a light (on, off, toggle).
+    #[arg(value_name = "ACTION")]
     action: Option<String>,
 
     #[command(subcommand)]
@@ -29,8 +33,24 @@ pub struct HomeCli {
 enum HomeCommand {
     /// Every blind, with its position and whether it's connected.
     Blinds,
-    /// Every light and whether it's connected.
+    /// Control or inspect one blind: `tphome blind B0301 [up|down|stop|0-100]`.
+    Blind {
+        id: String,
+        action: Option<String>,
+    },
+    /// Every light, with its on/off state and whether it's connected.
     Lights,
+    /// Control or inspect one light: `tphome light L0502 [on|off|toggle]`.
+    Light {
+        id: String,
+        action: Option<String>,
+    },
+    /// Every scene.
+    Scenes,
+    /// Run a scene by id or name: `tphome scene <id|name>`.
+    Scene {
+        which: String,
+    },
     /// Ask every switch to say it's there (marks the ones that answer as connected).
     Ping,
     /// List, upload, activate and flash switch firmwares (admins).
@@ -113,12 +133,21 @@ enum FirmwareCommand {
 pub fn run(args: impl IntoIterator<Item = String>) -> Result<()> {
     let cli: HomeCli = crate::help::parse(args);
     let api = Api::connect()?;
-    match (cli.blind, cli.action, cli.command) {
-        (Some(id), Some(action), _) => blind_action(&api, &id, &action),
-        (Some(id), None, _) => show_blind(&api, &id),
-        (None, _, Some(HomeCommand::Lights)) => list_lights(&api),
-        (None, _, Some(HomeCommand::Ping)) => ping_all(&api),
-        (None, _, Some(HomeCommand::Firmware { action })) => run_firmware(&api, action),
+    match (cli.blind, cli.light, cli.action, cli.command) {
+        (Some(id), _, Some(action), _) => blind_action(&api, &id, &action),
+        (Some(id), _, None, _) => show_blind(&api, &id),
+        (_, Some(id), Some(action), _) => light_action(&api, &id, &action),
+        (_, Some(id), None, _) => show_light(&api, &id),
+        (None, None, _, Some(HomeCommand::Blind { id, action: Some(a) })) => blind_action(&api, &id, &a),
+        (None, None, _, Some(HomeCommand::Blind { id, action: None })) => show_blind(&api, &id),
+        (None, None, _, Some(HomeCommand::Lights)) => list_lights(&api),
+        (None, None, _, Some(HomeCommand::Light { id, action: Some(a) })) => light_action(&api, &id, &a),
+        (None, None, _, Some(HomeCommand::Light { id, action: None })) => show_light(&api, &id),
+        (None, None, _, Some(HomeCommand::Scenes)) => list_scenes(&api),
+        (None, None, _, Some(HomeCommand::Scene { which })) => scene_action(&api, &which),
+        (None, None, _, Some(HomeCommand::Ping)) => ping_all(&api),
+        (None, None, _, Some(HomeCommand::Firmware { action })) => run_firmware(&api, action),
+        (None, None, Some(other), None) => bail!("unexpected argument {other:?}: use `--blind <id> <action>`, `--light <id> <action>` or `tphome --help`"),
         _ => list_blinds(&api),
     }
 }
@@ -141,8 +170,12 @@ impl Api {
             return Ok(Api::Local(format!("http://127.0.0.1:{}", crate::services::HOME_PORT)));
         }
         let (remote, _) = crate::client::connect()?;
-        let me = remote.get("/auth/passkey/me")?;
-        if !me["modules"].as_array().is_some_and(|m| m.iter().any(|x| x == "home")) {
+        let modules = if let Some(m) = remote.card["modules"].as_array() {
+            m.clone()
+        } else {
+            remote.get("/auth/passkey/me")?["modules"].as_array().cloned().unwrap_or_default()
+        };
+        if !modules.iter().any(|x| x == "home") {
             bail!("Home isn't on in this network");
         }
         Ok(Api::Remote(remote))
@@ -320,16 +353,130 @@ fn print_blinds(list: &[Value]) {
     }
 }
 
+pub fn parse_light_action(text: &str) -> Result<&'static str> {
+    match text.to_ascii_lowercase().as_str() {
+        "on" | "encender" | "1" => Ok("on"),
+        "off" | "apagar" | "0" => Ok("off"),
+        "toggle" | "alternar" | "t" => Ok("toggle"),
+        _ => bail!("{text:?} isn't a light action: use on, off or toggle"),
+    }
+}
+
+pub fn lights(api: &Api) -> Result<Vec<Value>> {
+    Ok(api.get("/devices/lights")?.as_array().cloned().unwrap_or_default())
+}
+
+pub fn scenes(api: &Api) -> Result<Vec<Value>> {
+    Ok(api.get("/scenes")?.as_array().cloned().unwrap_or_default())
+}
+
+fn find_light(api: &Api, id: &str) -> Result<Value> {
+    let q = id.to_ascii_lowercase();
+    lights(api)?
+        .into_iter()
+        .find(|l| {
+            l["id"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(id))
+                || l["name"].as_str().is_some_and(|n| n.to_ascii_lowercase() == q)
+        })
+        .with_context(|| format!("there's no light {id} (`tphome lights` lists them)"))
+}
+
+pub fn send_light(api: &Api, id: &str, op: &str) -> Result<(String, String)> {
+    let light = find_light(api, id)?;
+    let id = light["id"].as_str().unwrap_or_default().to_string();
+    let name = light["name"].as_str().unwrap_or(&id).to_string();
+    api.post(&format!("/commands/{id}/{op}"))?;
+    let said = match op {
+        "on" => "turned on",
+        "off" => "turned off",
+        _ => "toggled",
+    };
+    Ok((name, said.to_string()))
+}
+
+fn light_action(api: &Api, id: &str, action: &str) -> Result<()> {
+    let op = parse_light_action(action)?;
+    let (name, said) = send_light(api, id, op)?;
+    ui::done(&format!("{name}: {said}"));
+    Ok(())
+}
+
+fn show_light(api: &Api, id: &str) -> Result<()> {
+    let light = find_light(api, id)?;
+    print_lights(&[light]);
+    Ok(())
+}
+
 fn list_lights(api: &Api) -> Result<()> {
-    let list = api.get("/devices/lights")?.as_array().cloned().unwrap_or_default();
+    let list = lights(api)?;
     if list.is_empty() {
         println!("No lights set up yet.");
+        return Ok(());
     }
-    for l in &list {
+    print_lights(&list);
+    Ok(())
+}
+
+fn print_lights(list: &[Value]) {
+    let width = list.iter().map(|l| l["name"].as_str().unwrap_or("").chars().count()).max().unwrap_or(4).max(4);
+    for l in list {
         let id = l["id"].as_str().unwrap_or("?");
+        let name = l["name"].as_str().unwrap_or(id);
         let online = l["connection"]["online"].as_bool() == Some(true);
-        println!("  {} {id:<6} {}", if online { ui::green("●") } else { ui::dim("○") }, l["name"].as_str().unwrap_or(id));
+        let state = match l["state"]["on"].as_bool() {
+            Some(true) => ui::green("on "),
+            Some(false) => ui::dim("off"),
+            None => ui::dim("—  "),
+        };
+        let lock = if l["locked"].as_bool() == Some(true) { " · locked" } else { "" };
+        println!(
+            "  {} {id:<6} {name:<width$}  {state}{lock}",
+            if online { ui::green("●") } else { ui::dim("○") },
+        );
     }
+}
+
+fn list_scenes(api: &Api) -> Result<()> {
+    let list = scenes(api)?;
+    if list.is_empty() {
+        println!("No scenes set up yet.");
+        return Ok(());
+    }
+    let width = list.iter().map(|s| s["name"].as_str().unwrap_or("").chars().count()).max().unwrap_or(4).max(4);
+    for s in &list {
+        let id = s["id"].as_i64().map(|n| n.to_string()).unwrap_or_else(|| "?".into());
+        let name = s["name"].as_str().unwrap_or("?");
+        let count = s["actions"].as_array().map(|a| a.len()).unwrap_or(0);
+        println!("  {} {id:<4} {name:<width$}  {}", ui::accent("✦"), ui::dim(&format!("{count} {}", if count == 1 { "action" } else { "actions" })));
+    }
+    Ok(())
+}
+
+pub fn run_scene(api: &Api, which: &str) -> Result<String> {
+    let list = scenes(api)?;
+    let q = which.trim().to_ascii_lowercase();
+    let scene = list
+        .iter()
+        .find(|s| {
+            s["id"].as_i64().is_some_and(|n| n.to_string() == q)
+                || s["name"].as_str().is_some_and(|n| n.to_ascii_lowercase() == q)
+        })
+        .or_else(|| {
+            list.iter().find(|s| {
+                s["name"].as_str().is_some_and(|n| n.to_ascii_lowercase().starts_with(&q))
+            })
+        })
+        .cloned()
+        .with_context(|| format!("there's no scene {which:?} (`tphome scenes` lists them)"))?;
+    let id = scene["id"].as_i64().context("scene has no id")?;
+    let name = scene["name"].as_str().unwrap_or("scene").to_string();
+    api.post(&format!("/scenes/{id}/run"))?;
+    Ok(name)
+}
+
+fn scene_action(api: &Api, which: &str) -> Result<()> {
+    let name = run_scene(api, which)?;
+    ui::done(&format!("Scene «{name}» ran."));
     Ok(())
 }
 

@@ -218,10 +218,46 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Personal shortcuts (`tpcloud <key>`) for scenes, lights, blinds and commands.
+    #[command(alias = "shortcut")]
+    Shortcuts {
+        #[command(subcommand)]
+        action: Option<ShortcutsAction>,
+    },
     #[cfg(feature = "host")]
     /// Run everything in the foreground (what the systemd service does).
     #[command(hide = true)]
     Serve,
+}
+
+#[derive(Subcommand)]
+enum ShortcutsAction {
+    /// Every saved shortcut (the same as `tpcloud shortcuts`).
+    List,
+    /// Create or update a shortcut (guided wizard when no action flags are passed).
+    Add {
+        /// Short key to run it with (`tpcloud <key>`, e.g. `1` or `dormir`).
+        key: Option<String>,
+        /// Optional friendly label.
+        #[arg(short, long)]
+        name: Option<String>,
+        /// Run a TPHome scene (id or name); repeatable.
+        #[arg(long, value_name = "SCENE")]
+        scene: Vec<String>,
+        /// Control a light (`ID:on|off|toggle`, e.g. `L0502:off`); repeatable.
+        #[arg(long, value_name = "ID:OP")]
+        light: Vec<String>,
+        /// Control a blind (`ID:up|down|stop|0-100`, e.g. `B0301:0`); repeatable.
+        #[arg(long, value_name = "ID:ACTION")]
+        blind: Vec<String>,
+        /// Run a `tpcloud` subcommand (e.g. `"sync now"`); repeatable.
+        #[arg(long, value_name = "ARGS", allow_hyphen_values = true)]
+        cmd: Vec<String>,
+    },
+    /// Run a shortcut by key (same as `tpcloud <key>`).
+    Run { key: String },
+    /// Remove a shortcut.
+    Remove { key: String },
 }
 
 #[derive(Subcommand)]
@@ -446,6 +482,13 @@ fn run() -> Result<()> {
         help::print(host_here());
         return Ok(());
     }
+    // Quick shortcut invocation (`tpcloud 1`, `tpcloud dormir`…): checked before clap when the
+    // argument isn't a flag or a built-in command name.
+    if args.len() == 2 && !args[1].starts_with('-') && !client::shortcuts::is_reserved(&args[1]) {
+        if let Some(sc) = client::shortcuts::find(&args[1]) {
+            return client::shortcuts::run_cli(&sc);
+        }
+    }
     let cli: Cli = help::parse(args);
     match cli.command {
         #[cfg(feature = "host")]
@@ -534,6 +577,14 @@ fn run() -> Result<()> {
             Some(SyncAction::Run) => client::sync::run(),
         },
         Some(Command::Home { args: rest }) => home::run(std::iter::once("tphome".to_string()).chain(rest)),
+        Some(Command::Shortcuts { action }) => match action {
+            None | Some(ShortcutsAction::List) => client::shortcuts::list_cli(),
+            Some(ShortcutsAction::Add { key, name, scene, light, blind, cmd }) => {
+                client::shortcuts::add_cli(key, name, scene, light, blind, cmd)
+            }
+            Some(ShortcutsAction::Run { key }) => client::shortcuts::run_by_key_cli(&key),
+            Some(ShortcutsAction::Remove { key }) => client::shortcuts::remove_cli(&key),
+        },
         #[cfg(feature = "host")]
         Some(Command::Install { adopt, no_start, this_file }) => install::install(adopt, !no_start, this_file),
         #[cfg(feature = "host")]

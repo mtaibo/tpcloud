@@ -8,6 +8,7 @@ pub mod drive;
 pub mod brain;
 pub mod net;
 pub mod releases;
+pub mod shortcuts;
 pub mod sync;
 mod tui;
 
@@ -141,27 +142,38 @@ fn local_hosts(n: &Value) -> Vec<String> {
     n["addresses"].as_array().into_iter().flatten().filter(|a| a["kind"] == "local").filter_map(|a| a["url"].as_str()).map(net::host_of).collect()
 }
 
-/// The network's addresses, home's first, then Tailscale's, then public ones (and the last used).
-fn candidates(n: &Value) -> Vec<String> {
+/// The network's addresses with priority rank (0 = local, 1 = tailscale, 2 = public / last used),
+/// deduplicated keeping the highest priority per URL.
+fn candidates_ranked(n: &Value) -> Vec<(u8, String)> {
     let rank = |k: &str| match k {
-        "local" => 0,
-        "tailscale" => 1,
-        _ => 2,
+        "local" => 0u8,
+        "tailscale" => 1u8,
+        _ => 2u8,
     };
-    let mut list: Vec<(i32, String)> = n["addresses"]
+    let mut list: Vec<(u8, String)> = n["addresses"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|a| Some((rank(a["kind"].as_str().unwrap_or("")), a["url"].as_str()?.to_string())))
         .collect();
-    list.sort();
-    let mut urls: Vec<String> = list.into_iter().map(|(_, u)| u).collect();
-    if let Some(last) = n["last_address"].as_str() {
-        if !urls.contains(&last.to_string()) {
-            urls.push(last.to_string());
+    list.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut out: Vec<(u8, String)> = Vec::new();
+    for (r, u) in list {
+        if !out.iter().any(|(_, existing)| existing == &u) {
+            out.push((r, u));
         }
     }
-    urls
+    if let Some(last) = n["last_address"].as_str() {
+        if !last.is_empty() && !out.iter().any(|(_, existing)| existing == last) {
+            out.push((2, last.to_string()));
+        }
+    }
+    out
+}
+
+/// The network's addresses, home's first, then Tailscale's, then public ones (and the last used).
+fn candidates(n: &Value) -> Vec<String> {
+    candidates_ranked(n).into_iter().map(|(_, u)| u).collect()
 }
 
 /// Signed in to the network in use, at the fastest address that answers.
@@ -175,33 +187,101 @@ fn connect_to(n: Value) -> Result<(Remote, Value)> {
     if n["token"].as_str().is_none() {
         bail!("signed out of {}: `tpcloud login`", n["name"].as_str().unwrap_or("it"));
     }
+    let ranked = candidates_ranked(&n);
+    if ranked.is_empty() {
+        bail!("{} has no saved addresses: `tpcloud login`", n["name"].as_str().unwrap_or("the network"));
+    }
     let token = n["token"].as_str().map(str::to_string);
     let anchor = anchor_of(&n);
     let hosts = local_hosts(&n);
     let id = n["id"].as_str().unwrap_or("").to_string();
-    let mut home_failed = false;
-    for url in candidates(&n) {
-        let remote = Remote::new(&url, anchor.as_deref(), &hosts, token.clone());
-        if remote.answers_as(&id) {
-            if home_failed && !hosts.contains(&net::host_of(&url).to_string()) {
-                if let Some(fresh) = relearn_home(&n, &url) {
-                    // Home answers now with what the host says today: take the fast way.
-                    let fresh_hosts = local_hosts(&fresh);
-                    let fresh_anchor = anchor_of(&fresh);
-                    for home in candidates(&fresh).into_iter().filter(|u| fresh_hosts.contains(&net::host_of(u).to_string())) {
-                        let r = Remote::new(&home, fresh_anchor.as_deref(), &fresh_hosts, token.clone());
-                        if r.answers_as(&id) {
-                            return Ok((r, fresh));
-                        }
+
+    // Race every address in parallel in detached threads so an unreachable `.local` name
+    // (whose OS mDNS lookup blocks for 5 s on macOS) never stalls the public fallback.
+    let (tx, rx) = std::sync::mpsc::channel::<(u8, Option<Remote>)>();
+    let mut pending_by_rank = [0usize; 3];
+    for (rank, url) in &ranked {
+        pending_by_rank[(*rank as usize).min(2)] += 1;
+        let tx = tx.clone();
+        let rank = *rank;
+        let url = url.clone();
+        let anchor = anchor.clone();
+        let hosts = hosts.clone();
+        let token = token.clone();
+        let id = id.clone();
+        std::thread::spawn(move || {
+            let mut remote = Remote::new(&url, anchor.as_deref(), &hosts, token);
+            let res = remote.probe_card(&id).map(|card| {
+                remote.card = card;
+                remote
+            });
+            let _ = tx.send((rank, res));
+        });
+    }
+    drop(tx);
+
+    // If a lower-priority address (e.g. public) answers first while a higher-priority one
+    // (local / tailscale) is still in flight, give the higher-priority one up to 350 ms total
+    // from start to win — plenty for LAN mDNS+TLS, zero noticeable delay away from home.
+    const PREFER_WINDOW: std::time::Duration = std::time::Duration::from_millis(350);
+    const OVERALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+    let started = std::time::Instant::now();
+    let mut remaining = ranked.len();
+    let mut best: Option<(u8, Remote)> = None;
+    let mut grace_deadline: Option<std::time::Instant> = None;
+
+    let has_better_pending = |pending: &[usize; 3], rank: u8| -> bool {
+        (0..rank as usize).any(|r| pending[r] > 0)
+    };
+
+    while remaining > 0 {
+        if let Some((best_rank, _)) = &best {
+            if *best_rank == 0 || !has_better_pending(&pending_by_rank, *best_rank) {
+                break;
+            }
+        }
+        let wait = match grace_deadline {
+            Some(dl) => match dl.checked_duration_since(std::time::Instant::now()) {
+                Some(d) => d,
+                None => break,
+            },
+            None => match (started + OVERALL_TIMEOUT).checked_duration_since(std::time::Instant::now()) {
+                Some(d) => d,
+                None => break,
+            },
+        };
+        match rx.recv_timeout(wait) {
+            Ok((rank, found)) => {
+                remaining -= 1;
+                let idx = (rank as usize).min(2);
+                pending_by_rank[idx] = pending_by_rank[idx].saturating_sub(1);
+                if let Some(remote) = found {
+                    if best.as_ref().is_none_or(|(b, _)| rank < *b) {
+                        best = Some((rank, remote));
                     }
-                    return Ok((Remote::new(&url, fresh_anchor.as_deref(), &fresh_hosts, token.clone()), fresh));
+                    if rank == 0 {
+                        break;
+                    }
+                    if grace_deadline.is_none() {
+                        grace_deadline = Some(started + PREFER_WINDOW);
+                    }
                 }
             }
-            return Ok((remote, n));
+            Err(_) => break,
         }
-        if hosts.contains(&net::host_of(&url).to_string()) {
-            home_failed = true;
+    }
+
+    if let Some((rank, remote)) = best {
+        // Away from home (or if local CA rotated), refresh local addresses/CA in the background at
+        // most once an hour without blocking the command.
+        if rank > 0 && !hosts.is_empty() && !hosts.contains(&net::host_of(&remote.base)) {
+            let n_bg = n.clone();
+            let url_bg = remote.base.clone();
+            std::thread::spawn(move || {
+                let _ = relearn_home(&n_bg, &url_bg);
+            });
         }
+        return Ok((remote, n));
     }
     bail!("none of {}'s addresses answer right now", n["name"].as_str().unwrap_or("the network's"))
 }
@@ -581,7 +661,7 @@ pub fn networks(action: Option<(String, String)>) -> Result<()> {
 pub fn whoami() -> Result<()> {
     let (remote, n) = connect()?;
     let me = remote.get("/auth/passkey/me")?;
-    let card = remote.get("/.well-known/tpcloud").unwrap_or(Value::Null);
+    let card = if !remote.card.is_null() { remote.card.clone() } else { remote.get("/.well-known/tpcloud").unwrap_or(Value::Null) };
     println!("{} {}  {}", ui::bold(n["name"].as_str().unwrap_or("")), ui::dim(card["version"].as_str().unwrap_or("")), ui::accent(&remote.base));
     println!("{}  {}{}", ui::dim("Signed in as"), me["email"].as_str().unwrap_or(""), if me["is_admin"] == true { ui::dim("  admin") } else { String::new() });
     let modules: Vec<&str> = me["modules"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).collect();

@@ -12,21 +12,32 @@ use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
+    PROVIDER.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider())).clone()
 }
 
 fn system_roots() -> Arc<RootCertStore> {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    Arc::new(roots)
+    static ROOTS: OnceLock<Arc<RootCertStore>> = OnceLock::new();
+    ROOTS
+        .get_or_init(|| {
+            let mut roots = RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            Arc::new(roots)
+        })
+        .clone()
 }
 
 fn webpki(roots: Arc<RootCertStore>) -> Arc<WebPkiServerVerifier> {
     WebPkiServerVerifier::builder_with_provider(roots, provider()).build().expect("a verifier for these roots")
+}
+
+fn system_webpki() -> Arc<WebPkiServerVerifier> {
+    static VERIFIER: OnceLock<Arc<WebPkiServerVerifier>> = OnceLock::new();
+    VERIFIER.get_or_init(|| webpki(system_roots())).clone()
 }
 
 #[derive(Debug)]
@@ -95,6 +106,7 @@ pub fn remember_local(host: &str, ips: Vec<std::net::IpAddr>) {
     LOCAL_NAMES.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, ips);
 }
 
+#[cfg(not(target_os = "macos"))]
 fn lookup_local(host: &str) -> Vec<std::net::IpAddr> {
     let key = host.trim_end_matches('.').to_ascii_lowercase();
     if let Some(ips) = LOCAL_NAMES.lock().unwrap().as_ref().and_then(|m| m.get(&key)) {
@@ -102,8 +114,8 @@ fn lookup_local(host: &str) -> Vec<std::net::IpAddr> {
     }
     let Ok(daemon) = mdns_sd::ServiceDaemon::new() else { return vec![] };
     let mut ips: Vec<std::net::IpAddr> = Vec::new();
-    if let Ok(rx) = daemon.resolve_hostname(&format!("{key}."), Some(2500)) {
-        let until = std::time::Instant::now() + Duration::from_millis(2500);
+    if let Ok(rx) = daemon.resolve_hostname(&format!("{key}."), Some(1500)) {
+        let until = std::time::Instant::now() + Duration::from_millis(1500);
         while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
             match rx.recv_timeout(left) {
                 Ok(mdns_sd::HostnameResolutionEvent::AddressesFound(_, found)) => {
@@ -131,12 +143,27 @@ fn lookup_local(host: &str) -> Vec<std::net::IpAddr> {
 
 fn resolve(addr: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
     use std::net::ToSocketAddrs;
+    let (host, port) = addr.rsplit_once(':').unwrap_or((addr, "443"));
+    let lower = host.to_ascii_lowercase();
+    let key = lower.trim_end_matches('.');
+    if key.ends_with(".local") {
+        if let Some(ips) = LOCAL_NAMES.lock().unwrap().as_ref().and_then(|m| m.get(key)).cloned() {
+            let port: u16 = port.parse().unwrap_or(443);
+            let found: Vec<_> = ips.into_iter().map(|ip| std::net::SocketAddr::new(ip, port)).collect();
+            if !found.is_empty() {
+                return Ok(found);
+            }
+        }
+    }
     let system = addr.to_socket_addrs().map(|a| a.collect::<Vec<_>>());
     if matches!(&system, Ok(a) if !a.is_empty()) {
         return system;
     }
-    let (host, port) = addr.rsplit_once(':').unwrap_or((addr, "443"));
-    if host.to_ascii_lowercase().trim_end_matches('.').ends_with(".local") {
+    // On macOS, mDNSResponder already tried mDNS inside `to_socket_addrs()`; running mdns-sd
+    // afterwards only wastes another couple of seconds. On Linux (static musl / no nss-mdns) we
+    // need the mdns-sd fallback.
+    #[cfg(not(target_os = "macos"))]
+    if key.ends_with(".local") {
         let port: u16 = port.parse().unwrap_or(443);
         let found: Vec<_> = lookup_local(host).into_iter().map(|ip| std::net::SocketAddr::new(ip, port)).collect();
         if !found.is_empty() {
@@ -263,7 +290,7 @@ fn parse_card(v: &Value) -> Result<Card> {
 pub fn load_card(address: &str) -> Result<(Card, Option<Vec<u8>>)> {
     let base = normalize(address).context("that isn't an address")?;
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let probe = agent_with(Verifier { roots: webpki(system_roots()), anchored: HashMap::new(), seen: Some(seen.clone()) }, Duration::from_secs(8));
+    let probe = agent_with(Verifier { roots: system_webpki(), anchored: HashMap::new(), seen: Some(seen.clone()) }, Duration::from_secs(8));
     let body: Value = probe
         .get(&format!("{base}/.well-known/tpcloud"))
         .call()
@@ -277,7 +304,7 @@ pub fn load_card(address: &str) -> Result<(Card, Option<Vec<u8>>)> {
     let host = host_of(&base);
     let name = ServerName::try_from(host).map_err(|_| anyhow!("bad host name"))?;
     let now = UnixTime::now();
-    if webpki(system_roots()).verify_server_cert(&chain[0], &chain[1..], &name, &[], now).is_ok() {
+    if system_webpki().verify_server_cert(&chain[0], &chain[1..], &name, &[], now).is_ok() {
         return Ok((card, None));
     }
     let expected = body["ca_sha256"].as_str().context("its certificate isn't trusted here, and it names no authority of its own")?;
@@ -300,7 +327,7 @@ pub fn load_card(address: &str) -> Result<(Card, Option<Vec<u8>>)> {
 /// the authority when the network has none.
 pub fn relearn(public: &str) -> Result<(Card, Option<Vec<u8>>)> {
     let base = normalize(public).context("that isn't an address")?;
-    let strict = agent_with(Verifier { roots: webpki(system_roots()), anchored: HashMap::new(), seen: None }, Duration::from_secs(8));
+    let strict = agent_with(Verifier { roots: system_webpki(), anchored: HashMap::new(), seen: None }, Duration::from_secs(8));
     let body: Value = strict.get(&format!("{base}/.well-known/tpcloud")).call().map_err(|e| anyhow!(short(e))).and_then(|r| json_of(r))?;
     let card = parse_card(&body)?;
     let Some(expected) = body["ca_sha256"].as_str() else { return Ok((card, None)) };
@@ -350,6 +377,7 @@ fn short(e: ureq::Error) -> String {
 }
 
 /// One address of a network, with the session's token.
+#[derive(Clone)]
 pub struct Remote {
     pub base: String,
     agent: ureq::Agent,
@@ -357,6 +385,9 @@ pub struct Remote {
     /// Whether a change that needs a recent sign-in may ask for a code on the terminal (false in
     /// the full-screen app, which asks in its own footer).
     pub ask_reauth: bool,
+    /// The `/.well-known/tpcloud` card fetched while picking this address, so callers don't pay
+    /// for a second round-trip.
+    pub card: Value,
 }
 
 /// What the server says when a change needs its owner to prove who they are again (a code or a
@@ -379,8 +410,8 @@ impl Remote {
                 }
             }
         }
-        let agent = agent_with(Verifier { roots: webpki(system_roots()), anchored, seen: None }, Duration::from_secs(120));
-        Remote { base: base.trim_end_matches('/').to_string(), agent, token, ask_reauth: true }
+        let agent = agent_with(Verifier { roots: system_webpki(), anchored, seen: None }, Duration::from_secs(120));
+        Remote { base: base.trim_end_matches('/').to_string(), agent, token, ask_reauth: true, card: Value::Null }
     }
 
     fn request(&self, method: &str, path: &str) -> ureq::Request {
@@ -391,15 +422,17 @@ impl Remote {
         r
     }
 
-    /// Whether this address answers as this network, quickly (to pick the fastest).
-    pub fn answers_as(&self, id: &str) -> bool {
-        self.agent
+    /// Whether this address answers as this network, quickly (to pick the fastest), returning its
+    /// `/.well-known/tpcloud` card.
+    pub fn probe_card(&self, id: &str) -> Option<Value> {
+        let v = self
+            .agent
             .get(&format!("{}/.well-known/tpcloud", self.base))
             .timeout(Duration::from_millis(2500))
             .call()
             .ok()
-            .and_then(|r| json_of(r).ok())
-            .is_some_and(|v| v["id"].as_str() == Some(id))
+            .and_then(|r| json_of(r).ok())?;
+        (v["id"].as_str() == Some(id)).then_some(v)
     }
 
     fn finish(result: std::result::Result<ureq::Response, ureq::Error>) -> Result<ureq::Response> {
