@@ -75,6 +75,7 @@ ROUTE_POLICY: dict[tuple[str, str], str] = {
     # Health & internal
     ("GET", "/health"): "public",
     ("GET", "/internal/accounts/{email}"): "internal",
+    ("GET", "/auth/modules/users"): "internal",
     # Public network metadata & local CA
     ("GET", "/auth/network"): "public",
     ("GET", "/auth/network/ca.crt"): "public",

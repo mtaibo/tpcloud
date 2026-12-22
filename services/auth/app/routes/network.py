@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
 from config import ADDRESSES, CA_CERT, LOCAL_ADDRESSES, MODULES, NETWORK_ID, NETWORK_NAME, VERSION
+from routes.modules import external_modules
 
 router = APIRouter(prefix="/auth")
 
@@ -75,6 +76,8 @@ def network_card():
         "version": VERSION,
         "addresses": [{"url": url, "kind": address_kind(url)} for url in ADDRESSES],
         "modules": MODULES,
+        # Installed external modules (name, title, icon, path): the apps show their cards.
+        "external_modules": [{k: m[k] for k in ("name", "title", "icon", "tint", "path")} for m in external_modules(is_admin=False)],
         "ca_sha256": _ca_fingerprint(CA_CERT),
     }
 

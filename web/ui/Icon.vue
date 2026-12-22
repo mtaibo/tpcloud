@@ -70,12 +70,15 @@ const paths = {
   chart: '<path d="M4 20h16"/><rect x="5.5" y="11" width="3" height="6" rx="1"/><rect x="10.5" y="6" width="3" height="11" rx="1"/><rect x="15.5" y="9" width="3" height="8" rx="1"/>',
   flame: '<path d="M12 21c-3.6 0-6-2.4-6-5.7 0-2.6 1.6-4.3 2.9-5.6.3 1.6 1.1 2.6 2.1 3.1-.3-3.2 1.1-6.4 3.6-8.3-.2 2.5.9 4.2 2.2 5.7 1 1.2 1.7 2.6 1.7 4.4 0 3.6-2.6 6.4-6.5 6.4z"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4.8A1.8 1.8 0 0 1 3 13.2V4.8A1.8 1.8 0 0 1 4.8 3h8.4A1.8 1.8 0 0 1 15 4.8V5"/>',
+  film: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M7.5 4.5v15M16.5 4.5v15M3.5 9h4M3.5 15h4M16.5 9h4M16.5 15h4"/>',
 }
 
 const props = defineProps({
   name: { type: String, required: true },
   size: { type: [Number, String], default: 22 },
   weight: { type: [Number, String], default: 1.8 },
+  // Drawn when there's no icon by that name (an external module's own choice, say).
+  fallback: { type: String, default: '' },
 })
 </script>
 
@@ -91,6 +94,6 @@ const props = defineProps({
     stroke-linecap="round"
     stroke-linejoin="round"
     aria-hidden="true"
-    v-html="paths[props.name] || ''"
+    v-html="paths[props.name] || paths[props.fallback] || ''"
   />
 </template>

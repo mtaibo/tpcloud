@@ -364,6 +364,8 @@ fn draw_status(f: &mut Frame, data: &Data, area: Rect) {
     for p in &st.processes {
         let (dot, color, detail) = if p.running {
             ("●", GREEN, format!("up {}{}", status::ago(p.since), if p.restarts > 0 { format!(" · restarted {}×", p.restarts) } else { String::new() }))
+        } else if p.done {
+            ("●", GREEN, format!("finished {}", status::ago(p.since)))
         } else {
             ("●", ORANGE, format!("down {}", p.last_exit.clone().unwrap_or_default()))
         };

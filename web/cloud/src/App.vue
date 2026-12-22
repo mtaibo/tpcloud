@@ -23,7 +23,14 @@ const allServices = () => [
   { module: 'brain', name: t('Brain', 'Cerebro'), description: t('Your second brain, for every AI', 'Tu segundo cerebro, para cualquier IA'), icon: 'brain', tint: 'purple', url: '/brain/' },
   { module: null, name: t('Account', 'Cuenta'), description: t('Security and devices', 'Seguridad y dispositivos'), icon: 'person', tint: 'gray', url: '/accounts' },
 ]
-const services = computed(() => allServices().filter(s => !s.module || user.value?.modules?.includes(s.module)))
+// External modules installed on this server (cli/src/modules.rs), before Account.
+const externalServices = () => (user.value?.external_modules || []).map(m => ({
+  name: m.title, description: m.description, icon: m.icon, tint: m.tint || 'gray', url: m.path, external: true,
+}))
+const services = computed(() => {
+  const own = allServices().filter(s => !s.module || user.value?.modules?.includes(s.module))
+  return [...own.slice(0, -1), ...externalServices(), own[own.length - 1]]
+})
 
 const greeting = computed(() => {
   const h = new Date().getHours()
@@ -101,8 +108,8 @@ async function confirmSignOut() {
 
       <div class="stack">
         <div class="grid">
-          <a v-for="s in services" :key="s.name" :href="s.url" class="tile">
-            <span class="tile-icon" :style="{ background: `var(--${s.tint})` }"><Icon :name="s.icon" :size="28" :weight="1.9" /></span>
+          <a v-for="s in services" :key="s.url" :href="s.url" class="tile">
+            <span class="tile-icon" :style="{ background: `var(--${s.tint})` }"><Icon :name="s.icon" fallback="app" :size="28" :weight="1.9" /></span>
             <span class="tile-text">
               <span class="headline">{{ s.name }}</span>
               <span class="footnote secondary">{{ s.description }}</span>

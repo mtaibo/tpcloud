@@ -7,8 +7,8 @@
 use anyhow::{bail, Context, Result};
 use std::time::Duration;
 
-const REPO: &str = "https://github.com/mtaibo/tpcloud";
-const API: &str = "https://api.github.com/repos/mtaibo/tpcloud/releases/latest";
+/// TPCloud's own repository. External modules (modules.rs) are read the same way from theirs.
+const TPCLOUD: &str = "mtaibo/tpcloud";
 
 pub struct Asset {
     pub url: String,
@@ -38,25 +38,38 @@ fn agent(redirects: u32) -> ureq::Agent {
 }
 
 pub fn latest() -> Result<Latest> {
-    // github.com/…/releases/latest redirects to …/releases/tag/vX.Y.Z.
-    let answer = agent(0).get(&format!("{REPO}/releases/latest")).call().context("couldn't reach GitHub")?;
-    let tag = answer
-        .header("Location")
-        .and_then(|l| l.rsplit_once("/releases/tag/"))
-        .map(|(_, t)| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .context("GitHub didn't say which release is the newest")?;
+    release(TPCLOUD, None)
+}
+
+/// A release of `owner/repo`: the newest, or the one tagged `tag` (`v1.2.0` or `1.2.0`).
+pub fn release(repo: &str, tag: Option<&str>) -> Result<Latest> {
+    let site = format!("https://github.com/{repo}");
+    let tag = match tag {
+        Some(t) if t.starts_with('v') => t.to_string(),
+        Some(t) => format!("v{t}"),
+        None => {
+            // github.com/…/releases/latest redirects to …/releases/tag/vX.Y.Z.
+            let answer = agent(0).get(&format!("{site}/releases/latest")).call().with_context(|| format!("couldn't reach {repo} on GitHub"))?;
+            answer
+                .header("Location")
+                .and_then(|l| l.rsplit_once("/releases/tag/"))
+                .map(|(_, t)| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .with_context(|| format!("GitHub didn't say which release of {repo} is the newest"))?
+        }
+    };
     let version = tag.trim_start_matches('v').to_string();
-    let base = format!("{REPO}/releases/download/{tag}");
+    let base = format!("{site}/releases/download/{tag}");
     match agent(5).get(&format!("{base}/SHA256SUMS")).call() {
         Ok(r) => {
             let assets = parse_sums(&r.into_string()?, &base);
             if assets.is_empty() {
-                bail!("TPCloud {version}'s list of checksums is empty");
+                bail!("{repo} {version}'s list of checksums is empty");
             }
             Ok(Latest { version, assets })
         }
-        Err(ureq::Error::Status(404, _)) => from_api(),
+        Err(ureq::Error::Status(404, _)) if repo == TPCLOUD => from_api(repo, &tag),
+        Err(ureq::Error::Status(404, _)) => bail!("{repo} {version} has no SHA256SUMS (or no such release)"),
         Err(e) => Err(e).context("couldn't read the release's checksums"),
     }
 }
@@ -75,9 +88,9 @@ fn parse_sums(text: &str, base: &str) -> Vec<(String, Asset)> {
         .collect()
 }
 
-fn from_api() -> Result<Latest> {
+fn from_api(repo: &str, tag: &str) -> Result<Latest> {
     let body = agent(5)
-        .get(API)
+        .get(&format!("https://api.github.com/repos/{repo}/releases/tags/{tag}"))
         .set("Accept", "application/vnd.github+json")
         .call()
         .context("couldn't reach GitHub")?

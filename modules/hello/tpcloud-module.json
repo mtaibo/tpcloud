@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "name": "hello",
+  "title": "Hello",
+  "description": "The example external module",
+  "version": "0.1.0",
+  "icon": "app",
+  "tint": "teal",
+  "min_tpcloud": "0.11.0",
+  "storage": [
+    { "name": "files", "default": "{data}/files", "backup": false, "dirs": ["inbox"] }
+  ],
+  "services": [
+    { "name": "api", "command": "{python}", "args": ["-I", "{code}/api.py"], "env": { "HELLO_GREETING": "Hola" } }
+  ],
+  "routes": [
+    { "path": "/api", "service": "api" },
+    { "path": "/api/admin", "service": "api", "auth": "admin" }
+  ],
+  "web": "web",
+  "setup": { "command": "{python}", "args": ["-I", "{code}/setup.py"] },
+  "backup": { "exclude": ["cache"] }
+}

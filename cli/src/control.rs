@@ -201,7 +201,7 @@ fn overview() -> Value {
         "local_host": network::local_host(),
         "modules": s.modules,
         "processes": s.processes.iter().map(|p| json!({
-            "name": p.name, "running": p.running, "since": p.since, "restarts": p.restarts, "last_exit": p.last_exit,
+            "name": p.name, "running": p.running || p.done, "done": p.done, "since": p.since, "restarts": p.restarts, "last_exit": p.last_exit,
         })).collect::<Vec<_>>(),
         "files": { "path": files, "space": space, "pool": storage::status_line(&env).map(|(line, ok)| json!({ "line": line, "ok": ok })) },
         "backup": {

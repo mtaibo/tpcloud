@@ -1,0 +1,1336 @@
+//! External modules: apps that live in a repository of their own and plug into this server, served
+//! on the same address under `/<name>`, behind the same sign-in, run by the same supervisor.
+//!
+//! A module is a GitHub release with `tpcloud-module.tar.gz` (its own files and its manifest,
+//! `tpcloud-module.json`) and `SHA256SUMS`, or a folder on this machine while it's being made.
+//! The manifest says what to download from elsewhere (upstream builds, checked by sha256), which
+//! processes to run, which paths the gateway sends to them and with which sign-in, which folders it
+//! keeps things in, and a setup command run after every start.
+//!
+//! - Code: /opt/tpcloud/modules/<name> (root's, readable). Replaced whole on an update.
+//! - Data: /var/lib/tpcloud/modules/<name>, owned by the module's own system user
+//!   (`tpcloud-<name>`), in the nightly backup minus what the manifest leaves out.
+//! - Storage: big folders it asks for (a media library), by default on the files disk.
+//! - What's installed, its ports and secrets: /var/lib/tpcloud/modules.json (root's only).
+//!
+//! The gateway learns who's asking from auth (`X-TPCloud-User`, `-User-Id`, `-Admin`, set by
+//! `forward_auth` and stripped from what clients send), and a module asks auth for the list of
+//! accounts with its own key (`X-TPCloud-Module-Key`, only on 127.0.0.1).
+
+use crate::client::releases;
+use crate::services::{Service, Settings};
+use crate::{envfile, harden, install, paths, platform, ui};
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub const MANIFEST: &str = "tpcloud-module.json";
+/// The release file a module's repository publishes.
+pub const PACKAGE: &str = "tpcloud-module.tar.gz";
+const SCHEMA: u64 = 1;
+/// Where modules' processes listen (127.0.0.1 only), away from TPCloud's own 84xx.
+const PORTS: std::ops::Range<u16> = 8500..9000;
+/// Paths of TPCloud itself, and names that would read as part of it.
+const RESERVED: [&str; 22] = [
+    "auth", "login", "accounts", "store", "share", "photos", "home", "brain", "cloud", "trust", "setup", "ui", "api", "assets",
+    "firmware", "modules", "module", "tpcloud", "well-known", "static", "admin", "server",
+];
+const TINTS: [&str; 10] = ["blue", "pink", "teal", "orange", "purple", "gray", "green", "red", "yellow", "indigo"];
+
+// ── The manifest ────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Auth {
+    /// Anyone signed in.
+    Session,
+    /// Signed in and an admin.
+    Admin,
+    /// No sign-in at the gateway: the module checks (an app with its own accounts, a public link).
+    Public,
+}
+
+#[derive(Debug, Clone)]
+pub struct Artifact {
+    pub name: String,
+    pub url: String,
+    pub sha256: String,
+    /// `arm64`, `amd64` or none (any).
+    pub arch: Option<String>,
+    /// `tar` (any compression `tar` reads), `zip` or `file` (kept as it is, made executable).
+    pub format: String,
+    pub strip: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Storage {
+    pub name: String,
+    pub default: String,
+    pub backup: bool,
+    pub dirs: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModService {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Route {
+    /// Under the module's own prefix: `/api` is `/<name>/api`.
+    pub path: String,
+    pub service: String,
+    pub auth: Auth,
+    /// Whether it's reachable through the Cloudflare tunnel (streaming video isn't allowed there).
+    pub tunnel: bool,
+    /// Whether the module's prefix is taken off before passing it on (apps with a URL base of their
+    /// own keep it).
+    pub strip: bool,
+    /// A Content-Security-Policy of its own, for apps TPCloud's default would break.
+    pub csp: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Manifest {
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    pub version: String,
+    pub icon: String,
+    pub tint: String,
+    pub min_tpcloud: Option<String>,
+    pub artifacts: Vec<Artifact>,
+    pub storage: Vec<Storage>,
+    pub services: Vec<ModService>,
+    pub routes: Vec<Route>,
+    /// A folder of the package served at `/<name>/` (to anyone signed in), its index.html for any
+    /// path that isn't a file.
+    pub web: Option<String>,
+    pub web_auth: Auth,
+    pub setup: Option<ModService>,
+    /// Folders of its data left out of the nightly backup (caches, transcodes).
+    pub backup_exclude: Vec<String>,
+}
+
+fn is_name(s: &str) -> bool {
+    (2..=24).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !s.ends_with('-')
+}
+
+/// A relative path inside something: no `..`, no leading `/`, plain characters.
+fn is_rel_path(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('/')
+        && s.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./ ".contains(c))
+}
+
+fn is_route_path(s: &str) -> bool {
+    s.starts_with('/') && s.len() > 1 && !s.ends_with('/') && s[1..].split('/').all(|p| !p.is_empty() && p != "." && p != "..") && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
+}
+
+fn text(v: &Value, key: &str) -> Result<String> {
+    v.get(key).and_then(Value::as_str).map(str::to_string).with_context(|| format!("the manifest needs \"{key}\""))
+}
+
+fn opt_text(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_str).map(str::to_string).filter(|s| !s.is_empty())
+}
+
+fn list<'a>(v: &'a Value, key: &str) -> Result<Vec<&'a Value>> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => Ok(items.iter().collect()),
+        Some(_) => bail!("\"{key}\" must be a list"),
+    }
+}
+
+fn strings(v: &Value, key: &str) -> Result<Vec<String>> {
+    list(v, key)?.into_iter().map(|s| s.as_str().map(str::to_string).with_context(|| format!("\"{key}\" must be a list of strings"))).collect()
+}
+
+fn auth_of(v: &Value, key: &str, default: Auth) -> Result<Auth> {
+    Ok(match v.get(key).and_then(Value::as_str) {
+        None => default,
+        Some("session") => Auth::Session,
+        Some("admin") => Auth::Admin,
+        Some("public") => Auth::Public,
+        Some(other) => bail!("\"{key}\" is session, admin or public, not {other}"),
+    })
+}
+
+fn service_of(v: &Value, what: &str) -> Result<ModService> {
+    let name = text(v, "name").or_else(|_| if what == "setup" { Ok("setup".into()) } else { bail!("every service needs a \"name\"") })?;
+    if !is_name(&name) {
+        bail!("service name {name:?}: 2-24 lowercase letters, digits and -");
+    }
+    let mut env = BTreeMap::new();
+    if let Some(map) = v.get("env").and_then(Value::as_object) {
+        for (k, val) in map {
+            if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                bail!("{what} {name}: environment variable {k:?} has a strange name");
+            }
+            env.insert(k.clone(), val.as_str().with_context(|| format!("{what} {name}: {k} must be a string"))?.to_string());
+        }
+    }
+    Ok(ModService { name, command: text(v, "command")?, args: strings(v, "args")?, env })
+}
+
+impl Manifest {
+    pub fn parse(body: &str) -> Result<Manifest> {
+        let v: Value = serde_json::from_str(body).context("the manifest isn't valid JSON")?;
+        let schema = v.get("schema").and_then(Value::as_u64).unwrap_or(0);
+        if schema != SCHEMA {
+            bail!("the manifest is schema {schema}; this TPCloud reads schema {SCHEMA}");
+        }
+        let name = text(&v, "name")?;
+        if !is_name(&name) || RESERVED.contains(&name.as_str()) {
+            bail!("module name {name:?}: 2-24 lowercase letters, digits and -, and not one of TPCloud's own paths");
+        }
+        let version = text(&v, "version")?;
+        if !crate::update::is_valid_version(&version) {
+            bail!("version {version:?} isn't like 1.2.3");
+        }
+        let tint = opt_text(&v, "tint").unwrap_or_else(|| "gray".into());
+        if !TINTS.contains(&tint.as_str()) {
+            bail!("tint {tint:?} is one of {}", TINTS.join(", "));
+        }
+        let icon = opt_text(&v, "icon").unwrap_or_else(|| "app".into());
+        if !icon.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+            bail!("icon {icon:?}: a name of TPCloud's icons, like film or app");
+        }
+
+        let mut artifacts = Vec::new();
+        for a in list(&v, "artifacts")? {
+            let art = Artifact {
+                name: text(a, "name")?,
+                url: text(a, "url")?,
+                sha256: text(a, "sha256")?.to_ascii_lowercase(),
+                arch: opt_text(a, "arch"),
+                format: opt_text(a, "format").unwrap_or_else(|| "tar".into()),
+                strip: a.get("strip").and_then(Value::as_u64).unwrap_or(0) as u32,
+            };
+            if !is_name(&art.name) {
+                bail!("artifact name {:?}: 2-24 lowercase letters, digits and -", art.name);
+            }
+            if !art.url.starts_with("https://") {
+                bail!("artifact {}: only https downloads", art.name);
+            }
+            if art.sha256.len() != 64 || !art.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+                bail!("artifact {}: sha256 must be 64 hex characters", art.name);
+            }
+            if !["tar", "zip", "file"].contains(&art.format.as_str()) {
+                bail!("artifact {}: format is tar, zip or file", art.name);
+            }
+            if let Some(arch) = &art.arch {
+                if !["arm64", "amd64"].contains(&arch.as_str()) {
+                    bail!("artifact {}: arch is arm64 or amd64", art.name);
+                }
+            }
+            artifacts.push(art);
+        }
+
+        let mut storage = Vec::new();
+        for s in list(&v, "storage")? {
+            let st = Storage {
+                name: text(s, "name")?,
+                default: opt_text(s, "default").unwrap_or_else(|| format!("{{files}}/{name}")),
+                backup: s.get("backup").and_then(Value::as_bool).unwrap_or(true),
+                dirs: strings(s, "dirs")?,
+            };
+            if !is_name(&st.name) {
+                bail!("storage name {:?}: 2-24 lowercase letters, digits and -", st.name);
+            }
+            if let Some(bad) = st.dirs.iter().find(|d| !is_rel_path(d)) {
+                bail!("storage {}: folder {bad:?} must be a plain relative path", st.name);
+            }
+            if !st.default.starts_with("{files}/") && !st.default.starts_with("{data}/") && !st.default.starts_with('/') {
+                bail!("storage {}: default starts with {{files}}/, {{data}}/ or /", st.name);
+            }
+            storage.push(st);
+        }
+
+        let services = list(&v, "services")?.into_iter().map(|s| service_of(s, "service")).collect::<Result<Vec<_>>>()?;
+        let mut seen = std::collections::BTreeSet::new();
+        for s in &services {
+            if s.name == "setup" || !seen.insert(s.name.clone()) {
+                bail!("service {:?} is there twice (or is named setup)", s.name);
+            }
+        }
+
+        let web = opt_text(&v, "web");
+        if let Some(w) = &web {
+            if !is_rel_path(w) {
+                bail!("web {w:?} must be a folder of the package");
+            }
+        }
+        let web_auth = auth_of(&v, "web_auth", Auth::Session)?;
+
+        let mut routes = Vec::new();
+        for r in list(&v, "routes")? {
+            let route = Route {
+                path: text(r, "path")?,
+                service: text(r, "service")?,
+                auth: auth_of(r, "auth", Auth::Session)?,
+                tunnel: r.get("tunnel").and_then(Value::as_bool).unwrap_or(true),
+                strip: r.get("strip").and_then(Value::as_bool).unwrap_or(true),
+                csp: opt_text(r, "csp"),
+            };
+            if !is_route_path(&route.path) {
+                bail!("route {:?}: a path like /api (under /{name}), no trailing /", route.path);
+            }
+            if !services.iter().any(|s| s.name == route.service) {
+                bail!("route {} goes to service {:?}, which isn't in \"services\"", route.path, route.service);
+            }
+            if let Some(csp) = &route.csp {
+                if csp.contains('"') || csp.contains('\n') || csp.contains('}') {
+                    bail!("route {}: csp can't have quotes, braces or new lines", route.path);
+                }
+            }
+            routes.push(route);
+        }
+        // Longest first: the gateway tries them in this order.
+        routes.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+        if routes.windows(2).any(|w| w[0].path == w[1].path) {
+            bail!("two routes with the same path");
+        }
+
+        let setup = match v.get("setup") {
+            None | Some(Value::Null) => None,
+            Some(s) => Some(service_of(s, "setup")?),
+        };
+        let backup_exclude = match v.get("backup") {
+            Some(b) => strings(b, "exclude")?,
+            None => Vec::new(),
+        };
+        if let Some(bad) = backup_exclude.iter().find(|d| !is_rel_path(d)) {
+            bail!("backup exclude {bad:?} must be a plain relative path inside the module's data");
+        }
+
+        Ok(Manifest {
+            title: opt_text(&v, "title").unwrap_or_else(|| name.clone()),
+            description: opt_text(&v, "description").unwrap_or_default(),
+            min_tpcloud: opt_text(&v, "min_tpcloud"),
+            name,
+            version,
+            icon,
+            tint,
+            artifacts,
+            storage,
+            services,
+            routes,
+            web,
+            web_auth,
+            setup,
+            backup_exclude,
+        })
+    }
+
+    pub fn read(dir: &Path) -> Result<Manifest> {
+        let body = std::fs::read_to_string(dir.join(MANIFEST)).with_context(|| format!("no {MANIFEST} in {}", dir.display()))?;
+        Manifest::parse(&body)
+    }
+
+    /// Its artifacts for this machine.
+    fn artifacts_here(&self) -> Vec<&Artifact> {
+        let arch = arch();
+        self.artifacts.iter().filter(|a| a.arch.as_deref().map_or(true, |x| Some(x) == arch)).collect()
+    }
+}
+
+fn arch() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "aarch64" => Some("arm64"),
+        "x86_64" => Some("amd64"),
+        _ => None,
+    }
+}
+
+// ── What's installed ────────────────────────────────────────────────────────────────────────
+
+/// One installed module: where it came from and what this server gave it.
+#[derive(Debug, Clone, Default)]
+pub struct Installed {
+    pub name: String,
+    /// `owner/repo` or a folder on this machine.
+    pub source: String,
+    pub version: String,
+    pub ports: BTreeMap<String, u16>,
+    pub storage: BTreeMap<String, String>,
+    pub secrets: BTreeMap<String, String>,
+    /// Its key for auth's list of accounts.
+    pub key: String,
+}
+
+fn registry_file() -> PathBuf {
+    paths::state_dir().join("modules.json")
+}
+
+pub fn code_root() -> PathBuf {
+    paths::app_dir().join("modules")
+}
+
+pub fn code_dir(name: &str) -> PathBuf {
+    code_root().join(name)
+}
+
+pub fn data_dir(name: &str) -> PathBuf {
+    paths::state_dir().join("modules").join(name)
+}
+
+pub fn user_of(name: &str) -> String {
+    format!("tpcloud-{name}")
+}
+
+fn map_of<T: Clone>(v: &Value, f: impl Fn(&Value) -> Option<T>) -> BTreeMap<String, T> {
+    v.as_object().map(|m| m.iter().filter_map(|(k, x)| f(x).map(|x| (k.clone(), x))).collect()).unwrap_or_default()
+}
+
+pub fn installed() -> Vec<Installed> {
+    let Ok(body) = std::fs::read_to_string(registry_file()) else { return Vec::new() };
+    let Ok(v) = serde_json::from_str::<Value>(&body) else {
+        eprintln!("tpcloud: {} is unreadable; no external modules", registry_file().display());
+        return Vec::new();
+    };
+    v["modules"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .filter(|(name, _)| is_name(name))
+                .map(|(name, x)| Installed {
+                    name: name.clone(),
+                    source: x["source"].as_str().unwrap_or("").to_string(),
+                    version: x["version"].as_str().unwrap_or("").to_string(),
+                    ports: map_of(&x["ports"], |p| p.as_u64().and_then(|p| u16::try_from(p).ok())),
+                    storage: map_of(&x["storage"], |s| s.as_str().map(str::to_string)),
+                    secrets: map_of(&x["secrets"], |s| s.as_str().map(str::to_string)),
+                    key: x["key"].as_str().unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn save(list: &[Installed]) -> Result<()> {
+    let mut modules = Map::new();
+    for m in list {
+        modules.insert(
+            m.name.clone(),
+            json!({ "source": m.source, "version": m.version, "ports": m.ports, "storage": m.storage, "secrets": m.secrets, "key": m.key }),
+        );
+    }
+    let path = registry_file();
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode_0600().open(&tmp)?;
+        f.write_all(serde_json::to_string_pretty(&json!({ "modules": modules }))?.as_bytes())?;
+    }
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+trait Mode0600 {
+    fn mode_0600(&mut self) -> &mut Self;
+}
+impl Mode0600 for std::fs::OpenOptions {
+    fn mode_0600(&mut self) -> &mut Self {
+        use std::os::unix::fs::OpenOptionsExt;
+        self.mode(0o600)
+    }
+}
+
+fn random_hex(bytes: usize) -> Result<String> {
+    let mut buf = vec![0u8; bytes];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// A module with its manifest, as it's installed now.
+pub struct Loaded {
+    pub installed: Installed,
+    pub manifest: Manifest,
+}
+
+pub fn loaded() -> Vec<Loaded> {
+    installed()
+        .into_iter()
+        .filter_map(|i| match Manifest::read(&code_dir(&i.name)) {
+            Ok(manifest) if manifest.name == i.name => Some(Loaded { installed: i, manifest }),
+            Ok(_) => {
+                eprintln!("tpcloud: module {}: its manifest names another module; skipped", i.name);
+                None
+            }
+            Err(err) => {
+                eprintln!("tpcloud: module {}: {err:#}; skipped", i.name);
+                None
+            }
+        })
+        .collect()
+}
+
+// ── Placeholders ────────────────────────────────────────────────────────────────────────────
+
+/// What `{…}` in a manifest's commands, arguments and environment stand for.
+pub struct Placeholders {
+    pub values: BTreeMap<String, String>,
+}
+
+impl Placeholders {
+    fn for_module(m: &Loaded, settings: &Settings, service: Option<&str>) -> Placeholders {
+        let name = &m.installed.name;
+        let mut values = BTreeMap::new();
+        let code = code_dir(name);
+        values.insert("code".into(), code.display().to_string());
+        values.insert("artifacts".into(), code.join("artifacts").display().to_string());
+        values.insert("data".into(), data_dir(name).display().to_string());
+        values.insert("python".into(), paths::runtime_dir().join("python/bin/python3").display().to_string());
+        values.insert("url".into(), settings.get("TPCLOUD_URL").unwrap_or("").trim_end_matches('/').to_string());
+        values.insert("prefix".into(), format!("/{name}"));
+        values.insert("auth".into(), format!("http://127.0.0.1:{}", crate::services::AUTH_PORT));
+        values.insert("module_key".into(), m.installed.key.clone());
+        for (svc, port) in &m.installed.ports {
+            values.insert(format!("port:{svc}"), port.to_string());
+        }
+        if let Some(port) = service.and_then(|s| m.installed.ports.get(s)) {
+            values.insert("port".into(), port.to_string());
+        }
+        for (st, path) in &m.installed.storage {
+            values.insert(format!("storage:{st}"), path.clone());
+        }
+        for (k, v) in &m.installed.secrets {
+            values.insert(format!("secret:{k}"), v.clone());
+        }
+        Placeholders { values }
+    }
+
+    /// `{name}` replaced; `{{` and `}}` are plain braces; anything unknown is an error.
+    pub fn expand(&self, s: &str) -> Result<String> {
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some(i) = rest.find(['{', '}']) {
+            out.push_str(&rest[..i]);
+            let tail = &rest[i..];
+            if tail.starts_with("{{") || tail.starts_with("}}") {
+                out.push_str(&tail[..1]);
+                rest = &tail[2..];
+                continue;
+            }
+            if tail.starts_with('}') {
+                bail!("a lone }} in {s:?} (write }}}} for a brace)");
+            }
+            let end = tail.find('}').with_context(|| format!("an unclosed {{ in {s:?}"))?;
+            let key = &tail[1..end];
+            let value = self.values.get(key).with_context(|| format!("{{{key}}} in {s:?} means nothing here"))?;
+            out.push_str(value);
+            rest = &tail[end + 1..];
+        }
+        out.push_str(rest);
+        Ok(out)
+    }
+}
+
+/// Secrets a manifest names as `{secret:x}`, made once at install and kept.
+fn secrets_named(manifest: &Manifest) -> Vec<String> {
+    let mut texts: Vec<&str> = Vec::new();
+    for s in manifest.services.iter().chain(manifest.setup.iter()) {
+        texts.push(&s.command);
+        texts.extend(s.args.iter().map(String::as_str));
+        texts.extend(s.env.values().map(String::as_str));
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for t in texts {
+        let mut rest = t;
+        while let Some(i) = rest.find("{secret:") {
+            let tail = &rest[i + 8..];
+            if let Some(end) = tail.find('}') {
+                names.insert(tail[..end].to_string());
+                rest = &tail[end..];
+            } else {
+                break;
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
+// ── The supervisor's side ───────────────────────────────────────────────────────────────────
+
+/// Every module's processes, for `services::plan`. A module whose user can't be found doesn't run:
+/// its processes never run as root or as TPCloud's own users.
+pub fn services(settings: &Settings) -> Vec<Service> {
+    let mut out = Vec::new();
+    for m in loaded() {
+        let name = m.installed.name.clone();
+        let Some(ids) = harden::ids_of(&user_of(&name)) else {
+            eprintln!("tpcloud: module {name}: system user {} missing; not started", user_of(&name));
+            continue;
+        };
+        let runs: Vec<(&ModService, bool)> = m.manifest.services.iter().map(|s| (s, false)).chain(m.manifest.setup.iter().map(|s| (s, true))).collect();
+        for (svc, oneshot) in runs {
+            let ctx = Placeholders::for_module(&m, settings, Some(&svc.name));
+            match service_for(&m, svc, &ctx, ids, oneshot) {
+                Ok(s) => out.push(s),
+                Err(err) => eprintln!("tpcloud: module {name}, {}: {err:#}; not started", svc.name),
+            }
+        }
+    }
+    out
+}
+
+fn service_for(m: &Loaded, svc: &ModService, ctx: &Placeholders, ids: (u32, u32), oneshot: bool) -> Result<Service> {
+    let name = &m.installed.name;
+    let data = data_dir(name);
+    let mut env = BTreeMap::new();
+    env.insert("PATH".into(), format!("{}:/usr/local/bin:/usr/bin:/bin", paths::runtime_dir().join("bin").display()));
+    env.insert("HOME".into(), data.display().to_string());
+    env.insert("LANG".into(), "C.UTF-8".into());
+    env.insert("TPCLOUD_MODULE".into(), name.clone());
+    env.insert("TPCLOUD_URL".into(), ctx.values["url"].clone());
+    env.insert("TPCLOUD_PREFIX".into(), format!("/{name}"));
+    env.insert("TPCLOUD_DATA".into(), data.display().to_string());
+    env.insert("TPCLOUD_CODE".into(), code_dir(name).display().to_string());
+    env.insert("TPCLOUD_AUTH_URL".into(), ctx.values["auth"].clone());
+    env.insert("TPCLOUD_MODULE_KEY".into(), m.installed.key.clone());
+    for (svc_name, port) in &m.installed.ports {
+        env.insert(format!("TPCLOUD_PORT_{}", svc_name.to_ascii_uppercase().replace('-', "_")), port.to_string());
+    }
+    if let Some(port) = m.installed.ports.get(&svc.name) {
+        env.insert("TPCLOUD_PORT".into(), port.to_string());
+    }
+    for (st, path) in &m.installed.storage {
+        env.insert(format!("TPCLOUD_STORAGE_{}", st.to_ascii_uppercase().replace('-', "_")), path.clone());
+    }
+    for (k, v) in &svc.env {
+        env.insert(k.clone(), ctx.expand(v)?);
+    }
+    Ok(Service {
+        name: format!("{name}-{}", svc.name),
+        program: PathBuf::from(ctx.expand(&svc.command)?),
+        args: svc.args.iter().map(|a| ctx.expand(a)).collect::<Result<_>>()?,
+        env,
+        cwd: data,
+        user: Some(ids),
+        bind_low_ports: false,
+        oneshot,
+    })
+}
+
+/// Before the processes start: each module's user, folders and owners, the gateway's routes, the
+/// card auth shows and the keys it checks. Run as root by the supervisor on every start.
+pub fn prepare(settings: &Settings) -> Result<()> {
+    let state = paths::state_dir();
+    let routes_dir = routes_dir();
+    std::fs::create_dir_all(&routes_dir)?;
+    for entry in std::fs::read_dir(&routes_dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "caddy") {
+            std::fs::remove_file(path)?;
+        }
+    }
+    std::fs::create_dir_all(state.join("modules"))?;
+    set_mode(&state.join("modules"), 0o711);
+
+    let mut cards = Vec::new();
+    let mut keys = Map::new();
+    let tunnel_host = tunnel_host(settings);
+    for m in loaded() {
+        let name = m.installed.name.clone();
+        let user = user_of(&name);
+        platform::accounts::ensure_group_and_user(&user, harden::ids_of(&user).is_some());
+        let Some(ids) = harden::ids_of(&user) else {
+            eprintln!("tpcloud: module {name}: couldn't make system user {user}");
+            continue;
+        };
+        let data = data_dir(&name);
+        std::fs::create_dir_all(&data)?;
+        set_mode(&data, 0o700);
+        harden::chown_tree(&data, ids);
+        for st in &m.manifest.storage {
+            let Some(path) = m.installed.storage.get(&st.name).map(PathBuf::from) else { continue };
+            if !harden::dedicated(&path) {
+                eprintln!("tpcloud: module {name}: storage {} is {}, not a folder of its own; left alone", st.name, path.display());
+                continue;
+            }
+            // Backed up: Store's group reads it (its mirror of the files disk runs as Store), and
+            // new files keep that group (setgid). Not backed up: the module's alone.
+            let owner = match (st.backup, harden::user_for(harden::STORE)) {
+                (true, Some((_, store_gid))) => (ids.0, store_gid),
+                _ => ids,
+            };
+            std::fs::create_dir_all(&path)?;
+            harden::chown_tree_once(&path, owner, &[]);
+            set_mode(&path, if owner.1 == ids.1 { 0o750 } else { 0o2750 });
+            for dir in &st.dirs {
+                let sub = path.join(dir);
+                if !sub.exists() {
+                    std::fs::create_dir_all(&sub)?;
+                    harden::chown_tree(&sub, owner);
+                    if owner.1 != ids.1 {
+                        let mut at = sub.clone();
+                        while at != path && at.starts_with(&path) {
+                            set_mode(&at, 0o2750);
+                            at.pop();
+                        }
+                    }
+                }
+            }
+        }
+        std::fs::write(routes_dir.join(format!("{name}.caddy")), caddy_routes(&m, tunnel_host.as_deref()))?;
+        keys.insert(name.clone(), Value::String(m.installed.key.clone()));
+        if m.manifest.web.is_some() {
+            cards.push(json!({
+                "name": name,
+                "title": m.manifest.title,
+                "description": m.manifest.description,
+                "icon": m.manifest.icon,
+                "tint": m.manifest.tint,
+                "version": m.installed.version,
+                "path": format!("/{name}/"),
+                "admin": m.manifest.web_auth == Auth::Admin,
+            }));
+        }
+    }
+    // What the dashboard and the apps list (auth reads it on every request): no secrets in it.
+    let cards_file = cards_file();
+    std::fs::write(&cards_file, Value::Array(cards).to_string())?;
+    set_mode(&cards_file, 0o644);
+    // Only auth (its group) and root read the modules' keys.
+    let keys_file = keys_file();
+    std::fs::write(&keys_file, Value::Object(keys).to_string())?;
+    let auth_gid = harden::user_for(harden::AUTH).map(|(_, g)| g).unwrap_or(0);
+    let _ = std::os::unix::fs::chown(&keys_file, Some(0), Some(auth_gid));
+    set_mode(&keys_file, 0o640);
+    Ok(())
+}
+
+pub fn routes_dir() -> PathBuf {
+    paths::state_dir().join("run/module-routes")
+}
+
+pub fn cards_file() -> PathBuf {
+    paths::state_dir().join("run/modules.json")
+}
+
+pub fn keys_file() -> PathBuf {
+    paths::state_dir().join("run/module-keys.json")
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+}
+
+/// The address the tunnel brings requests for, when there's a tunnel: routes kept off it answer
+/// 404 there.
+fn tunnel_host(settings: &Settings) -> Option<String> {
+    settings.tunnel()?;
+    let host = settings
+        .get(crate::network::TUNNEL_HOSTNAME)
+        .map(str::to_string)
+        .or_else(|| settings.get("TPCLOUD_URL").and_then(|u| u.split_once("://")).map(|(_, rest)| rest.split(['/', ':']).next().unwrap_or("").to_string()))?;
+    (!host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')).then_some(host)
+}
+
+/// The gateway's routes for a module, imported inside `(tpcloud)` so every address has them.
+pub fn caddy_routes(m: &Loaded, tunnel_host: Option<&str>) -> String {
+    let name = &m.installed.name;
+    let id = name.replace('-', "_");
+    let mut out = format!("# Module {name} {} (written by the supervisor on every start)\n", m.installed.version);
+    out.push_str(&format!("redir /{name} /{name}/ 308\n"));
+    out.push_str(&format!("handle /{name}/* {{\n"));
+    for (i, r) in m.manifest.routes.iter().enumerate() {
+        let Some(port) = m.installed.ports.get(&r.service) else { continue };
+        let path = format!("/{name}{}", r.path);
+        out.push_str(&format!("\t@m_{id}_{i} path {path} {path}/*\n"));
+        out.push_str(&format!("\thandle @m_{id}_{i} {{\n\t\troute {{\n"));
+        if let (false, Some(host)) = (r.tunnel, tunnel_host) {
+            out.push_str(&format!("\t\t\t@m_{id}_{i}_tunnel host {host}\n\t\t\trespond @m_{id}_{i}_tunnel 404\n"));
+        }
+        guard(&mut out, &r.auth, &format!("m_{id}_{i}"));
+        if let Some(csp) = &r.csp {
+            out.push_str(&format!("\t\t\theader Content-Security-Policy \"{csp}\"\n"));
+        }
+        if r.strip {
+            out.push_str(&format!("\t\t\turi strip_prefix /{name}\n"));
+        }
+        out.push_str(&format!("\t\t\treverse_proxy 127.0.0.1:{port}\n\t\t}}\n\t}}\n"));
+    }
+    out.push_str("\thandle {\n\t\troute {\n");
+    match &m.manifest.web {
+        Some(web) => {
+            guard(&mut out, &m.manifest.web_auth, &format!("m_{id}_web"));
+            out.push_str(&format!("\t\t\turi strip_prefix /{name}\n"));
+            out.push_str(&format!("\t\t\troot * {}\n", code_dir(name).join(web).display()));
+            out.push_str("\t\t\timport caching\n\t\t\ttry_files {path} {path}/ /index.html\n\t\t\tfile_server\n");
+        }
+        None => out.push_str("\t\t\trespond 404\n"),
+    }
+    out.push_str("\t\t}\n\t}\n}\n");
+    out
+}
+
+fn guard(out: &mut String, auth: &Auth, id: &str) {
+    match auth {
+        Auth::Public => {}
+        Auth::Session => out.push_str("\t\t\timport protected\n"),
+        Auth::Admin => {
+            out.push_str("\t\t\timport protected\n");
+            out.push_str(&format!("\t\t\t@{id}_not_admin not header X-TPCloud-Admin 1\n\t\t\trespond @{id}_not_admin \"Only admins can open this\" 403\n"));
+        }
+    }
+}
+
+/// Folders of the state the nightly backup leaves out (relative to it).
+pub fn backup_skips() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for m in loaded() {
+        for ex in &m.manifest.backup_exclude {
+            out.push(Path::new("modules").join(&m.installed.name).join(ex));
+        }
+    }
+    out
+}
+
+/// Storage folders kept out of Store's mirror of the files disk (`backup: false`), as rsync
+/// excludes relative to `source` (the mirror's source folder).
+pub fn mirror_excludes(source: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for m in loaded() {
+        for st in m.manifest.storage.iter().filter(|s| !s.backup) {
+            if let Some(rel) = m.installed.storage.get(&st.name).and_then(|p| Path::new(p).strip_prefix(source).ok().map(Path::to_path_buf)) {
+                if !rel.as_os_str().is_empty() {
+                    out.push(format!("/{}/", rel.display()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Storage folders of modules, which the files disk's owner (Store) must leave alone.
+pub fn storage_paths() -> Vec<PathBuf> {
+    installed().into_iter().flat_map(|i| i.storage.into_values().map(PathBuf::from)).collect()
+}
+
+/// Names of every module's processes, for `tpcloud logs`.
+pub fn process_names() -> Vec<String> {
+    loaded()
+        .into_iter()
+        .flat_map(|m| {
+            let name = m.installed.name.clone();
+            m.manifest.services.iter().chain(m.manifest.setup.iter()).map(move |s| format!("{name}-{}", s.name)).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+// ── Installing ──────────────────────────────────────────────────────────────────────────────
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout_read(std::time::Duration::from_secs(60))
+        .redirects(8)
+        .user_agent(&format!("tpcloud/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+}
+
+/// Downloads to `dest`, checking the sha256 as it goes.
+fn download(url: &str, sha256: &str, dest: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let answer = agent().get(url).call().with_context(|| format!("downloading {url}"))?;
+    let total: Option<u64> = answer.header("Content-Length").and_then(|l| l.parse().ok());
+    let mut reader = answer.into_reader();
+    let mut file = std::fs::File::create(dest)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut got: u64 = 0;
+    let mut shown = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        file.write_all(&buf[..n])?;
+        got += n as u64;
+        if got - shown > 50 * 1024 * 1024 {
+            shown = got;
+            match total {
+                Some(t) => println!("    {} of {}", crate::backup::human(got), crate::backup::human(t)),
+                None => println!("    {}", crate::backup::human(got)),
+            }
+        }
+    }
+    let sum: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if sum != sha256 {
+        let _ = std::fs::remove_file(dest);
+        bail!("{url} isn't what the manifest says (sha256 {sum}, expected {sha256})");
+    }
+    Ok(())
+}
+
+fn run(cmd: &mut Command, what: &str) -> Result<()> {
+    let out = cmd.output().with_context(|| format!("{what}: couldn't run it"))?;
+    if !out.status.success() {
+        bail!("{what} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+/// Unpacks one artifact into `dir` (made empty first) and leaves its checksum beside it, so an
+/// update with the same one reuses it.
+fn unpack(art: &Artifact, file: &Path, dir: &Path) -> Result<()> {
+    if dir.exists() {
+        std::fs::remove_dir_all(dir)?;
+    }
+    std::fs::create_dir_all(dir)?;
+    match art.format.as_str() {
+        "tar" => {
+            let mut cmd = Command::new("tar");
+            cmd.arg("-xf").arg(file).arg("-C").arg(dir).arg("--no-same-owner");
+            if art.strip > 0 {
+                cmd.arg(format!("--strip-components={}", art.strip));
+            }
+            run(&mut cmd, &format!("unpacking {}", art.name))?;
+        }
+        "zip" => {
+            let python = paths::runtime_dir().join("python/bin/python3");
+            let python = if python.exists() { python } else { PathBuf::from("python3") };
+            run(Command::new(python).args(["-I", "-m", "zipfile", "-e"]).arg(file).arg(dir), &format!("unpacking {}", art.name))?;
+            if art.strip > 0 {
+                strip_dirs(dir, art.strip)?;
+            }
+        }
+        _ => {
+            let base = art.url.rsplit('/').next().filter(|b| is_rel_path(b) && !b.contains('/')).unwrap_or(&art.name);
+            let target = dir.join(base);
+            std::fs::copy(file, &target)?;
+            set_mode(&target, 0o755);
+        }
+    }
+    std::fs::write(dir.join(".tpcloud-sha256"), &art.sha256)?;
+    Ok(())
+}
+
+/// Like tar's --strip-components for a zip: moves what's inside the single top folder(s) up.
+fn strip_dirs(dir: &Path, levels: u32) -> Result<()> {
+    for _ in 0..levels {
+        let entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
+        if entries.len() != 1 || !entries[0].file_type()?.is_dir() {
+            bail!("strip: {} doesn't hold a single folder", dir.display());
+        }
+        let top = entries[0].path();
+        let tmp = dir.with_extension("strip");
+        std::fs::rename(&top, &tmp)?;
+        for e in std::fs::read_dir(&tmp)? {
+            let e = e?;
+            std::fs::rename(e.path(), dir.join(e.file_name()))?;
+        }
+        std::fs::remove_dir(&tmp)?;
+    }
+    Ok(())
+}
+
+fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
+    run(Command::new("cp").arg("-a").arg(src).arg(dst), &format!("copying {}", src.display()))
+}
+
+/// Where a module comes from: `owner/repo`, `owner/repo@1.2.0`, a folder or a .tar.gz here.
+enum Source {
+    Repo { repo: String, tag: Option<String> },
+    Local(PathBuf),
+}
+
+fn source_of(text: &str) -> Result<Source> {
+    let path = Path::new(text);
+    if path.exists() {
+        return Ok(Source::Local(std::fs::canonicalize(path)?));
+    }
+    let (repo, tag) = match text.split_once('@') {
+        Some((r, t)) => (r, Some(t.to_string())),
+        None => (text, None),
+    };
+    let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) && s != "." && s != "..";
+    match repo.split_once('/') {
+        Some((owner, name)) if ok(owner) && ok(name) => Ok(Source::Repo { repo: repo.to_string(), tag }),
+        _ => bail!("{text} is neither a folder here nor a GitHub repository like owner/repo"),
+    }
+}
+
+/// Puts the module's package (manifest and files) in `staging`, and says its source and version.
+fn fetch(source: &Source, staging: &Path) -> Result<()> {
+    match source {
+        Source::Local(path) if path.is_dir() => {
+            run(Command::new("cp").arg("-a").arg(format!("{}/.", path.display())).arg(staging), "copying the module")?;
+            let _ = std::fs::remove_dir_all(staging.join("artifacts"));
+        }
+        Source::Local(path) => run(Command::new("tar").arg("-xzf").arg(path).arg("-C").arg(staging).arg("--no-same-owner"), "unpacking the module")?,
+        Source::Repo { repo, tag } => {
+            let release = releases::release(repo, tag.as_deref())?;
+            let asset = release.asset(PACKAGE).with_context(|| format!("{repo} {} has no {PACKAGE}", release.version))?;
+            let sum = asset.sha256.clone().with_context(|| format!("{repo} {}: {PACKAGE} has no checksum", release.version))?;
+            ui::step(&format!("Downloading {repo} {}", release.version));
+            let file = staging.with_extension("tar.gz");
+            download(&asset.url, &sum, &file)?;
+            let result = run(Command::new("tar").arg("-xzf").arg(&file).arg("-C").arg(staging).arg("--no-same-owner"), "unpacking the module");
+            let _ = std::fs::remove_file(&file);
+            result?;
+        }
+    }
+    Ok(())
+}
+
+/// Installs or updates a module from `text` (see `Source`).
+pub fn add(text: &str) -> Result<()> {
+    install::require_root("Installing a module")?;
+    if !paths::runtime_dir().exists() {
+        bail!("TPCloud isn't installed here (sudo tpcloud install first)");
+    }
+    let source = source_of(text)?;
+    let name = install_from(&source, text, false)?;
+    restart_and_tell(&name)
+}
+
+fn install_from(source: &Source, text: &str, updating: bool) -> Result<String> {
+    let root = code_root();
+    std::fs::create_dir_all(&root)?;
+    set_mode(&root, 0o755);
+    let staging = root.join(".staging");
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging)?;
+    }
+    std::fs::create_dir_all(&staging)?;
+    let result = install_staged(source, text, &staging, updating);
+    if staging.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    result
+}
+
+fn install_staged(source: &Source, text: &str, staging: &Path, updating: bool) -> Result<String> {
+    fetch(source, staging)?;
+    let manifest = Manifest::read(staging)?;
+    let name = manifest.name.clone();
+    if let Some(min) = &manifest.min_tpcloud {
+        if crate::update::newer(min, env!("CARGO_PKG_VERSION")) {
+            bail!("{name} {} needs TPCloud {min} or newer (this is {}): `tpcloud update` first", manifest.version, env!("CARGO_PKG_VERSION"));
+        }
+    }
+    let mut list = installed();
+    let existing = list.iter().position(|i| i.name == name);
+    if let (Some(i), false) = (existing, updating) {
+        if list[i].version == manifest.version && !matches!(source, Source::Local(_)) {
+            ui::done(&format!("{name} {} is already installed.", manifest.version));
+            return Ok(name);
+        }
+    }
+    let current = code_dir(&name);
+
+    // Upstream builds, reused from the installed version when they're the same file.
+    for art in manifest.artifacts_here() {
+        let dir = staging.join("artifacts").join(&art.name);
+        let old = current.join("artifacts").join(&art.name);
+        if std::fs::read_to_string(old.join(".tpcloud-sha256")).is_ok_and(|s| s.trim() == art.sha256) {
+            std::fs::create_dir_all(staging.join("artifacts"))?;
+            copy_dir(&old, &dir)?;
+            continue;
+        }
+        ui::step(&format!("Downloading {} for {name}", art.name));
+        let file = staging.join(format!(".download-{}", art.name));
+        download(&art.url, &art.sha256, &file)?;
+        unpack(art, &file, &dir)?;
+        std::fs::remove_file(&file)?;
+    }
+    if manifest.artifacts.iter().any(|a| a.arch.is_some()) && arch().is_none() {
+        bail!("{name} has no builds for {}", std::env::consts::ARCH);
+    }
+
+    // What this server gives it: ports, folders, secrets and its key (kept on updates).
+    let mut entry = existing.map(|i| list[i].clone()).unwrap_or_else(|| Installed { name: name.clone(), ..Default::default() });
+    entry.source = match source {
+        Source::Local(p) => p.display().to_string(),
+        Source::Repo { repo, .. } => repo.clone(),
+    };
+    entry.version = manifest.version.clone();
+    let taken: Vec<u16> = list.iter().filter(|i| i.name != name).flat_map(|i| i.ports.values().copied()).collect();
+    entry.ports.retain(|svc, _| manifest.services.iter().any(|s| &s.name == svc));
+    for svc in &manifest.services {
+        if !entry.ports.contains_key(&svc.name) {
+            let mine: Vec<u16> = entry.ports.values().copied().collect();
+            let port = PORTS
+                .clone()
+                .find(|p| !taken.contains(p) && !mine.contains(p) && std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
+                .context("no free port left for modules")?;
+            entry.ports.insert(svc.name.clone(), port);
+        }
+    }
+    let files = envfile::get(&paths::env_file(), "EXTERNAL_DISK_PATH").filter(|f| !f.is_empty()).unwrap_or_else(|| "/mnt/external".into());
+    for st in &manifest.storage {
+        if !entry.storage.contains_key(&st.name) {
+            let path = st
+                .default
+                .replace("{files}", files.trim_end_matches('/'))
+                .replace("{data}", &data_dir(&name).display().to_string());
+            entry.storage.insert(st.name.clone(), path);
+        }
+    }
+    for secret in secrets_named(&manifest) {
+        if !entry.secrets.contains_key(&secret) {
+            entry.secrets.insert(secret, random_hex(24)?);
+        }
+    }
+    if entry.key.is_empty() {
+        entry.key = random_hex(32)?;
+    }
+
+    // The new code in place of the old, whole.
+    run(Command::new("chown").arg("-R").arg("0:0").arg(staging), "giving the module's files to root")?;
+    run(Command::new("chmod").arg("-R").arg("go-w,a+rX").arg(staging), "making the module's files readable")?;
+    let old = code_root().join(format!(".old-{name}"));
+    if old.exists() {
+        std::fs::remove_dir_all(&old)?;
+    }
+    if current.exists() {
+        std::fs::rename(&current, &old)?;
+    }
+    std::fs::rename(staging, &current)?;
+    if old.exists() {
+        std::fs::remove_dir_all(&old)?;
+    }
+
+    match existing {
+        Some(i) => list[i] = entry.clone(),
+        None => list.push(entry.clone()),
+    }
+    save(&list)?;
+    ui::done(&match existing {
+        Some(_) => format!("{} updated to {} (from {text}).", manifest.title, manifest.version),
+        None => format!("{} {} installed (from {text}).", manifest.title, manifest.version),
+    });
+    for (st, path) in &entry.storage {
+        println!("  {} {st}: {path}", ui::dim("storage"));
+    }
+    Ok(name)
+}
+
+fn restart_and_tell(name: &str) -> Result<()> {
+    if platform::service::running() {
+        ui::step("Restarting TPCloud");
+        platform::service::restart()?;
+    }
+    let url = envfile::get(&paths::env_file(), "TPCLOUD_URL").unwrap_or_default();
+    if let Ok(m) = Manifest::read(&code_dir(name)) {
+        if m.web.is_some() && !url.is_empty() {
+            println!("  {} {}/{name}/", ui::dim("open"), url.trim_end_matches('/'));
+        }
+    }
+    Ok(())
+}
+
+/// Updates one module (or all) to its newest release; a folder's module is installed again.
+pub fn update(name: Option<&str>) -> Result<()> {
+    install::require_root("Updating modules")?;
+    let list = installed();
+    let targets: Vec<&Installed> = match name {
+        Some(n) => vec![list.iter().find(|i| i.name == n).with_context(|| format!("no module {n} installed"))?],
+        None => list.iter().collect(),
+    };
+    if targets.is_empty() {
+        ui::done("No modules installed.");
+        return Ok(());
+    }
+    let mut changed = false;
+    for m in targets {
+        let source = source_of(&m.source)?;
+        if let Source::Repo { repo, .. } = &source {
+            let latest = releases::release(repo, None)?;
+            if !crate::update::newer(&latest.version, &m.version) {
+                ui::done(&format!("{} {} is the newest.", m.name, m.version));
+                continue;
+            }
+        }
+        install_from(&source, &m.source, true)?;
+        changed = true;
+    }
+    if changed && platform::service::running() {
+        ui::step("Restarting TPCloud");
+        platform::service::restart()?;
+    }
+    Ok(())
+}
+
+/// Takes a module off: its code and processes; its data too with `purge`. Storage folders (a media
+/// library) are never deleted here.
+pub fn remove(name: &str, purge: bool) -> Result<()> {
+    install::require_root("Removing a module")?;
+    let mut list = installed();
+    let i = list.iter().position(|m| m.name == name).with_context(|| format!("no module {name} installed"))?;
+    let entry = list.remove(i);
+    save(&list)?;
+    if platform::service::running() {
+        ui::step("Restarting TPCloud");
+        platform::service::restart()?;
+    }
+    let code = code_dir(name);
+    if code.exists() {
+        std::fs::remove_dir_all(&code)?;
+    }
+    if purge {
+        let data = data_dir(name);
+        if data.exists() {
+            std::fs::remove_dir_all(&data)?;
+        }
+        platform::accounts::remove_group_and_user(&user_of(name));
+        ui::done(&format!("{name} is gone, with its data."));
+    } else {
+        ui::done(&format!("{name} is off. Its data stays in {} (--purge deletes it).", data_dir(name).display()));
+    }
+    for (st, path) in &entry.storage {
+        if !Path::new(path).exists() {
+            continue;
+        }
+        println!("  {} {st} is still in {path}", ui::dim("kept"));
+    }
+    Ok(())
+}
+
+/// `tpcloud module list`: external ones after the built-in ones.
+pub fn print_list() {
+    let list = installed();
+    if list.is_empty() {
+        return;
+    }
+    println!();
+    for i in list {
+        match Manifest::read(&code_dir(&i.name)) {
+            Ok(m) => println!("  {} {:<6} {} {}", ui::green("●"), i.name, ui::dim(&format!("{} {} · {}", m.title, i.version, m.description)), ui::dim(&format!("({})", i.source))),
+            Err(err) => println!("  {} {:<6} {}", ui::warn_dot(), i.name, ui::warn_text(&format!("{err:#}"))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HELLO: &str = r#"{
+        "schema": 1, "name": "hello", "title": "Hello", "version": "0.1.0", "icon": "hand.wave", "tint": "teal",
+        "artifacts": [{"name": "tool", "url": "https://example.com/tool.tar.gz", "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "arch": "arm64", "strip": 1}],
+        "storage": [{"name": "files", "dirs": ["in", "out/done"]}],
+        "services": [
+            {"name": "api", "command": "{python}", "args": ["{code}/api.py", "--port", "{port}", "--secret", "{secret:token}"]},
+            {"name": "player", "command": "{artifacts}/tool/run", "args": ["--base", "{prefix}/player", "--media", "{storage:files}"], "env": {"API": "http://127.0.0.1:{port:api}"}}
+        ],
+        "routes": [
+            {"path": "/api", "service": "api"},
+            {"path": "/player", "service": "player", "auth": "public", "tunnel": false, "strip": false},
+            {"path": "/api/admin", "service": "api", "auth": "admin"}
+        ],
+        "web": "web",
+        "setup": {"command": "{python}", "args": ["{code}/setup.py"]},
+        "backup": {"exclude": ["cache"]}
+    }"#;
+
+    fn loaded_hello() -> Loaded {
+        let manifest = Manifest::parse(HELLO).unwrap();
+        let installed = Installed {
+            name: "hello".into(),
+            source: "mtaibo/hello".into(),
+            version: "0.1.0".into(),
+            ports: [("api".to_string(), 8500), ("player".to_string(), 8501)].into(),
+            storage: [("files".to_string(), "/mnt/files/hello".to_string())].into(),
+            secrets: [("token".to_string(), "s3cret".to_string())].into(),
+            key: "k".into(),
+        };
+        Loaded { installed, manifest }
+    }
+
+    #[test]
+    fn reads_a_manifest() {
+        let m = Manifest::parse(HELLO).unwrap();
+        assert_eq!(m.name, "hello");
+        assert_eq!(m.artifacts[0].sha256, "a".repeat(64));
+        assert_eq!(m.storage[0].default, "{files}/hello");
+        // Longest path first, whatever the order written.
+        let paths: Vec<_> = m.routes.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, ["/api/admin", "/player", "/api"]);
+        assert_eq!(m.routes[1].auth, Auth::Public);
+        assert!(!m.routes[1].tunnel && !m.routes[1].strip);
+        assert_eq!(m.setup.as_ref().unwrap().name, "setup");
+        assert_eq!(secrets_named(&m), ["token"]);
+    }
+
+    #[test]
+    fn refuses_bad_manifests() {
+        let with = |from: &str, to: &str| Manifest::parse(&HELLO.replace(from, to));
+        assert!(with("\"name\": \"hello\"", "\"name\": \"store\"").is_err(), "a TPCloud path");
+        assert!(with("\"name\": \"hello\"", "\"name\": \"Hello\"").is_err(), "uppercase");
+        assert!(with("https://example.com/tool", "http://example.com/tool").is_err(), "plain http");
+        assert!(with("\"path\": \"/api\",", "\"path\": \"/../api\",").is_err(), "dots in a route");
+        assert!(with("\"service\": \"api\"}", "\"service\": \"nope\"}").is_err(), "unknown service");
+        assert!(with("\"out/done\"", "\"../out\"").is_err(), "storage outside");
+        assert!(with("\"schema\": 1", "\"schema\": 2").is_err(), "newer schema");
+        assert!(with("\"exclude\": [\"cache\"]", "\"exclude\": [\"/etc\"]").is_err(), "absolute exclude");
+    }
+
+    #[test]
+    fn expands_placeholders() {
+        let m = loaded_hello();
+        let settings = Settings { cloud: [("TPCLOUD_URL".to_string(), "https://cloud.example.com/".to_string())].into(), home: BTreeMap::new() };
+        let ctx = Placeholders::for_module(&m, &settings, Some("player"));
+        assert_eq!(ctx.expand("{prefix}/player on {port}").unwrap(), "/hello/player on 8501");
+        assert_eq!(ctx.expand("http://127.0.0.1:{port:api}").unwrap(), "http://127.0.0.1:8500");
+        assert_eq!(ctx.expand("{url}").unwrap(), "https://cloud.example.com");
+        assert_eq!(ctx.expand("{storage:files} {secret:token}").unwrap(), "/mnt/files/hello s3cret");
+        assert_eq!(ctx.expand("{{\"json\": 1}}").unwrap(), "{\"json\": 1}");
+        assert!(ctx.expand("{nope}").is_err());
+        assert!(ctx.expand("{port").is_err());
+    }
+
+    #[test]
+    fn writes_gateway_routes() {
+        let m = loaded_hello();
+        let text = caddy_routes(&m, Some("cloud.example.com"));
+        assert!(text.contains("redir /hello /hello/ 308"));
+        assert!(text.contains("@m_hello_0 path /hello/api/admin /hello/api/admin/*"));
+        // The admin route checks the session, then the header auth set.
+        let admin = &text[text.find("@m_hello_0 path").unwrap()..text.find("@m_hello_1 path").unwrap()];
+        assert!(admin.contains("import protected") && admin.contains("not header X-TPCloud-Admin 1"));
+        // The public, tunnel-less player: no sign-in, 404 through the tunnel, prefix kept.
+        let player = &text[text.find("@m_hello_1 path").unwrap()..text.find("@m_hello_2 path").unwrap()];
+        assert!(!player.contains("import protected"));
+        assert!(player.contains("host cloud.example.com") && player.contains("respond @m_hello_1_tunnel 404"));
+        assert!(!player.contains("strip_prefix") && player.contains("reverse_proxy 127.0.0.1:8501"));
+        // Without a tunnel there's nothing to keep it off.
+        assert!(!caddy_routes(&m, None).contains("_tunnel"));
+        // The web page last, behind the session.
+        let web = &text[text.rfind("\thandle {").unwrap()..];
+        assert!(web.contains("import protected") && web.contains("try_files {path} {path}/ /index.html"));
+    }
+
+    #[test]
+    fn the_example_module_is_valid() {
+        // modules/hello, the template for new modules (not there when only cli/ is mounted, as in CI).
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../modules/hello");
+        if path.exists() {
+            let m = Manifest::read(&path).unwrap();
+            assert_eq!(m.name, "hello");
+            assert!(m.web.is_some() && m.setup.is_some());
+        }
+    }
+
+    #[test]
+    fn reads_sources() {
+        assert!(matches!(source_of("mtaibo/tpcloud-media").unwrap(), Source::Repo { tag: None, .. }));
+        assert!(matches!(source_of("mtaibo/tpcloud-media@1.2.0").unwrap(), Source::Repo { tag: Some(_), .. }));
+        assert!(source_of("not a repo").is_err());
+        assert!(source_of("../x/y/z").is_err());
+    }
+}

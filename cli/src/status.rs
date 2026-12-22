@@ -10,6 +10,8 @@ pub struct ProcessState {
     pub since: u64,
     pub restarts: u64,
     pub last_exit: Option<String>,
+    /// A oneshot (a module's setup) that ran to the end: fine, not down.
+    pub done: bool,
 }
 
 #[derive(Clone)]
@@ -45,6 +47,7 @@ pub fn read() -> Status {
                     since: p["since"].as_u64().unwrap_or(0),
                     restarts: p["restarts"].as_u64().unwrap_or(0),
                     last_exit: p["last_exit"].as_str().map(str::to_string),
+                    done: p["done"].as_bool().unwrap_or(false),
                 })
                 .collect()
         })
@@ -124,9 +127,11 @@ pub fn print() -> Result<()> {
         return Ok(());
     }
     for p in &st.processes {
-        let dot = if p.running { ui::green("●") } else { ui::warn_dot() };
+        let dot = if p.running || p.done { ui::green("●") } else { ui::warn_dot() };
         let detail = if p.running {
             format!("up {}{}", ago(p.since), if p.restarts > 0 { format!(", restarted {}×", p.restarts) } else { String::new() })
+        } else if p.done {
+            format!("finished {}", ago(p.since))
         } else {
             format!("down{}", p.last_exit.as_deref().map(|e| format!(" ({e})")).unwrap_or_default())
         };

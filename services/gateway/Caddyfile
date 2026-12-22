@@ -5,6 +5,7 @@
 #   /home                          Home (tphome's control panel)
 #   /brain                         Brain (the second brain: its API, and /brain/mcp for AIs)
 #   /auth                          the auth API every client signs in against
+#   /<module>                      external modules (cli/src/modules.rs), each with its own routes
 #
 # Every web app's files are built into this image and served from here; each module's API lives
 # under its own path too (/store/api, /home/api…). The prefix is stripped here, so the services
@@ -30,7 +31,8 @@
 (protected) {
 	forward_auth {$TPCLOUD_AUTH_UPSTREAM:auth:8000} {
 		uri /auth/passkey/validate
-		copy_headers Set-Cookie
+		# Who's asking, for external modules (stripped from what clients send, see (tpcloud)).
+		copy_headers Set-Cookie X-TPCloud-User X-TPCloud-User-Id X-TPCloud-Admin
 		# The check itself is a plain GET: passing on a WebSocket's Upgrade made auth refuse it
 		# (403) and the gateway drop every socket, e.g. tphome's live states.
 		header_up -Upgrade
@@ -88,6 +90,12 @@
 	# Only TPCloud's own processes may say who they act for (Brain reading its owner's Store).
 	request_header -X-TPCloud-Internal-Key
 	request_header -X-TPCloud-Internal-User
+	# Who a request is comes only from auth (copied by `(protected)`), and a module's key for the
+	# list of accounts only works from the module itself, on 127.0.0.1.
+	request_header -X-TPCloud-User
+	request_header -X-TPCloud-User-Id
+	request_header -X-TPCloud-Admin
+	request_header -X-TPCloud-Module-Key
 	# The client's address as the gateway sees it (see trusted_proxies), for every service: one a
 	# client sent itself never gets through (Store's share-password limits count by it).
 	request_header X-Real-IP {client_ip}
@@ -286,6 +294,9 @@
 		rewrite * /.well-known/oauth-authorization-server
 		reverse_proxy {$TPCLOUD_BRAIN_UPSTREAM:brain-api:8000}
 	}
+
+	# External modules, each under /<name> (written by the `tpcloud` command, see cli/src/modules.rs).
+	import {$TPCLOUD_MODULE_ROUTES:module-routes}/*.caddy
 
 	handle {
 		route {

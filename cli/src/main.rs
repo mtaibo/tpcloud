@@ -27,6 +27,8 @@ mod localca;
 #[cfg(feature = "host")]
 mod logs;
 #[cfg(feature = "host")]
+mod modules;
+#[cfg(feature = "host")]
 mod network;
 #[cfg(feature = "host")]
 mod paths;
@@ -185,7 +187,7 @@ enum Command {
         lines: usize,
     },
     #[cfg(feature = "host")]
-    /// Turn modules on and off.
+    /// Turn modules on and off, and install external ones.
     Module {
         #[command(subcommand)]
         action: ModuleAction,
@@ -397,12 +399,25 @@ enum BrainAction {
 #[cfg(feature = "host")]
 #[derive(Subcommand)]
 enum ModuleAction {
-    /// Which modules there are and which are on.
+    /// Which modules there are and which are on, external ones too.
     List,
     /// Turn a module on (store, home, brain): needs sudo.
     Enable { module: String },
     /// Turn a module off, keeping its data: needs sudo.
     Disable { module: String },
+    /// Install an external module: owner/repo (its newest release), owner/repo@1.2.0, or a folder
+    /// or .tar.gz on this machine. Needs sudo.
+    Add { source: String },
+    /// Update one external module, or all of them, to the newest release. Needs sudo.
+    Update { module: Option<String> },
+    /// Remove an external module, keeping its data unless --purge. Storage folders (a media
+    /// library) are never deleted. Needs sudo.
+    Remove {
+        module: String,
+        /// Delete its data and its system user too.
+        #[arg(long)]
+        purge: bool,
+    },
 }
 
 #[cfg(feature = "host")]
@@ -631,6 +646,9 @@ fn run() -> Result<()> {
             ModuleAction::List => module_list(),
             ModuleAction::Enable { module } => install::set_module(&module, true),
             ModuleAction::Disable { module } => install::set_module(&module, false),
+            ModuleAction::Add { source } => modules::add(&source),
+            ModuleAction::Update { module } => modules::update(module.as_deref()),
+            ModuleAction::Remove { module, purge } => modules::remove(&module, purge),
         },
         #[cfg(feature = "host")]
         Some(Command::Storage { action }) => match action {
@@ -655,5 +673,6 @@ fn module_list() -> Result<()> {
         let enabled = on.iter().any(|m| m == name);
         println!("  {} {:<6} {}", if enabled { ui::green("●") } else { ui::dim("○") }, name, ui::dim(what));
     }
+    modules::print_list();
     Ok(())
 }

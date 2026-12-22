@@ -303,7 +303,10 @@ fn make_locked(root: &Path) -> Result<PathBuf> {
     let files = envfile::get(&paths::env_file(), "EXTERNAL_DISK_PATH")
         .and_then(|f| PathBuf::from(f).strip_prefix(&state).ok().map(Path::to_path_buf))
         .filter(|rel| !rel.as_os_str().is_empty());
-    copy_tree(&state, Path::new(""), &tmp, files.as_deref(), &mut databases)?;
+    // And what external modules leave out of it (caches, transcodes).
+    let mut skip: Vec<PathBuf> = crate::modules::backup_skips();
+    skip.extend(files);
+    copy_tree(&state, Path::new(""), &tmp, &skip, &mut databases)?;
     snapshot_databases(&databases)?;
     std::fs::write(
         tmp.join(MANIFEST),
@@ -318,18 +321,18 @@ fn make_locked(root: &Path) -> Result<PathBuf> {
 
 /// Copies `src/rel` into `dst/rel`, leaving out SKIP and SQLite's side files; databases are only
 /// listed, to be copied through SQLite itself (a plain copy of a live one can be torn).
-fn copy_tree(src: &Path, rel: &Path, dst: &Path, files: Option<&Path>, databases: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+fn copy_tree(src: &Path, rel: &Path, dst: &Path, skip: &[PathBuf], databases: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
     std::fs::create_dir_all(dst.join(rel))?;
     for entry in std::fs::read_dir(src.join(rel))? {
         let entry = entry?;
         let child = rel.join(entry.file_name());
         let text = child.to_string_lossy();
-        if SKIP.iter().any(|s| text == *s) || files == Some(child.as_path()) {
+        if SKIP.iter().any(|s| text == *s) || skip.iter().any(|s| s == &child) {
             continue;
         }
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            copy_tree(src, &child, dst, files, databases)?;
+            copy_tree(src, &child, dst, skip, databases)?;
         } else if kind.is_file() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.ends_with("-wal") || name.ends_with("-shm") || name.ends_with("-journal") {
@@ -630,7 +633,7 @@ mod tests {
         std::fs::write(state.join("data/auth/notes.txt"), "x").unwrap();
         let copy = base.join("first/2026-12-17_0300");
         let mut dbs = Vec::new();
-        copy_tree(&state, std::path::Path::new(""), &copy, None, &mut dbs).unwrap();
+        copy_tree(&state, std::path::Path::new(""), &copy, &[], &mut dbs).unwrap();
         assert!(copy.join("data/auth/notes.txt").exists());
         assert!(!copy.join(KEYS).exists(), "a dated copy must never hold the keys");
         // Beside the copies, the keys go with them to the second folder.

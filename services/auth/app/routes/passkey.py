@@ -10,6 +10,7 @@ from models import PasskeyCredential, Session as SessionModel, User
 from config import MODULES, ORIGINS, RP_ID, rp_id_for
 from dependencies import recently_authenticated
 from routes.flow import redirect_to_login
+from routes.modules import external_modules
 from security import ExpiringDict, clear_session_cookie, ip_failures, is_home_token, session_token, set_session_cookie
 from sessions import find_session, start_session, validate_active_session
 from webauthn import generate_authentication_options, verify_authentication_response
@@ -142,6 +143,7 @@ def me(request: Request, session: DBSession = Depends(get_session)):
             "is_admin": user.is_admin,
             "language": user.language,
             "modules": MODULES,
+            "external_modules": external_modules(user.is_admin),
             # For the services' own checks: a home-route token only reads files (Brain refuses
             # it), and `recent_auth` is strictly False when a home token is presented.
             "home": home,
@@ -176,6 +178,13 @@ def validate(request: Request, session: DBSession = Depends(get_session)):
     if db_session:
         now = datetime.now(timezone.utc)
         response = Response(status_code=200)
+        # Who it is, for external modules behind the gateway (it copies these onto the request
+        # and strips any a client sent itself). Never on a home-route token: that one only reads.
+        user = pair[1]
+        if user.email.isascii():
+            response.headers["X-TPCloud-User"] = user.email
+        response.headers["X-TPCloud-User-Id"] = str(user.id)
+        response.headers["X-TPCloud-Admin"] = "1" if user.is_admin else "0"
         changed = False
 
         last_seen = as_utc(db_session.last_seen_at)

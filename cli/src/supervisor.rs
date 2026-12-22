@@ -32,6 +32,8 @@ struct Running {
     retry_at: Option<Instant>,
     backoff: Duration,
     last_exit: Option<String>,
+    /// A oneshot that finished well: not started again until the next start of TPCloud.
+    done: bool,
 }
 
 fn now_secs() -> u64 {
@@ -50,7 +52,7 @@ fn log_file(name: &str) -> Result<File> {
 
 fn spawn(service: &Service) -> Result<Child> {
     std::fs::create_dir_all(&service.cwd)?;
-    let mut log = log_file(service.name)?;
+    let mut log = log_file(&service.name)?;
     let _ = writeln!(log, "── tpcloud: starting {} ──", service.name);
     let err = log.try_clone()?;
     let mut cmd = Command::new(&service.program);
@@ -107,6 +109,11 @@ fn prepare(settings: &Settings) -> Result<()> {
     // then owners and permissions (see harden.rs).
     crate::harden::ensure_accounts();
     crate::harden::secure_state();
+    // External modules: their users, folders, gateway routes and cards (see modules.rs). A broken
+    // module must not keep TPCloud itself from starting.
+    if let Err(err) = crate::modules::prepare(settings) {
+        eprintln!("tpcloud: preparing external modules: {err:#}");
+    }
     Ok(())
 }
 
@@ -117,6 +124,7 @@ fn write_status(running: &[Running]) {
             serde_json::json!({
                 "name": r.service.name,
                 "running": r.child.is_some(),
+                "done": r.done,
                 "pid": r.child.as_ref().map(|c| c.id()),
                 "since": r.started_at,
                 "restarts": r.restarts,
@@ -179,9 +187,10 @@ pub fn serve() -> Result<()> {
             retry_at: Some(Instant::now()),
             backoff: Duration::from_secs(1),
             last_exit: None,
+            done: false,
         })
         .collect();
-    println!("tpcloud {}: supervising {}", env!("CARGO_PKG_VERSION"), running.iter().map(|r| r.service.name).collect::<Vec<_>>().join(", "));
+    println!("tpcloud {}: supervising {}", env!("CARGO_PKG_VERSION"), running.iter().map(|r| r.service.name.as_str()).collect::<Vec<_>>().join(", "));
 
     // The nightly backup and a daily look for a newer release, beside the processes. Checked every
     // ten minutes, the first time ten minutes after starting, so a restart loop can't run them.
@@ -213,6 +222,15 @@ pub fn serve() -> Result<()> {
         for r in running.iter_mut() {
             if let Some(child) = r.child.as_mut() {
                 if let Ok(Some(status)) = child.try_wait() {
+                    if r.service.oneshot && status.success() {
+                        println!("{} finished", r.service.name);
+                        r.last_exit = Some(status.to_string());
+                        r.child = None;
+                        r.done = true;
+                        r.retry_at = None;
+                        changed = true;
+                        continue;
+                    }
                     let ran = r.started.elapsed();
                     // A process that ran a while starts again at once; one that keeps failing waits longer each time.
                     r.backoff = if ran > Duration::from_secs(60) { Duration::from_secs(1) } else { (r.backoff * 2).min(Duration::from_secs(30)) };

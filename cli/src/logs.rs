@@ -28,7 +28,12 @@ pub fn tail(name: &str, n: usize) -> Vec<String> {
 
 pub fn show(services: &[String], n: usize, follow: bool) -> Result<()> {
     let names: Vec<String> = if services.is_empty() {
-        NAMES.iter().filter(|n| paths::logs_dir().join(format!("{n}.log")).exists()).map(|s| s.to_string()).collect()
+        NAMES
+            .iter()
+            .map(|s| s.to_string())
+            .chain(crate::modules::process_names())
+            .filter(|n| paths::logs_dir().join(format!("{n}.log")).exists())
+            .collect()
     } else {
         services.to_vec()
     };

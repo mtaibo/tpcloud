@@ -27,6 +27,7 @@ from routes.qr import router as qr_router
 from routes.network import router as network_router
 from routes.handoff import router as handoff_router
 from routes.reauth import router as reauth_router
+from routes.modules import router as modules_router
 import home_ip
 from config import LOCAL_ADDRESSES, ORIGINS
 from security import cross_site
@@ -73,6 +74,7 @@ app.include_router(qr_router)
 app.include_router(network_router)
 app.include_router(handoff_router)
 app.include_router(reauth_router)
+app.include_router(modules_router)
 
 
 @app.middleware("http")

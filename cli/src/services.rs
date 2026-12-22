@@ -23,7 +23,7 @@ fn internal_key() -> &'static str {
 }
 
 pub struct Service {
-    pub name: &'static str,
+    pub name: String,
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
@@ -33,6 +33,8 @@ pub struct Service {
     /// Keeps, as its user, the right to listen on ports below 1024 (the gateway's 80 and 443) and no
     /// other root power.
     pub bind_low_ports: bool,
+    /// Runs to the end once per start (a module's setup), started again only if it fails.
+    pub oneshot: bool,
 }
 
 pub struct Settings {
@@ -166,7 +168,7 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
     let home_on = settings.has_module("home");
     if home_on {
         services.push(Service {
-            name: "mqtt-broker",
+            name: "mqtt-broker".into(),
             program: rt.join("bin/mosquitto"),
             args: vec!["-c".into(), state.join("run/mosquitto.conf").display().to_string()],
             env: BTreeMap::new(),
@@ -174,6 +176,7 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
             // Straight as nobody (its folder's owner): it never needs root, not even to start.
             user: Some(harden::NOBODY),
             bind_low_ports: false,
+            oneshot: false,
         });
     }
 
@@ -195,14 +198,18 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
     if settings.get("TPCLOUD_TLS") == Some("internal") || !crate::network::local_names(settings).is_empty() {
         env.insert("TPCLOUD_CA_CERT".into(), crate::network::published_ca().display().to_string());
     }
+    // External modules: their cards for the dashboard and their keys for the list of accounts.
+    env.insert("TPCLOUD_EXTERNAL_MODULES_FILE".into(), crate::modules::cards_file().display().to_string());
+    env.insert("TPCLOUD_MODULE_KEYS_FILE".into(), crate::modules::keys_file().display().to_string());
     services.push(Service {
-        name: "auth",
+        name: "auth".into(),
         program: python.clone(),
         args: uvicorn("main:app", AUTH_PORT, &rt.join("code/auth")),
         env,
         cwd: state.join("data/auth"),
         user: harden::auth_ids(),
         bind_low_ports: false,
+        oneshot: false,
     });
 
     if settings.has_module("store") {
@@ -220,20 +227,27 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
             env.insert("BACKUP_SOURCE".into(), format!("{mount}/storage/"));
             env.insert("BACKUP_DEST".into(), format!("{mount}/backup/"));
             // TPCloud's own backups kept on that disk must survive the files' mirror (--delete).
+            let mut exclude = Vec::new();
             if let Some(dir) = settings.get("TPCLOUD_BACKUP_DIR").filter(|d| !d.is_empty()) {
                 if let Some(rel) = std::path::Path::new(dir).strip_prefix(format!("{mount}/backup")).ok().filter(|r| r.components().next().is_some()) {
-                    env.insert("BACKUP_EXCLUDE".into(), format!("/{}/", rel.display()));
+                    exclude.push(format!("/{}/", rel.display()));
                 }
+            }
+            // External modules' storage that isn't to be backed up (modules.rs).
+            exclude.extend(crate::modules::mirror_excludes(Path::new(&format!("{mount}/storage"))));
+            if !exclude.is_empty() {
+                env.insert("BACKUP_EXCLUDE".into(), exclude.join(","));
             }
         }
         services.push(Service {
-            name: "store-api",
+            name: "store-api".into(),
             program: python.clone(),
             args: uvicorn("app.main:app", STORE_PORT, &rt.join("code/store")),
             env,
             cwd: state.join("data/store"),
             user: harden::user_for(harden::STORE),
             bind_low_ports: false,
+            oneshot: false,
         });
     }
 
@@ -247,13 +261,14 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         env.insert("MQTT_BROKER".into(), "127.0.0.1".into());
         env.insert("AUTH_URL".into(), format!("http://127.0.0.1:{AUTH_PORT}"));
         services.push(Service {
-            name: "home-api",
+            name: "home-api".into(),
             program: python.clone(),
             args: uvicorn("main:app", HOME_PORT, &rt.join("code/home")),
             env,
             cwd: state.join("home/db"),
             user: harden::user_for(harden::HOME),
             bind_low_ports: false,
+            oneshot: false,
         });
     }
 
@@ -281,15 +296,19 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
             env.insert("BRAIN_BACKUP_COPY".into(), dir.to_string());
         }
         services.push(Service {
-            name: "brain-api",
+            name: "brain-api".into(),
             program: python.clone(),
             args: uvicorn("app.main:app", BRAIN_PORT, &rt.join("code/brain")),
             env,
             cwd: state.join("data/brain"),
             user: harden::user_for(harden::BRAIN),
             bind_low_ports: false,
+            oneshot: false,
         });
     }
+
+    // External modules' processes, started before the gateway that sends requests to them.
+    services.extend(crate::modules::services(settings));
 
     let (site, bind) = gateway_site(settings);
     let (ota_bind, ota_port) = split_publish(settings.get("TPCLOUD_OTA_PUBLISH").unwrap_or(""), ("127.0.0.1", 8081));
@@ -319,14 +338,16 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
     env.insert("TPCLOUD_TRUSTED_PROXIES".into(), "127.0.0.1/32 ::1/128".into());
     env.insert("TPCLOUD_CADDY_EXTRA".into(), state.join("gateway-extra").display().to_string());
     env.insert("TPCLOUD_CADDY_SITES".into(), crate::network::caddy_sites_dir().display().to_string());
+    env.insert("TPCLOUD_MODULE_ROUTES".into(), crate::modules::routes_dir().display().to_string());
     services.push(Service {
-        name: "gateway",
+        name: "gateway".into(),
         program: rt.join("bin/caddy"),
         args: ["run", "--adapter", "caddyfile", "--config"].iter().map(|s| s.to_string()).chain([rt.join("Caddyfile").display().to_string()]).collect(),
         env,
         cwd: state.join("caddy"),
         user: harden::user_for(harden::GATEWAY),
         bind_low_ports: true,
+        oneshot: false,
     });
 
     if let Some(tunnel) = settings.tunnel() {
@@ -343,13 +364,14 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         }
         args.push("run".into());
         services.push(Service {
-            name: "cloudflared",
+            name: "cloudflared".into(),
             program: rt.join("bin/cloudflared"),
             args,
             env,
             cwd: state.join("cloudflared"),
             user: harden::user_for(harden::TUNNEL),
             bind_low_ports: false,
+            oneshot: false,
         });
     }
     services

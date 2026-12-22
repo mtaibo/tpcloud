@@ -369,6 +369,8 @@ pub fn secure_state() {
         .collect();
     let mut skip = backups.clone();
     skip.push(state.clone());
+    // External modules' storage (a media library) is theirs, not Store's (modules.rs).
+    skip.extend(crate::modules::storage_paths());
     if let Some(files) = envfile::get(&settings, "EXTERNAL_DISK_PATH").filter(|f| !f.is_empty()) {
         let files = PathBuf::from(files);
         if files != state && !state.starts_with(&files) && dedicated(&files) {
