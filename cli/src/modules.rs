@@ -689,15 +689,14 @@ pub fn prepare(settings: &Settings) -> Result<()> {
                 eprintln!("tpcloud: module {name}: storage {} is {}, not a folder of its own; left alone", st.name, path.display());
                 continue;
             }
-            // Backed up: Store's group reads it (its mirror of the files disk runs as Store), and
-            // new files keep that group (setgid). Not backed up: the module's alone.
-            let owner = match (st.backup, harden::user_for(harden::STORE)) {
-                (true, Some((_, store_gid))) => (ids.0, store_gid),
-                _ => ids,
-            };
+            // Backed up: readable (755, and the apps write 644/755), so a mirror of the files disk
+            // copies it, also Store's, which runs as Store. Not backed up: the module's alone (750).
+            // No setgid group trick: the service runs with RestrictSUIDSGID, which refuses it.
+            let owner = ids;
+            let mode = if st.backup { 0o755 } else { 0o750 };
             std::fs::create_dir_all(&path)?;
             harden::chown_tree_once(&path, owner, &[]);
-            set_mode(&path, if owner.1 == ids.1 { 0o750 } else { 0o2750 });
+            set_mode(&path, mode);
             // Every folder on the way is the module's too (not their contents: a library can be
             // big, and the module owns what it writes there).
             for dir in &st.dirs {
@@ -706,7 +705,7 @@ pub fn prepare(settings: &Settings) -> Result<()> {
                 let mut at = sub.clone();
                 while at != path && at.starts_with(&path) {
                     let _ = std::os::unix::fs::lchown(&at, Some(owner.0), Some(owner.1));
-                    set_mode(&at, if owner.1 == ids.1 { 0o750 } else { 0o2750 });
+                    set_mode(&at, mode);
                     at.pop();
                 }
             }
@@ -752,7 +751,11 @@ pub fn keys_file() -> PathBuf {
 }
 
 fn set_mode(path: &Path, mode: u32) {
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    if let Err(err) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)) {
+        if path.exists() {
+            eprintln!("tpcloud: couldn't set {:o} on {}: {err}", mode, path.display());
+        }
+    }
 }
 
 /// The address the tunnel brings requests for, when there's a tunnel: routes kept off it answer
@@ -1297,6 +1300,15 @@ pub fn remove(name: &str, purge: bool) -> Result<()> {
 pub fn print_list() {
     let list = installed();
     if list.is_empty() {
+        // Without sudo the registry (with secrets) can't be read: the public cards say what's there.
+        let cards: Vec<Value> = std::fs::read_to_string(cards_file()).ok().and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
+        if !cards.is_empty() {
+            println!();
+        }
+        for c in cards {
+            let field = |k: &str| c[k].as_str().unwrap_or("").to_string();
+            println!("  {} {:<6} {}", ui::green("●"), field("name"), ui::dim(&format!("{} {} · {}", field("title"), field("version"), field("description"))));
+        }
         return;
     }
     println!();
