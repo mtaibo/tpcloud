@@ -420,36 +420,51 @@ pub fn installed() -> Vec<Installed> {
         .map(|m| {
             m.iter()
                 .filter(|(name, _)| is_name(name))
-                .map(|(name, x)| Installed {
-                    name: name.clone(),
-                    source: x["source"].as_str().unwrap_or("").to_string(),
-                    version: x["version"].as_str().unwrap_or("").to_string(),
-                    ports: map_of(&x["ports"], |p| p.as_u64().and_then(|p| u16::try_from(p).ok())),
-                    storage: map_of(&x["storage"], |s| s.as_str().map(str::to_string)),
-                    secrets: map_of(&x["secrets"], |s| s.as_str().map(str::to_string)),
-                    key: x["key"].as_str().unwrap_or("").to_string(),
-                })
+                .map(|(name, x)| entry_from(name, x))
                 .collect()
         })
         .unwrap_or_default()
 }
 
-fn save(list: &[Installed]) -> Result<()> {
-    let mut modules = Map::new();
-    for m in list {
-        modules.insert(
-            m.name.clone(),
-            json!({ "source": m.source, "version": m.version, "ports": m.ports, "storage": m.storage, "secrets": m.secrets, "key": m.key }),
-        );
+fn entry_json(m: &Installed) -> Value {
+    json!({ "source": m.source, "version": m.version, "ports": m.ports, "storage": m.storage, "secrets": m.secrets, "key": m.key })
+}
+
+fn entry_from(name: &str, x: &Value) -> Installed {
+    Installed {
+        name: name.to_string(),
+        source: x["source"].as_str().unwrap_or("").to_string(),
+        version: x["version"].as_str().unwrap_or("").to_string(),
+        ports: map_of(&x["ports"], |p| p.as_u64().and_then(|p| u16::try_from(p).ok())),
+        storage: map_of(&x["storage"], |s| s.as_str().map(str::to_string)),
+        secrets: map_of(&x["secrets"], |s| s.as_str().map(str::to_string)),
+        key: x["key"].as_str().unwrap_or("").to_string(),
     }
-    let path = registry_file();
+}
+
+/// Root's only, written whole.
+fn write_private(path: &Path, value: &Value) -> Result<()> {
     let tmp = path.with_extension("tmp");
     {
         let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode_0600().open(&tmp)?;
-        f.write_all(serde_json::to_string_pretty(&json!({ "modules": modules }))?.as_bytes())?;
+        f.write_all(serde_json::to_string_pretty(value)?.as_bytes())?;
     }
-    std::fs::rename(&tmp, &path)?;
+    std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+fn save(list: &[Installed]) -> Result<()> {
+    let mut modules = Map::new();
+    for m in list {
+        modules.insert(m.name.clone(), entry_json(m));
+    }
+    write_private(&registry_file(), &json!({ "modules": modules }))
+}
+
+/// What a module removed without --purge was given (its secrets match the data it left), so adding
+/// it again picks up where it was.
+fn removed_file(name: &str) -> PathBuf {
+    paths::state_dir().join("modules-removed").join(format!("{name}.json"))
 }
 
 trait Mode0600 {
@@ -1123,7 +1138,8 @@ fn install_staged(source: &Source, text: &str, staging: &Path, updating: bool) -
     }
 
     // What this server gives it: ports, folders, secrets and its key (kept on updates).
-    let mut entry = existing.map(|i| list[i].clone()).unwrap_or_else(|| Installed { name: name.clone(), ..Default::default() });
+    let kept = std::fs::read_to_string(removed_file(&name)).ok().and_then(|b| serde_json::from_str::<Value>(&b).ok()).map(|v| entry_from(&name, &v));
+    let mut entry = existing.map(|i| list[i].clone()).or(kept).unwrap_or_else(|| Installed { name: name.clone(), ..Default::default() });
     entry.source = match source {
         Source::Local(p) => p.display().to_string(),
         Source::Repo { repo, .. } => repo.clone(),
@@ -1180,6 +1196,7 @@ fn install_staged(source: &Source, text: &str, staging: &Path, updating: bool) -
         None => list.push(entry.clone()),
     }
     save(&list)?;
+    let _ = std::fs::remove_file(removed_file(&name));
     ui::done(&match existing {
         Some(_) => format!("{} updated to {} (from {text}).", manifest.title, manifest.version),
         None => format!("{} {} installed (from {text}).", manifest.title, manifest.version),
@@ -1243,6 +1260,10 @@ pub fn remove(name: &str, purge: bool) -> Result<()> {
     let mut list = installed();
     let i = list.iter().position(|m| m.name == name).with_context(|| format!("no module {name} installed"))?;
     let entry = list.remove(i);
+    if !purge {
+        std::fs::create_dir_all(removed_file(name).parent().unwrap())?;
+        write_private(&removed_file(name), &entry_json(&entry))?;
+    }
     save(&list)?;
     if platform::service::running() {
         ui::step("Restarting TPCloud");
@@ -1258,6 +1279,7 @@ pub fn remove(name: &str, purge: bool) -> Result<()> {
             std::fs::remove_dir_all(&data)?;
         }
         platform::accounts::remove_group_and_user(&user_of(name));
+        let _ = std::fs::remove_file(removed_file(name));
         ui::done(&format!("{name} is gone, with its data."));
     } else {
         ui::done(&format!("{name} is off. Its data stays in {} (--purge deletes it).", data_dir(name).display()));
