@@ -60,7 +60,9 @@ pub struct Artifact {
     pub sha256: String,
     /// `arm64`, `amd64` or none (any).
     pub arch: Option<String>,
-    /// `tar` (any compression `tar` reads), `zip` or `file` (kept as it is, made executable).
+    /// `tar` (any compression `tar` reads), `zip`, `deb` (a Debian package's files, for a system
+    /// library an app needs, used through LD_LIBRARY_PATH without installing anything) or `file`
+    /// (kept as it is, made executable, as `artifacts/<name>/<name>`).
     pub format: String,
     pub strip: u32,
 }
@@ -81,6 +83,13 @@ pub struct ModService {
     pub env: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum Strip {
+    Nothing,
+    Module,
+    Route,
+}
+
 #[derive(Debug, Clone)]
 pub struct Route {
     /// Under the module's own prefix: `/api` is `/<name>/api`.
@@ -89,9 +98,10 @@ pub struct Route {
     pub auth: Auth,
     /// Whether it's reachable through the Cloudflare tunnel (streaming video isn't allowed there).
     pub tunnel: bool,
-    /// Whether the module's prefix is taken off before passing it on (apps with a URL base of their
-    /// own keep it).
-    pub strip: bool,
+    /// What's taken off the path before passing it on: the module's prefix (`true`, the default),
+    /// nothing (`false`: apps with a URL base of their own) or the whole route (`"route"`: apps
+    /// that only work at the root, like qBittorrent's web UI).
+    pub strip: Strip,
     /// A Content-Security-Policy of its own, for apps TPCloud's default would break.
     pub csp: Option<String>,
 }
@@ -227,8 +237,8 @@ impl Manifest {
             if art.sha256.len() != 64 || !art.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
                 bail!("artifact {}: sha256 must be 64 hex characters", art.name);
             }
-            if !["tar", "zip", "file"].contains(&art.format.as_str()) {
-                bail!("artifact {}: format is tar, zip or file", art.name);
+            if !["tar", "zip", "file", "deb"].contains(&art.format.as_str()) {
+                bail!("artifact {}: format is tar, zip, deb or file", art.name);
             }
             if let Some(arch) = &art.arch {
                 if !["arm64", "amd64"].contains(&arch.as_str()) {
@@ -281,7 +291,12 @@ impl Manifest {
                 service: text(r, "service")?,
                 auth: auth_of(r, "auth", Auth::Session)?,
                 tunnel: r.get("tunnel").and_then(Value::as_bool).unwrap_or(true),
-                strip: r.get("strip").and_then(Value::as_bool).unwrap_or(true),
+                strip: match r.get("strip") {
+                    None | Some(Value::Bool(true)) => Strip::Module,
+                    Some(Value::Bool(false)) => Strip::Nothing,
+                    Some(Value::String(s)) if s == "route" => Strip::Route,
+                    Some(other) => bail!("route strip is true, false or \"route\", not {other}"),
+                },
                 csp: opt_text(r, "csp"),
             };
             if !is_route_path(&route.path) {
@@ -668,18 +683,16 @@ pub fn prepare(settings: &Settings) -> Result<()> {
             std::fs::create_dir_all(&path)?;
             harden::chown_tree_once(&path, owner, &[]);
             set_mode(&path, if owner.1 == ids.1 { 0o750 } else { 0o2750 });
+            // Every folder on the way is the module's too (not their contents: a library can be
+            // big, and the module owns what it writes there).
             for dir in &st.dirs {
                 let sub = path.join(dir);
-                if !sub.exists() {
-                    std::fs::create_dir_all(&sub)?;
-                    harden::chown_tree(&sub, owner);
-                    if owner.1 != ids.1 {
-                        let mut at = sub.clone();
-                        while at != path && at.starts_with(&path) {
-                            set_mode(&at, 0o2750);
-                            at.pop();
-                        }
-                    }
+                std::fs::create_dir_all(&sub)?;
+                let mut at = sub.clone();
+                while at != path && at.starts_with(&path) {
+                    let _ = std::os::unix::fs::lchown(&at, Some(owner.0), Some(owner.1));
+                    set_mode(&at, if owner.1 == ids.1 { 0o750 } else { 0o2750 });
+                    at.pop();
                 }
             }
         }
@@ -757,8 +770,14 @@ pub fn caddy_routes(m: &Loaded, tunnel_host: Option<&str>) -> String {
         if let Some(csp) = &r.csp {
             out.push_str(&format!("\t\t\theader Content-Security-Policy \"{csp}\"\n"));
         }
-        if r.strip {
-            out.push_str(&format!("\t\t\turi strip_prefix /{name}\n"));
+        match r.strip {
+            Strip::Nothing => {}
+            Strip::Module => out.push_str(&format!("\t\t\turi strip_prefix /{name}\n")),
+            Strip::Route => {
+                // Served at the root behind it: its relative links need the trailing slash.
+                out.push_str(&format!("\t\t\t@m_{id}_{i}_bare path {path}\n\t\t\tredir @m_{id}_{i}_bare {path}/ 308\n"));
+                out.push_str(&format!("\t\t\turi strip_prefix {path}\n"));
+            }
         }
         out.push_str(&format!("\t\t\treverse_proxy 127.0.0.1:{port}\n\t\t}}\n\t}}\n"));
     }
@@ -841,8 +860,24 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
-/// Downloads to `dest`, checking the sha256 as it goes.
+/// Downloads to `dest`, checking the sha256 as it goes; a few tries for mirrors that come and go.
 fn download(url: &str, sha256: &str, dest: &Path) -> Result<()> {
+    let mut last = None;
+    for attempt in 0..4 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(3 * attempt));
+        }
+        match download_once(url, sha256, dest) {
+            Ok(()) => return Ok(()),
+            // A wrong file stays wrong: no point in trying again.
+            Err(err) if format!("{err:#}").contains("isn't what the manifest says") => return Err(err),
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(last.unwrap())
+}
+
+fn download_once(url: &str, sha256: &str, dest: &Path) -> Result<()> {
     use sha2::{Digest, Sha256};
     let answer = agent().get(url).call().with_context(|| format!("downloading {url}"))?;
     let total: Option<u64> = answer.header("Content-Length").and_then(|l| l.parse().ok());
@@ -908,15 +943,50 @@ fn unpack(art: &Artifact, file: &Path, dir: &Path) -> Result<()> {
                 strip_dirs(dir, art.strip)?;
             }
         }
+        "deb" => {
+            let data = dir.join(".data.tar");
+            deb_data(file, &data)?;
+            let mut cmd = Command::new("tar");
+            cmd.arg("-xf").arg(&data).arg("-C").arg(dir).arg("--no-same-owner");
+            if art.strip > 0 {
+                cmd.arg(format!("--strip-components={}", art.strip));
+            }
+            let result = run(&mut cmd, &format!("unpacking {}", art.name));
+            let _ = std::fs::remove_file(&data);
+            result?;
+        }
         _ => {
-            let base = art.url.rsplit('/').next().filter(|b| is_rel_path(b) && !b.contains('/')).unwrap_or(&art.name);
-            let target = dir.join(base);
+            // Named after the artifact, so a command works the same on every arch.
+            let target = dir.join(&art.name);
             std::fs::copy(file, &target)?;
             set_mode(&target, 0o755);
         }
     }
     std::fs::write(dir.join(".tpcloud-sha256"), &art.sha256)?;
     Ok(())
+}
+
+/// A .deb is an `ar` archive: «!<arch>\n», then members with a 60-byte header each (name, …, size
+/// in decimal at 48..58), padded to an even length. Its files are in the `data.tar.*` member.
+fn deb_data(deb: &Path, out: &Path) -> Result<()> {
+    let bytes = std::fs::read(deb)?;
+    if !bytes.starts_with(b"!<arch>\n") {
+        bail!("{} isn't a Debian package", deb.display());
+    }
+    let mut at = 8;
+    while at + 60 <= bytes.len() {
+        let header = &bytes[at..at + 60];
+        let name = String::from_utf8_lossy(&header[..16]).trim().trim_end_matches('/').to_string();
+        let size: usize = String::from_utf8_lossy(&header[48..58]).trim().parse().context("a broken Debian package")?;
+        let start = at + 60;
+        let end = start.checked_add(size).filter(|e| *e <= bytes.len()).context("a truncated Debian package")?;
+        if name.starts_with("data.tar") {
+            std::fs::write(out, &bytes[start..end])?;
+            return Ok(());
+        }
+        at = end + (size % 2);
+    }
+    bail!("{} has no data.tar", deb.display())
 }
 
 /// Like tar's --strip-components for a zip: moves what's inside the single top folder(s) up.
@@ -1262,7 +1332,11 @@ mod tests {
         let paths: Vec<_> = m.routes.iter().map(|r| r.path.as_str()).collect();
         assert_eq!(paths, ["/api/admin", "/player", "/api"]);
         assert_eq!(m.routes[1].auth, Auth::Public);
-        assert!(!m.routes[1].tunnel && !m.routes[1].strip);
+        assert!(!m.routes[1].tunnel && m.routes[1].strip == Strip::Nothing);
+        assert_eq!(m.routes[0].strip, Strip::Module);
+        let route = Manifest::parse(&HELLO.replace("\"strip\": false", "\"strip\": \"route\"")).unwrap();
+        assert_eq!(route.routes[1].strip, Strip::Route);
+        assert!(Manifest::parse(&HELLO.replace("\"strip\": false", "\"strip\": \"all\"")).is_err());
         assert_eq!(m.setup.as_ref().unwrap().name, "setup");
         assert_eq!(secrets_named(&m), ["token"]);
     }
@@ -1308,6 +1382,11 @@ mod tests {
         assert!(!player.contains("import protected"));
         assert!(player.contains("host cloud.example.com") && player.contains("respond @m_hello_1_tunnel 404"));
         assert!(!player.contains("strip_prefix") && player.contains("reverse_proxy 127.0.0.1:8501"));
+        // A route served at its app's root: the bare path gets its slash, then the route goes.
+        let mut whole = loaded_hello();
+        whole.manifest.routes[1].strip = Strip::Route;
+        let text2 = caddy_routes(&whole, None);
+        assert!(text2.contains("redir @m_hello_1_bare /hello/player/ 308") && text2.contains("uri strip_prefix /hello/player\n"));
         // Without a tunnel there's nothing to keep it off.
         assert!(!caddy_routes(&m, None).contains("_tunnel"));
         // The web page last, behind the session.
@@ -1324,6 +1403,30 @@ mod tests {
             assert_eq!(m.name, "hello");
             assert!(m.web.is_some() && m.setup.is_some());
         }
+    }
+
+    #[test]
+    fn reads_a_debian_packages_files() {
+        let dir = std::env::temp_dir().join(format!("tpcloud-deb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let member = |name: &str, body: &[u8]| {
+            let mut m = format!("{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", name, 0, 0, 0, 100644, body.len()).into_bytes();
+            m.extend_from_slice(body);
+            if body.len() % 2 == 1 {
+                m.push(b'\n');
+            }
+            m
+        };
+        let mut deb = b"!<arch>\n".to_vec();
+        deb.extend(member("debian-binary", b"2.0\n"));
+        deb.extend(member("control.tar.xz", b"odd"));
+        deb.extend(member("data.tar.xz", b"the files"));
+        std::fs::write(dir.join("p.deb"), &deb).unwrap();
+        deb_data(&dir.join("p.deb"), &dir.join("data")).unwrap();
+        assert_eq!(std::fs::read(dir.join("data")).unwrap(), b"the files");
+        std::fs::write(dir.join("bad.deb"), b"not an archive").unwrap();
+        assert!(deb_data(&dir.join("bad.deb"), &dir.join("x")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
