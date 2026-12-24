@@ -1,5 +1,7 @@
 import asyncio
+import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -21,6 +23,13 @@ from app.routes.albums import router as albums_router
 from app.routes.favorites import router as favorites_router
 
 
+def _move_old_cache() -> None:
+    try:
+        media.move_old_cache()
+    except Exception:
+        logging.getLogger(__name__).exception("Couldn't move the old previews; trying again at the next start")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
@@ -36,6 +45,8 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     init_db()
+    # In a thread of its own: it can take minutes, and stopping the service doesn't wait for it.
+    threading.Thread(target=_move_old_cache, name="move-old-cache", daemon=True).start()
     # The gallery's thumbnails are made ahead of time in the background (see media.py).
     thumbnails = asyncio.create_task(media.keep_photo_thumbnails())
     # Uploads that will never finish (late duplicate chunks, abandoned ones) are cleared out.

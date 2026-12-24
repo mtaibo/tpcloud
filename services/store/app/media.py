@@ -1,5 +1,5 @@
 """Light versions of photos and videos for share pages, the store and the gallery, built once
-and kept in DATA_DIR/media.
+and kept in CACHE_DIR/media (on the files disk; DATA_DIR/media when there is none).
 
 Phone media is far too heavy to show as-is to someone opening a share link: an iPhone video is
 4K 60 fps HEVC 10-bit HDR at 80-100 Mbit/s, which no connection streams smoothly from a home
@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -33,7 +34,30 @@ from app.database import DATA_DIR
 
 log = logging.getLogger(__name__)
 
-MEDIA_DIR = DATA_DIR / "media"
+# Previews take gigabytes, so the native server keeps them on the files disk instead of the system's
+# (often an SD card). Up to 0.11.4 they were in DATA_DIR/media: move_old_cache() brings them over.
+OLD_MEDIA_DIR = DATA_DIR / "media"
+
+
+def _media_dir() -> Path:
+    cache = os.getenv("CACHE_DIR", "")
+    if not cache:
+        return OLD_MEDIA_DIR
+    try:
+        # Everyone's photos are in here: for Store's eyes only, as in DATA_DIR.
+        Path(cache).mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(cache, 0o700)
+        folder = Path(cache) / "media"
+        folder.mkdir(exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            pass
+        return folder
+    except OSError as error:
+        log.warning("Can't keep previews in %s (%s): using %s", cache, error, OLD_MEDIA_DIR)
+        return OLD_MEDIA_DIR
+
+
+MEDIA_DIR = _media_dir()
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff", ".heic", ".heif"}
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm"}
@@ -86,6 +110,7 @@ _KEY_ROOTS = []
 for _real, _keyed in (
     (Path(os.getenv("EXTERNAL_DISK_PATH", "/mnt/external")), "/mnt/external"),
     (DATA_DIR, "/app/data"),
+    (MEDIA_DIR, "/app/data/media"),  # thumbnails of videos are keyed by their poster's path
 ):
     for _root in dict.fromkeys((_real, _real.resolve())):
         _KEY_ROOTS.append((_root, _keyed))
@@ -106,7 +131,42 @@ def cache_key_path(path: Path) -> str:
 def _cache_path(file_path: Path, kind: str, ext: str) -> Path:
     mtime = int(file_path.stat().st_mtime)
     key = hashlib.sha256(f"{cache_key_path(file_path)}|{mtime}|{kind}".encode()).hexdigest()[:24]
-    return MEDIA_DIR / f"{key}.{ext}"
+    path = MEDIA_DIR / f"{key}.{ext}"
+    if MEDIA_DIR != OLD_MEDIA_DIR and not path.exists():
+        old = OLD_MEDIA_DIR / path.name
+        if old.exists():  # not moved yet
+            return old
+    return path
+
+
+def move_old_cache(grace: float = 60) -> None:
+    """Moves the previews made before CACHE_DIR to it. Everything is copied first (with its mtime,
+    which thumbnails of posters are keyed by) and only then deleted, after a moment, so a request
+    that already chose the old file still finds it. Stopped halfway, it goes on at the next start."""
+    if MEDIA_DIR == OLD_MEDIA_DIR or not OLD_MEDIA_DIR.is_dir():
+        return
+    files = [f for f in OLD_MEDIA_DIR.iterdir() if f.is_file() and not f.is_symlink()]
+    pending = [f for f in files if ".tmp" not in f.name and not (MEDIA_DIR / f.name).exists()]
+    size = sum(f.stat().st_size for f in pending)
+    if shutil.disk_usage(MEDIA_DIR).free < size + 2 * 1024**3:
+        log.warning("Not enough room in %s for the old previews (%d MB): left in %s", MEDIA_DIR, size >> 20, OLD_MEDIA_DIR)
+        return
+    if files:
+        log.warning("Moving %d previews (%d MB) to %s", len(pending), size >> 20, MEDIA_DIR)
+    for old in pending:
+        tmp = MEDIA_DIR / f"{old.name}.moving"
+        shutil.copy2(old, tmp)
+        tmp.replace(MEDIA_DIR / old.name)
+    if files:
+        time.sleep(grace)
+    for old in files:
+        old.unlink(missing_ok=True)
+    try:
+        OLD_MEDIA_DIR.rmdir()
+    except OSError:
+        pass
+    if files:
+        log.warning("Previews moved to %s", MEDIA_DIR)
 
 
 async def _once(target: Path, build) -> Path:

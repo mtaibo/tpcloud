@@ -218,6 +218,11 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         env.insert("AUTH_SERVICE_URL".into(), format!("http://127.0.0.1:{AUTH_PORT}"));
         env.insert("EXTERNAL_DISK_PATH".into(), settings.get("EXTERNAL_DISK_PATH").unwrap_or("/mnt/external").to_string());
         env.insert("DATA_DIR".into(), state.join("data/store").display().to_string());
+        // Previews take gigabytes: on the files disk, not on the system's (often an SD card).
+        let cache = settings.get("EXTERNAL_DISK_PATH").filter(|f| !f.is_empty()).map(|f| std::path::Path::new(f).join(".tpcloud-cache"));
+        if let Some(cache) = &cache {
+            env.insert("CACHE_DIR".into(), cache.display().to_string());
+        }
         env.insert("TPCLOUD_INTERNAL_KEY".into(), internal_key().to_string());
         if let Some(tz) = settings.get("PHOTO_TIMEZONE") {
             env.insert("PHOTO_TIMEZONE".into(), tz.to_string());
@@ -232,6 +237,10 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
                 if let Some(rel) = std::path::Path::new(dir).strip_prefix(format!("{mount}/backup")).ok().filter(|r| r.components().next().is_some()) {
                     exclude.push(format!("/{}/", rel.display()));
                 }
+            }
+            // Previews can be made again: not worth a place in the mirror.
+            if let Some(rel) = cache.as_ref().and_then(|c| c.strip_prefix(format!("{mount}/storage")).ok()) {
+                exclude.push(format!("/{}/", rel.display()));
             }
             // External modules' storage that isn't to be backed up (modules.rs).
             exclude.extend(crate::modules::mirror_excludes(Path::new(&format!("{mount}/storage"))));
