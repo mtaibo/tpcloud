@@ -2,12 +2,16 @@ import os
 from pathlib import Path
 
 from sqlalchemy import text
+from sqlalchemy.pool import NullPool
 from sqlmodel import SQLModel, create_engine, Session
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATABASE_URL = f"sqlite:///{DATA_DIR}/shares.db"
 
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+# No pool: each session opens its own connection, which with SQLite costs next to nothing. The default
+# pool stops at 15, and the async routes wait for a free one on the event loop itself, so nobody could
+# give theirs back and everything froze (a client walking the whole tree was enough).
+engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False}, poolclass=NullPool)
 
 
 def init_db():
