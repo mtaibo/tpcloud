@@ -850,7 +850,7 @@ fn update_host(remote: &Remote, n: &Value, modules: bool) -> Result<()> {
     let mut installing = false;
     let mut target = String::new();
     // A module can bring hundreds of megabytes of its own.
-    for _ in 0..if modules { 1200 } else { 240 } {
+    for _ in 0..if modules { 1200 } else { 480 } {
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let Ok(h) = remote.get("/auth/admin/host") else {
             // While it restarts it doesn't answer: keep asking.
@@ -860,6 +860,12 @@ fn update_host(remote: &Remote, n: &Value, modules: bool) -> Result<()> {
             continue;
         };
         let version = h["version"].as_str().unwrap_or("").to_string();
+        // Running the new version isn't the end: it goes back by itself if it doesn't work.
+        if h["update"]["checking"] == true && h["update"]["at"].as_i64().unwrap_or(0) > since {
+            installing = true;
+            live.show(&ui::accent("⟳"), "Host", "checking that everything still works…");
+            continue;
+        }
         if version != from && !version.is_empty() {
             live.finish(&ui::green("✓"), "Host", &format!("{name} runs TPCloud {version} · {} s", started.elapsed().as_secs()));
             return module_results(&h);
@@ -894,7 +900,7 @@ fn update_host(remote: &Remote, n: &Value, modules: bool) -> Result<()> {
             "failed" => {
                 live.finish(&ui::warn_dot(), "Host", &format!("the update failed: {detail}"));
                 let _ = module_results(&h);
-                bail!("{name} is still on TPCloud {from}");
+                bail!("{name} is on TPCloud {version}");
             }
             _ => {}
         }

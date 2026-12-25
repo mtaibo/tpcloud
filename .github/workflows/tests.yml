@@ -1,10 +1,13 @@
 name: Tests
 
 # Every push and pull request: the services' tests (auth, store, brain), the host's (cli) and a check
-# of the Python dependencies against known vulnerabilities.
+# of the Python dependencies against known vulnerabilities. A release runs them too, and isn't
+# published unless they pass (release.yml).
 on:
   push:
+    branches: ["**"]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -31,7 +34,16 @@ jobs:
         run: /tmp/venv/bin/python -m pytest -q -p no:cacheprovider tests
       - name: Known vulnerabilities in its dependencies
         working-directory: services/${{ matrix.service }}
-        run: /tmp/venv/bin/pip-audit --progress-spinner off
+        run: |
+          # Minus the ones looked at already, each with its reason in that file.
+          ignore=()
+          while read -r service id why; do
+            [ "$service" = "${{ matrix.service }}" ] || continue
+            [ -n "$why" ] || { echo "::error::$id has no reason in known-vulnerabilities.txt"; exit 1; }
+            echo "Known and accepted: $id ($why)"
+            ignore+=(--ignore-vuln "$id")
+          done < "$GITHUB_WORKSPACE/.github/known-vulnerabilities.txt"
+          /tmp/venv/bin/pip-audit --progress-spinner off "${ignore[@]}"
 
   cli:
     runs-on: ubuntu-24.04

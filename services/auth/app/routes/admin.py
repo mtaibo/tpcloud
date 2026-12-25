@@ -234,8 +234,9 @@ def host(admin: User = Depends(require_admin)):
     if version and (not newest or _newer(version, newest)):
         newest = version
     # Running the version it was installing: it's done (a version before 0.4.1 didn't say so).
-    # Not with a local build here: the release replacing it can have its same number.
-    if update and not BUILD and update.get("state") == "installing" and update.get("detail") == version:
+    # Not with a local build here (the release replacing it can have its same number), nor while the
+    # version before is still seeing whether this one works (cli/src/rollback.rs).
+    if update and not BUILD and not update.get("checking") and update.get("state") == "installing" and update.get("detail") == version:
         update = {**update, "state": "done"}
     # A finished update that's already running is history, not news.
     if update and update.get("state") == "done" and update.get("detail") == version and time.time() - update.get("at", 0) > 600:

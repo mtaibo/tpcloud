@@ -35,6 +35,8 @@ mod paths;
 #[cfg(feature = "host")]
 mod platform;
 #[cfg(feature = "host")]
+mod rollback;
+#[cfg(feature = "host")]
 mod runtime;
 #[cfg(feature = "host")]
 mod services;

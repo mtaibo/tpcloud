@@ -27,6 +27,10 @@ env:
   NOTES: "Install on a Raspberry Pi or a Linux PC with `curl -fsSL https://tpcloud.migueltaibo.com/install | sh`, or download the file for that machine below and run `sudo ./tpcloud-linux-<arch> install`. On a computer that uses it (Mac or Linux): `curl -fsSL https://tpcloud.migueltaibo.com/get | sh`."
 
 jobs:
+  # Nothing is published unless every test passes.
+  tests:
+    uses: ./.github/workflows/tests.yml
+
   # Seconds, not ten minutes in: the version asked for must be the one in cli/Cargo.toml and
   # cli/Cargo.lock (the build is --locked; v0.5.4 went out with only the lock bumped), and it
   # mustn't be released already.
@@ -169,7 +173,7 @@ jobs:
   # minutes or never come (Nov 24–25 2026): the release doesn't wait for them; it carries the
   # previous Mac command until `mac` below replaces it.
   release:
-    needs: [version, build, desktop, client-linux]
+    needs: [version, tests, build, desktop, client-linux]
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:

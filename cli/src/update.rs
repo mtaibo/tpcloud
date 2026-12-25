@@ -178,21 +178,48 @@ fn run_release_with(release: &Release, args: &[String], modules: bool) -> Result
     std::fs::rename(&tmp, &file)?;
     write_state("installing", &release.version);
 
-    use std::os::unix::process::CommandExt;
     let mut new = std::process::Command::new(&file);
     new.args(args).env(FROM_UPDATE, &file).env_remove(LOCAL_BUILD).env_remove(WITH_MODULES);
     if modules {
         new.env(WITH_MODULES, "1");
     }
-    let err = new.exec();
-    bail!("couldn't run the new version: {err}")
+    run_new(new, &release.version)
+}
+
+/// Runs a new version's `install`. Over a TPCloud that's running, this one stays to watch it and to
+/// put itself back if it doesn't work; otherwise the new one simply takes this one's place.
+fn run_new(mut new: std::process::Command, version: &str) -> Result<()> {
+    use crate::rollback::{watched, Scope, WATCHED};
+    use std::os::unix::process::CommandExt;
+    if !crate::platform::service::running() {
+        let err = new.env_remove(WATCHED).exec();
+        bail!("couldn't run the new version: {err}");
+    }
+    let result = watched(Scope::Everything, || {
+        let status = new.env(WATCHED, "1").status().context("couldn't run the new version")?;
+        // How its modules went, told on from here.
+        adopt_modules();
+        if !status.success() {
+            bail!("it couldn't install itself");
+        }
+        Ok(())
+    });
+    finish(result, version)
+}
+
+/// The end of a watched update, for the apps. A module that went back leaves TPCloud itself updated.
+fn finish(result: Result<()>, version: &str) -> Result<()> {
+    match &result {
+        Err(err) if !any_undone() => write_state("failed", &format!("{err:#}")),
+        _ => write_state("done", version),
+    }
+    result
 }
 
 /// `tpcloud update --from <file>`: a build on this machine, for when there's no release or GitHub
 /// can't be reached. It's marked as a local build, so the releases know what they'd replace.
 fn from_file(from: &std::path::Path, force: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::CommandExt;
     if from.is_dir() || from.to_string_lossy().ends_with(".tar.gz") {
         bail!("{} looks like a module: `sudo tpcloud module add {}`", from.display(), from.display());
     }
@@ -213,9 +240,11 @@ fn from_file(from: &std::path::Path, force: bool) -> Result<()> {
     };
     ui::step(&format!("Installing TPCloud {}", label(&version, &id)));
     write_state("installing", &version);
-    let err = std::process::Command::new(&file).arg("install").env(FROM_UPDATE, &file).env(LOCAL_BUILD, &id).env_remove(WITH_MODULES).exec();
+    let mut new = std::process::Command::new(&file);
+    new.arg("install").env(FROM_UPDATE, &file).env(LOCAL_BUILD, &id).env_remove(WITH_MODULES);
+    let result = run_new(new, &version);
     let _ = std::fs::remove_file(&file);
-    bail!("couldn't run {}: {err}", from.display())
+    result
 }
 
 /// The version and build id of `file` (a copy of `from`), once it's known to be a TPCloud host for
@@ -256,16 +285,16 @@ pub fn state_file() -> PathBuf {
 }
 
 pub fn write_state(state: &str, detail: &str) {
-    write_state_of(state, detail, None);
+    write_state_with(state, detail, "", serde_json::Value::Null);
 }
 
 /// How each module went in this update, told with every state from then on.
 static MODULES: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
 
-fn write_state_of(state: &str, detail: &str, module: Option<&str>) {
+fn write_state_with(state: &str, detail: &str, key: &str, value: serde_json::Value) {
     let mut body = serde_json::json!({ "state": state, "detail": detail, "at": crate::backup::now_secs() });
-    if let Some(m) = module {
-        body["module"] = m.into();
+    if !value.is_null() {
+        body[key] = value;
     }
     let done = MODULES.lock().map(|m| m.clone()).unwrap_or_default();
     if !done.is_empty() {
@@ -274,15 +303,43 @@ fn write_state_of(state: &str, detail: &str, module: Option<&str>) {
     let _ = std::fs::write(state_file(), body.to_string());
 }
 
-pub fn module_started(title: &str, version: &str) {
-    write_state_of("installing", &format!("{title} {version}"), Some(title));
+/// The new version is in and TPCloud starts with it: the update is over once it's seen to work.
+/// Still `installing` for the apps, which know nothing newer.
+pub fn write_checking(version: &str) {
+    write_state_with("installing", version, "checking", true.into());
 }
 
-pub fn module_finished(title: &str, version: &str, error: Option<String>) {
+pub fn module_started(title: &str, version: &str) {
+    write_state_with("installing", &format!("{title} {version}"), "module", title.into());
+}
+
+pub fn module_finished(name: &str, title: &str, version: &str, error: Option<String>) {
     if let Ok(mut m) = MODULES.lock() {
         // Its first line: a program that failed can say a lot (all of it is on the terminal).
         let error = error.map(|e| e.lines().next().unwrap_or("").to_string());
-        m.push(serde_json::json!({ "title": title, "version": version, "error": error }));
+        m.push(serde_json::json!({ "name": name, "title": title, "version": version, "error": error }));
+    }
+}
+
+/// A module that didn't stay up and went back to the version before.
+pub fn module_undone(name: &str) {
+    if let Ok(mut list) = MODULES.lock() {
+        for m in list.iter_mut().filter(|m| m["name"] == name) {
+            m["error"] = "it didn't stay up, so the version before is back".into();
+            m["undone"] = true.into();
+        }
+    }
+}
+
+fn any_undone() -> bool {
+    MODULES.lock().is_ok_and(|l| l.iter().any(|m| m["undone"] == true))
+}
+
+/// What the new version's run wrote of its modules.
+fn adopt_modules() {
+    let v: serde_json::Value = std::fs::read_to_string(state_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    if let (Some(list), Ok(mut here)) = (v["modules"].as_array(), MODULES.lock()) {
+        *here = list.clone();
     }
 }
 
@@ -332,7 +389,8 @@ pub fn command(force: bool, all: bool, from: Option<PathBuf>) -> Result<()> {
     let ours = from.is_none();
     let result = command_inner(force, all, from);
     // A file refused here changed nothing: it isn't news for the apps.
-    if let (Err(err), true) = (&result, ours) {
+    // One that got as far as changing something said how it ended itself (`finish`).
+    if let (Err(err), true) = (&result, ours && !any_undone()) {
         write_state("failed", &format!("{err:#}"));
     }
     result
@@ -365,16 +423,19 @@ fn command_inner(force: bool, all: bool, from: Option<PathBuf>) -> Result<()> {
         return run_release_with(&release, &["install".to_string()], with_modules);
     }
     if with_modules && !modules.is_empty() {
-        let (changed, failed) = crate::modules::update_these(&modules);
-        if changed > 0 && crate::platform::service::running() {
-            ui::step("Restarting TPCloud");
-            crate::platform::service::restart()?;
-        }
-        if changed == 0 {
-            bail!("no module was updated: {}", failed.join("; "));
-        }
-        write_state("done", &installed);
-        return Ok(());
+        let result = crate::rollback::watched(crate::rollback::Scope::Modules, || {
+            let (changed, failed) = crate::modules::update_these(&modules);
+            if changed == 0 {
+                bail!("no module was updated: {}", failed.join("; "));
+            }
+            if crate::platform::service::running() {
+                write_checking(&installed);
+                ui::step("Restarting TPCloud");
+                crate::platform::service::restart()?;
+            }
+            Ok(())
+        });
+        return finish(result, &installed);
     }
     write_state("latest", &installed);
     if !wants(&release.version, &installed, &build) {

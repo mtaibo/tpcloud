@@ -18,6 +18,7 @@
 //! accounts with its own key (`X-TPCloud-Module-Key`, only on 127.0.0.1).
 
 use crate::client::releases;
+use crate::rollback::{self, Scope};
 use crate::services::{Service, Settings};
 use crate::{envfile, harden, install, paths, platform, ui};
 use anyhow::{bail, Context, Result};
@@ -397,7 +398,7 @@ impl Installed {
     }
 }
 
-fn registry_file() -> PathBuf {
+pub fn registry_file() -> PathBuf {
     paths::state_dir().join("modules.json")
 }
 
@@ -457,6 +458,17 @@ fn entry_from(name: &str, x: &Value) -> Installed {
         secrets: map_of(&x["secrets"], |s| s.as_str().map(str::to_string)),
         key: x["key"].as_str().unwrap_or("").to_string(),
     }
+}
+
+/// One module's entry as it was in `from`, a copy of the registry (gone, if it wasn't there).
+pub fn put_entry_back(name: &str, from: &Path) -> Result<()> {
+    let old: Value = std::fs::read_to_string(from).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut list = installed();
+    list.retain(|m| m.name != name);
+    if old["modules"][name].is_object() {
+        list.push(entry_from(name, &old["modules"][name]));
+    }
+    save(&list)
 }
 
 /// Root's only, written whole.
@@ -1139,8 +1151,10 @@ pub fn add(text: &str) -> Result<()> {
         bail!("TPCloud isn't installed here (sudo tpcloud install first)");
     }
     let source = source_of(text)?;
-    let name = install_from(&source, text, false)?;
-    restart_and_tell(&name)
+    rollback::watched(Scope::Modules, || {
+        let name = install_from(&source, text, false)?;
+        restart_and_tell(&name)
+    })
 }
 
 fn install_from(source: &Source, text: &str, updating: bool) -> Result<String> {
@@ -1330,7 +1344,7 @@ pub fn update_these(list: &[Outdated]) -> (usize, Vec<String>) {
         crate::update::module_started(&m.title, &m.latest);
         let repo = &m.installed.upstream;
         let result = install_from(&Source::Repo { repo: repo.clone(), tag: None }, repo, true);
-        crate::update::module_finished(&m.title, &m.latest, result.as_ref().err().map(|e| format!("{e:#}")));
+        crate::update::module_finished(&m.installed.name, &m.title, &m.latest, result.as_ref().err().map(|e| format!("{e:#}")));
         match result {
             Ok(_) => changed += 1,
             Err(err) => {
@@ -1355,31 +1369,38 @@ pub fn update(name: Option<&str>) -> Result<()> {
         ui::done("No modules installed.");
         return Ok(());
     }
-    let (mut changed, mut failed) = (0, Vec::new());
+    // What there is to do first, so nothing is kept or stopped when it's nothing.
+    let (mut todo, mut folders, mut failed) = (Vec::new(), Vec::new(), Vec::new());
     for m in targets {
         let title = title_of(&m.name);
         if m.upstream.is_empty() {
-            match source_of(&m.source).and_then(|s| install_from(&s, &m.source, true)) {
-                Ok(_) => changed += 1,
-                Err(err) => failed.push(format!("{title}: {err:#}")),
-            }
+            folders.push((title, m));
             continue;
         }
         match releases::release(&m.upstream, None) {
-            Ok(r) if crate::update::wants(&r.version, &m.version, &m.build) => {
-                let (n, bad) = update_these(&[Outdated { installed: m.clone(), title, latest: r.version }]);
-                changed += n;
-                failed.extend(bad);
-            }
+            Ok(r) if crate::update::wants(&r.version, &m.version, &m.build) => todo.push(Outdated { installed: m.clone(), title, latest: r.version }),
             Ok(r) if !m.build.is_empty() => ui::done(&format!("{title} {} is ahead of the newest release ({}).", m.label(), r.version)),
             Ok(_) => ui::done(&format!("{title} {} is the newest.", m.version)),
             Err(err) => failed.push(format!("{title}: {err:#}")),
         }
     }
-    // Also when another one failed: what changed on disk has to be what's running.
-    if changed > 0 && platform::service::running() {
-        ui::step("Restarting TPCloud");
-        platform::service::restart()?;
+    if !todo.is_empty() || !folders.is_empty() {
+        rollback::watched(Scope::Modules, || {
+            let (mut changed, bad) = update_these(&todo);
+            failed.extend(bad);
+            for (title, m) in &folders {
+                match source_of(&m.source).and_then(|s| install_from(&s, &m.source, true)) {
+                    Ok(_) => changed += 1,
+                    Err(err) => failed.push(format!("{title}: {err:#}")),
+                }
+            }
+            // Also when another one failed: what changed on disk has to be what's running.
+            if changed > 0 && platform::service::running() {
+                ui::step("Restarting TPCloud");
+                platform::service::restart()?;
+            }
+            Ok(())
+        })?;
     }
     if !failed.is_empty() {
         bail!("not updated: {}", failed.join("; "));

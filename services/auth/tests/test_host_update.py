@@ -65,3 +65,10 @@ def test_what_an_update_asks_for(host, query, asked):
     r = client.post(f"/auth/admin/host/update{query}")
     assert r.status_code == 200, r.text
     assert [p.name for p in requests.iterdir()] == [asked]
+
+
+@pytest.mark.parametrize("checking,state", [({}, "done"), ({"checking": True}, "installing")])
+def test_an_update_being_checked_isnt_over(host, checking, state):
+    client, write, _ = host
+    write("update.json", {"state": "installing", "detail": "0.12.0", "at": 4_000_000_000, **checking})
+    assert client.get("/auth/admin/host").json()["update"]["state"] == state

@@ -348,6 +348,29 @@ fn copy_tree(src: &Path, rel: &Path, dst: &Path, skip: &[PathBuf], databases: &m
     Ok(())
 }
 
+/// Every database under `state/rel` (relative to `state`), minus what backups leave out too.
+pub fn databases_under(state: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let files = envfile::get(&paths::env_file(), "EXTERNAL_DISK_PATH").map(PathBuf::from);
+    let skip = crate::modules::backup_skips();
+    fn walk(state: &Path, rel: &Path, skip: &[PathBuf], files: Option<&Path>, out: &mut Vec<PathBuf>) -> Result<()> {
+        for entry in std::fs::read_dir(state.join(rel))? {
+            let entry = entry?;
+            let child = rel.join(entry.file_name());
+            if SKIP.iter().any(|s| child == Path::new(s)) || skip.contains(&child) || files.is_some_and(|f| f == state.join(&child)) {
+                continue;
+            }
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                walk(state, &child, skip, files, out)?;
+            } else if kind.is_file() && is_sqlite(&state.join(&child)) {
+                out.push(child);
+            }
+        }
+        Ok(())
+    }
+    walk(state, rel, &skip, files.as_deref(), out)
+}
+
 /// By its header, not its name: Mosquitto keeps its state in a `mosquitto.db` of its own format.
 fn is_sqlite(path: &Path) -> bool {
     use std::io::Read;
@@ -363,7 +386,7 @@ fn is_sqlite(path: &Path) -> bool {
 }
 
 /// SQLite's online backup, with the bundled Python, then a quick check of each copy.
-fn snapshot_databases(pairs: &[(PathBuf, PathBuf)]) -> Result<()> {
+pub fn snapshot_databases(pairs: &[(PathBuf, PathBuf)]) -> Result<()> {
     if pairs.is_empty() {
         return Ok(());
     }

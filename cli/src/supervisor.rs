@@ -125,6 +125,7 @@ fn write_status(running: &[Running]) {
                 "name": r.service.name,
                 "running": r.child.is_some(),
                 "done": r.done,
+                "oneshot": r.service.oneshot,
                 "pid": r.child.as_ref().map(|c| c.id()),
                 "since": r.started_at,
                 "restarts": r.restarts,

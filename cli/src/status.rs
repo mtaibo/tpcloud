@@ -12,6 +12,8 @@ pub struct ProcessState {
     pub last_exit: Option<String>,
     /// A oneshot (a module's setup) that ran to the end: fine, not down.
     pub done: bool,
+    /// It runs to the end and tries again until it can (a module's setup): never "down".
+    pub oneshot: bool,
 }
 
 #[derive(Clone)]
@@ -48,6 +50,7 @@ pub fn read() -> Status {
                     restarts: p["restarts"].as_u64().unwrap_or(0),
                     last_exit: p["last_exit"].as_str().map(str::to_string),
                     done: p["done"].as_bool().unwrap_or(false),
+                    oneshot: p["oneshot"].as_bool().unwrap_or(false),
                 })
                 .collect()
         })

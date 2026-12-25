@@ -54,9 +54,12 @@ pub fn install(adopt: Option<PathBuf>, start: bool, this_file: bool) -> Result<(
     let result = install_this(adopt, start, local.as_deref());
     if let Some(file) = downloaded {
         let _ = std::fs::remove_file(file);
-        match &result {
-            Ok(()) => update::write_state("done", env!("CARGO_PKG_VERSION")),
-            Err(err) => update::write_state("failed", &format!("{err:#}")),
+        // Watched, the update ends when the version before says so.
+        if std::env::var_os(crate::rollback::WATCHED).is_none() {
+            match &result {
+                Ok(()) => update::write_state("done", env!("CARGO_PKG_VERSION")),
+                Err(err) => update::write_state("failed", &format!("{err:#}")),
+            }
         }
     }
     result
@@ -132,6 +135,9 @@ fn install_this(adopt: Option<PathBuf>, start: bool, local: Option<&str>) -> Res
     }
     crate::harden::secure_state();
     if start {
+        if std::env::var_os(crate::rollback::WATCHED).is_some() {
+            update::write_checking(env!("CARGO_PKG_VERSION"));
+        }
         ui::step("Starting TPCloud");
         platform::service::enable()?;
         platform::service::restart()?;

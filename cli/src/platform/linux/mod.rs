@@ -105,6 +105,14 @@ pub mod service {
         systemctl(&["daemon-reload"])
     }
 
+    /// The unit file changed under systemd.
+    pub fn reload() -> Result<()> {
+        if is_nixos() {
+            return Ok(());
+        }
+        systemctl(&["daemon-reload"])
+    }
+
     /// Starts with the machine from now on (doesn't start it now).
     pub fn enable() -> Result<()> {
         if is_nixos() {

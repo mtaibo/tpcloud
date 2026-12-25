@@ -1,0 +1,5 @@
+# Known vulnerabilities in the services' dependencies that were looked at and don't block a release.
+# One per line: service, id, and why it doesn't apply here (or can't be fixed yet). Any other one
+# fails the tests, and with them the release. Take a line out once its fix is in requirements.txt.
+
+store CVE-2026-137940 Pillow 13.0.0, no fix out (2026-12-25): crashes ImageMath divisions, which TPCloud never uses
