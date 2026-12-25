@@ -27,6 +27,8 @@ pub fn install(adopt: Option<PathBuf>, start: bool, this_file: bool) -> Result<(
 
     // Run from an older file (an old download, or the curl installer's), get the latest instead.
     let downloaded = std::env::var_os(update::FROM_UPDATE).map(PathBuf::from);
+    // Which local build this is, if it isn't a release's file.
+    let mut local = std::env::var(update::LOCAL_BUILD).ok().filter(|b| !b.is_empty());
     if downloaded.is_none() && !this_file {
         match update::latest() {
             Ok(release) if update::newer(&release.version, env!("CARGO_PKG_VERSION")) => {
@@ -34,11 +36,22 @@ pub fn install(adopt: Option<PathBuf>, start: bool, this_file: bool) -> Result<(
                 let args: Vec<String> = std::env::args().skip(1).collect();
                 return update::run_release(&release, &args);
             }
-            Ok(_) => {}
-            Err(err) => ui::warn(&format!("Couldn't check for a newer version ({err:#}); installing this one.")),
+            Ok(release) => local = update::local_id_of_this(Some(&release))?,
+            Err(err) => {
+                ui::warn(&format!("Couldn't check for a newer version ({err:#}); installing this one."));
+                local = update::local_id_of_this(None)?;
+            }
         }
+    } else if downloaded.is_none() {
+        local = update::local_id_of_this(None)?;
     }
-    let result = install_this(adopt, start);
+    // Asked for with the update: by this new version (a module may need it) and before its own
+    // files go in, so everything starts again only once.
+    if downloaded.is_some() && std::env::var_os(update::WITH_MODULES).is_some() {
+        crate::modules::update_these(&crate::modules::outdated());
+        update::write_state("installing", env!("CARGO_PKG_VERSION"));
+    }
+    let result = install_this(adopt, start, local.as_deref());
     if let Some(file) = downloaded {
         let _ = std::fs::remove_file(file);
         match &result {
@@ -49,14 +62,14 @@ pub fn install(adopt: Option<PathBuf>, start: bool, this_file: bool) -> Result<(
     result
 }
 
-fn install_this(adopt: Option<PathBuf>, start: bool) -> Result<()> {
+fn install_this(adopt: Option<PathBuf>, start: bool, local: Option<&str>) -> Result<()> {
     let state = paths::state_dir();
     platform::service::preflight()?;
 
     ui::step("Installing the tpcloud command");
     install_binary()?;
     ui::step(&format!("Unpacking TPCloud {} into {}", env!("CARGO_PKG_VERSION"), paths::app_dir().display()));
-    runtime::unpack()?;
+    runtime::unpack(local)?;
     ui::step(&format!("Preparing {}", state.display()));
     ensure_group();
     for dir in ["data/auth", "data/store", "data/brain", "gateway-extra", "home/db", "home/mosquitto", "caddy", "logs", "run"] {

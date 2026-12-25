@@ -8,7 +8,8 @@ use anyhow::{Context, Result};
 static RUNTIME: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/runtime.tar.zst"));
 
 /// Unpacks next to the current runtime and swaps it in, so a failed unpack leaves the old one.
-pub fn unpack() -> Result<()> {
+/// `local`: which local build this is, or none for a release.
+pub fn unpack(local: Option<&str>) -> Result<()> {
     let app = paths::app_dir();
     std::fs::create_dir_all(&app)?;
     let fresh = app.join("runtime.new");
@@ -41,7 +42,27 @@ pub fn unpack() -> Result<()> {
         std::fs::remove_dir_all(&old)?;
     }
     std::fs::write(app.join("VERSION"), format!("{}\n", env!("CARGO_PKG_VERSION")))?;
+    match local {
+        Some(id) => std::fs::write(build_file(), format!("{} {id}\n", env!("CARGO_PKG_VERSION")))?,
+        None => {
+            let _ = std::fs::remove_file(build_file());
+        }
+    }
     Ok(())
+}
+
+fn build_file() -> std::path::PathBuf {
+    paths::app_dir().join("BUILD")
+}
+
+/// Which local build is installed; empty for a release. The version is written with it: a file
+/// left by another version (one that didn't know about builds took its place) says nothing.
+pub fn local_build() -> String {
+    let text = std::fs::read_to_string(build_file()).unwrap_or_default();
+    match text.trim().split_once(' ') {
+        Some((version, id)) if installed_version().as_deref() == Some(version) => id.to_string(),
+        _ => String::new(),
+    }
 }
 
 pub fn installed_version() -> Option<String> {

@@ -46,6 +46,8 @@ LOCAL_SEEN_COOKIE = cookie_name("tpcloud_local_seen")
 NETWORK_ID = os.environ.get("TPCLOUD_NETWORK_ID", "")
 NETWORK_NAME = os.environ.get("TPCLOUD_NETWORK_NAME") or _url.hostname or "TPCloud"
 VERSION = os.environ.get("TPCLOUD_VERSION", "")
+# Which local build this is (`tpcloud update --from`); empty for a release.
+BUILD = os.environ.get("TPCLOUD_BUILD", "")
 
 # Every address the network answers on (TPCLOUD_URL first), comma-separated: an app keeps them all
 # and uses the fastest it can reach, e.g. the local one at home and the public one elsewhere.

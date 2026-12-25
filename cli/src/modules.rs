@@ -375,14 +375,26 @@ fn arch() -> Option<&'static str> {
 #[derive(Debug, Clone, Default)]
 pub struct Installed {
     pub name: String,
-    /// `owner/repo` or a folder on this machine.
+    /// Where what's here came from: `owner/repo`, or a folder or .tar.gz on this machine.
     pub source: String,
+    /// The repository its releases are looked for in, kept when a local build takes a release's
+    /// place, so a newer release still finds its way in. Empty: only ever installed from here.
+    pub upstream: String,
+    /// Which local build this is (the start of its files' sha256); empty for a release.
+    pub build: String,
     pub version: String,
     pub ports: BTreeMap<String, u16>,
     pub storage: BTreeMap<String, String>,
     pub secrets: BTreeMap<String, String>,
     /// Its key for auth's list of accounts.
     pub key: String,
+}
+
+impl Installed {
+    /// `0.3.1`, or `0.3.1 (local build 1a2b3c4d5e6f)`.
+    pub fn label(&self) -> String {
+        crate::update::label(&self.version, &self.build)
+    }
 }
 
 fn registry_file() -> PathBuf {
@@ -427,13 +439,18 @@ pub fn installed() -> Vec<Installed> {
 }
 
 fn entry_json(m: &Installed) -> Value {
-    json!({ "source": m.source, "version": m.version, "ports": m.ports, "storage": m.storage, "secrets": m.secrets, "key": m.key })
+    json!({ "source": m.source, "upstream": m.upstream, "build": m.build, "version": m.version, "ports": m.ports, "storage": m.storage, "secrets": m.secrets, "key": m.key })
 }
 
 fn entry_from(name: &str, x: &Value) -> Installed {
+    let source = x["source"].as_str().unwrap_or("").to_string();
+    // Before 0.12 only the source was kept: a repository, or an absolute path.
+    let upstream = x["upstream"].as_str().map(str::to_string).unwrap_or_else(|| if source.starts_with('/') { String::new() } else { source.clone() });
     Installed {
         name: name.to_string(),
-        source: x["source"].as_str().unwrap_or("").to_string(),
+        upstream,
+        build: x["build"].as_str().unwrap_or("").to_string(),
+        source,
         version: x["version"].as_str().unwrap_or("").to_string(),
         ports: map_of(&x["ports"], |p| p.as_u64().and_then(|p| u16::try_from(p).ok())),
         storage: map_of(&x["storage"], |s| s.as_str().map(str::to_string)),
@@ -1075,6 +1092,46 @@ fn fetch(source: &Source, staging: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What a package's files are, as one short id: the same files give the same one, in a folder or
+/// in a .tar.gz.
+fn tree_id(dir: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let path = e?.path();
+            if path.strip_prefix(base).is_ok_and(|r| r == Path::new(".git")) {
+                continue;
+            }
+            if path.symlink_metadata()?.is_dir() {
+                walk(base, &path, out)?;
+            } else {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(dir, dir, &mut files)?;
+    files.sort();
+    let mut all = Sha256::new();
+    for path in files {
+        let meta = path.symlink_metadata()?;
+        let body = if meta.file_type().is_symlink() {
+            Sha256::digest(std::fs::read_link(&path)?.as_os_str().as_encoded_bytes())
+        } else if meta.is_file() {
+            let mut hash = Sha256::new();
+            std::io::copy(&mut std::fs::File::open(&path)?, &mut hash)?;
+            hash.finalize()
+        } else {
+            bail!("{} is neither a file nor a folder", path.display());
+        };
+        all.update(path.strip_prefix(dir)?.as_os_str().as_encoded_bytes());
+        all.update([0]);
+        all.update(body);
+    }
+    Ok(crate::update::short_id(&all.finalize()))
+}
+
 /// Installs or updates a module from `text` (see `Source`).
 pub fn add(text: &str) -> Result<()> {
     install::require_root("Installing a module")?;
@@ -1104,6 +1161,8 @@ fn install_from(source: &Source, text: &str, updating: bool) -> Result<String> {
 
 fn install_staged(source: &Source, text: &str, staging: &Path, updating: bool) -> Result<String> {
     fetch(source, staging)?;
+    // Before the artifacts come in: they have their own checksums in the manifest.
+    let build = tree_id(staging)?;
     let manifest = Manifest::read(staging)?;
     let name = manifest.name.clone();
     if let Some(min) = &manifest.min_tpcloud {
@@ -1114,7 +1173,8 @@ fn install_staged(source: &Source, text: &str, staging: &Path, updating: bool) -
     let mut list = installed();
     let existing = list.iter().position(|i| i.name == name);
     if let (Some(i), false) = (existing, updating) {
-        if list[i].version == manifest.version && !matches!(source, Source::Local(_)) {
+        // A release takes the place of a local build with its same number.
+        if list[i].version == manifest.version && list[i].build.is_empty() && !matches!(source, Source::Local(_)) {
             ui::done(&format!("{name} {} is already installed.", manifest.version));
             return Ok(name);
         }
@@ -1147,6 +1207,13 @@ fn install_staged(source: &Source, text: &str, staging: &Path, updating: bool) -
         Source::Local(p) => p.display().to_string(),
         Source::Repo { repo, .. } => repo.clone(),
     };
+    match source {
+        Source::Repo { repo, .. } => {
+            entry.upstream = repo.clone();
+            entry.build = String::new();
+        }
+        Source::Local(_) => entry.build = build,
+    }
     entry.version = manifest.version.clone();
     let taken: Vec<u16> = list.iter().filter(|i| i.name != name).flat_map(|i| i.ports.values().copied()).collect();
     entry.ports.retain(|svc, _| manifest.services.iter().any(|s| &s.name == svc));
@@ -1200,9 +1267,10 @@ fn install_staged(source: &Source, text: &str, staging: &Path, updating: bool) -
     }
     save(&list)?;
     let _ = std::fs::remove_file(removed_file(&name));
+    crate::update::forget_module(&name);
     ui::done(&match existing {
-        Some(_) => format!("{} updated to {} (from {text}).", manifest.title, manifest.version),
-        None => format!("{} {} installed (from {text}).", manifest.title, manifest.version),
+        Some(_) => format!("{} updated to {} (from {text}).", manifest.title, entry.label()),
+        None => format!("{} {} installed (from {text}).", manifest.title, entry.label()),
     });
     for (st, path) in &entry.storage {
         println!("  {} {st}: {path}", ui::dim("storage"));
@@ -1224,7 +1292,58 @@ fn restart_and_tell(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Updates one module (or all) to its newest release; a folder's module is installed again.
+/// A module with a newer release than what's here.
+pub struct Outdated {
+    pub installed: Installed,
+    pub title: String,
+    pub latest: String,
+}
+
+/// The installed modules whose repository has something newer (one that can't be asked is left out).
+pub fn outdated() -> Vec<Outdated> {
+    installed()
+        .into_iter()
+        .filter(|m| !m.upstream.is_empty())
+        .filter_map(|m| {
+            let latest = match releases::release(&m.upstream, None) {
+                Ok(r) => r.version,
+                Err(err) => {
+                    eprintln!("tpcloud: module {}: {err:#}", m.name);
+                    return None;
+                }
+            };
+            crate::update::wants(&latest, &m.version, &m.build).then(|| Outdated { title: title_of(&m.name), latest, installed: m })
+        })
+        .collect()
+}
+
+fn title_of(name: &str) -> String {
+    Manifest::read(&code_dir(name)).map(|m| m.title).unwrap_or_else(|_| name.to_string())
+}
+
+/// Puts the newest release of each of these in place, without restarting: whoever calls it does,
+/// once. One that fails stays as it was and doesn't stop the others. Says how many changed and
+/// what went wrong.
+pub fn update_these(list: &[Outdated]) -> (usize, Vec<String>) {
+    let (mut changed, mut failed) = (0, Vec::new());
+    for m in list {
+        crate::update::module_started(&m.title, &m.latest);
+        let repo = &m.installed.upstream;
+        let result = install_from(&Source::Repo { repo: repo.clone(), tag: None }, repo, true);
+        crate::update::module_finished(&m.title, &m.latest, result.as_ref().err().map(|e| format!("{e:#}")));
+        match result {
+            Ok(_) => changed += 1,
+            Err(err) => {
+                ui::warn(&format!("{} stays on {}: {err:#}", m.title, m.installed.label()));
+                failed.push(format!("{}: {err:#}", m.title));
+            }
+        }
+    }
+    (changed, failed)
+}
+
+/// `tpcloud module update [name]`: to the newest release. One only ever installed from this
+/// machine is installed again from there; a local build ahead of the releases is left alone.
 pub fn update(name: Option<&str>) -> Result<()> {
     install::require_root("Updating modules")?;
     let list = installed();
@@ -1236,22 +1355,34 @@ pub fn update(name: Option<&str>) -> Result<()> {
         ui::done("No modules installed.");
         return Ok(());
     }
-    let mut changed = false;
+    let (mut changed, mut failed) = (0, Vec::new());
     for m in targets {
-        let source = source_of(&m.source)?;
-        if let Source::Repo { repo, .. } = &source {
-            let latest = releases::release(repo, None)?;
-            if !crate::update::newer(&latest.version, &m.version) {
-                ui::done(&format!("{} {} is the newest.", m.name, m.version));
-                continue;
+        let title = title_of(&m.name);
+        if m.upstream.is_empty() {
+            match source_of(&m.source).and_then(|s| install_from(&s, &m.source, true)) {
+                Ok(_) => changed += 1,
+                Err(err) => failed.push(format!("{title}: {err:#}")),
             }
+            continue;
         }
-        install_from(&source, &m.source, true)?;
-        changed = true;
+        match releases::release(&m.upstream, None) {
+            Ok(r) if crate::update::wants(&r.version, &m.version, &m.build) => {
+                let (n, bad) = update_these(&[Outdated { installed: m.clone(), title, latest: r.version }]);
+                changed += n;
+                failed.extend(bad);
+            }
+            Ok(r) if !m.build.is_empty() => ui::done(&format!("{title} {} is ahead of the newest release ({}).", m.label(), r.version)),
+            Ok(_) => ui::done(&format!("{title} {} is the newest.", m.version)),
+            Err(err) => failed.push(format!("{title}: {err:#}")),
+        }
     }
-    if changed && platform::service::running() {
+    // Also when another one failed: what changed on disk has to be what's running.
+    if changed > 0 && platform::service::running() {
         ui::step("Restarting TPCloud");
         platform::service::restart()?;
+    }
+    if !failed.is_empty() {
+        bail!("not updated: {}", failed.join("; "));
     }
     Ok(())
 }
@@ -1314,7 +1445,7 @@ pub fn print_list() {
     println!();
     for i in list {
         match Manifest::read(&code_dir(&i.name)) {
-            Ok(m) => println!("  {} {:<6} {} {}", ui::green("●"), i.name, ui::dim(&format!("{} {} · {}", m.title, i.version, m.description)), ui::dim(&format!("({})", i.source))),
+            Ok(m) => println!("  {} {:<6} {} {}", ui::green("●"), i.name, ui::dim(&format!("{} {} · {}", m.title, i.label(), m.description)), ui::dim(&format!("({})", i.source))),
             Err(err) => println!("  {} {:<6} {}", ui::warn_dot(), i.name, ui::warn_text(&format!("{err:#}"))),
         }
     }
@@ -1347,6 +1478,8 @@ mod tests {
         let installed = Installed {
             name: "hello".into(),
             source: "mtaibo/hello".into(),
+            upstream: "mtaibo/hello".into(),
+            build: String::new(),
             version: "0.1.0".into(),
             ports: [("api".to_string(), 8500), ("player".to_string(), 8501)].into(),
             storage: [("files".to_string(), "/mnt/files/hello".to_string())].into(),
@@ -1460,6 +1593,37 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("data")).unwrap(), b"the files");
         std::fs::write(dir.join("bad.deb"), b"not an archive").unwrap();
         assert!(deb_data(&dir.join("bad.deb"), &dir.join("x")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn remembers_where_releases_come_from() {
+        // Written before `upstream` and `build` existed.
+        let repo = entry_from("media", &json!({ "source": "mtaibo/tpmedia", "version": "0.3.1" }));
+        assert_eq!((repo.upstream.as_str(), repo.build.as_str()), ("mtaibo/tpmedia", ""));
+        assert_eq!(entry_from("hello", &json!({ "source": "/home/me/hello", "version": "0.1.0" })).upstream, "");
+        // A local build over a release: both are kept.
+        let mut local = repo.clone();
+        local.source = "/home/me/tpmedia".into();
+        local.build = "1a2b3c4d5e6f".into();
+        let back = entry_from("media", &entry_json(&local));
+        assert_eq!((back.upstream.as_str(), back.build.as_str()), ("mtaibo/tpmedia", "1a2b3c4d5e6f"));
+        assert_eq!(back.label(), "0.3.1 (local build 1a2b3c4d5e6f)");
+    }
+
+    #[test]
+    fn the_same_files_are_the_same_build() {
+        let dir = std::env::temp_dir().join(format!("tpcloud-tree-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("web")).unwrap();
+        std::fs::write(dir.join("a"), "1").unwrap();
+        std::fs::write(dir.join("web/b"), "2").unwrap();
+        let id = tree_id(&dir).unwrap();
+        assert_eq!(id.len(), 12);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".git/HEAD"), "x").unwrap();
+        assert_eq!(tree_id(&dir).unwrap(), id, "git's own files don't count");
+        std::fs::write(dir.join("web/b"), "3").unwrap();
+        assert_ne!(tree_id(&dir).unwrap(), id);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

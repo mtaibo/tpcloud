@@ -189,6 +189,7 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
     // Two-step verification secrets are encrypted with this, kept out of the database's folder.
     env.insert("TPCLOUD_TOTP_KEY_FILE".into(), state.join("keys/auth/totp.key").display().to_string());
     env.insert("TPCLOUD_VERSION".into(), env!("CARGO_PKG_VERSION").into());
+    env.insert("TPCLOUD_BUILD".into(), crate::runtime::local_build());
     // Where the host's update state and admins' requests live (the Server screen).
     env.insert("TPCLOUD_STATE_DIR".into(), state.display().to_string());
     env.insert("TPCLOUD_ADDRESSES".into(), crate::network::addresses(settings).join(","));

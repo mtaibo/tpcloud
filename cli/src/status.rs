@@ -99,7 +99,7 @@ pub fn print() -> Result<()> {
     println!(
         "{} {}  {}  {}",
         ui::bold("TPCloud"),
-        st.version.as_deref().unwrap_or("?"),
+        update::label(st.version.as_deref().unwrap_or("?"), &runtime::local_build()),
         ui::accent(if st.url.is_empty() { "(no address set)" } else { &st.url }),
         if st.active { ui::green("running") } else { ui::dim("stopped") }
     );
@@ -120,6 +120,9 @@ pub fn print() -> Result<()> {
     println!("{}  {}", ui::dim("Backup "), if st.backup_ok { st.backup.clone() } else { ui::warn_text(&st.backup) });
     if let Some(v) = &st.update {
         println!("{}  {}", ui::dim("Update "), ui::accent(&format!("TPCloud {v} is out: `sudo tpcloud update`")));
+    }
+    for m in update::available_modules() {
+        println!("{}  {}", ui::dim("Update "), ui::accent(&format!("{m} is out: `sudo tpcloud update`")));
     }
     println!();
     if st.processes.is_empty() || !st.active {

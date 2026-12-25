@@ -13,7 +13,7 @@ from dependencies import require_admin, require_recent_admin
 from models import LoginEvent, PasskeyCredential, Session as SessionModel, User
 from security import hash_password, validate_new_password
 from sessions import session_json
-from config import VERSION
+from config import BUILD, VERSION
 from utils import iso, record_event, say
 
 router = APIRouter(prefix="/auth/admin")
@@ -203,6 +203,17 @@ def _newer(a: str, b: str) -> bool:
     return parts(a) > parts(b)
 
 
+def _module_updates(latest: dict) -> list[dict]:
+    """The external modules with a newer release, as the host last saw them. What it saw before one
+    was updated or removed is history: only those still on that version count."""
+    here = {m.get("name"): m.get("version") for m in _read_json("modules.json") or [] if isinstance(m, dict)}
+    return [
+        {k: m.get(k, "") for k in ("name", "title", "version", "build", "latest")}
+        for m in latest.get("modules") or []
+        if isinstance(m, dict) and here.get(m.get("name")) == m.get("version")
+    ]
+
+
 def _request(name: str) -> None:
     requests = os.path.join(_STATE_DIR, "requests")
     if not _STATE_DIR or not os.path.isdir(requests):
@@ -223,7 +234,8 @@ def host(admin: User = Depends(require_admin)):
     if version and (not newest or _newer(version, newest)):
         newest = version
     # Running the version it was installing: it's done (a version before 0.4.1 didn't say so).
-    if update and update.get("state") == "installing" and update.get("detail") == version:
+    # Not with a local build here: the release replacing it can have its same number.
+    if update and not BUILD and update.get("state") == "installing" and update.get("detail") == version:
         update = {**update, "state": "done"}
     # A finished update that's already running is history, not news.
     if update and update.get("state") == "done" and update.get("detail") == version and time.time() - update.get("at", 0) > 600:
@@ -232,7 +244,13 @@ def host(admin: User = Depends(require_admin)):
         "version": version,
         "latest": newest,
         "checked": latest.get("checked"),
-        "available": bool(newest and version and _newer(newest, version)),
+        # A local build gives way to the release with its own number (cli/src/update.rs, `wants`).
+        "available": bool(latest.get("version") and version and (_newer(newest, version) or (BUILD and latest["version"] == version))),
+        "build": BUILD,
+        # Its external modules with a newer release; the list being there says this host can update
+        # them (POST /host/update?modules=true).
+        "modules": _module_updates(latest),
+        "has_modules": bool(_read_json("modules.json")),
         "update": update,
         "can_update": bool(_STATE_DIR and os.path.isdir(os.path.join(_STATE_DIR, "requests"))),
         "can_manage": bool(_STATE_DIR and os.path.exists(_control_socket())),
@@ -247,13 +265,14 @@ def host_check(admin: User = Depends(require_admin)):
 
 
 @router.post("/host/update")
-def host_update(request: Request, admin: User = Depends(require_admin)):
+def host_update(request: Request, modules: bool = False, admin: User = Depends(require_admin)):
     """Update the host to the newest TPCloud: it downloads it, checks it against GitHub's checksum
-    and installs it, restarting in a few seconds."""
+    and installs it, restarting in a few seconds. With `modules`, its external modules too: only
+    the installed ones, each from the repository the host has for it (nothing is named here)."""
     update = _read_json("update.json") or {}
     if update.get("state") in _UPDATING and time.time() - update.get("at", 0) < 900:
         raise HTTPException(status_code=409, detail="It's updating already.")
-    _request("update")
+    _request("update-all" if modules else "update")
     record_event(request, admin.id, "admin_host_update")
     return {"status": "starting"}
 

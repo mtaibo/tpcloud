@@ -766,7 +766,7 @@ pub fn host(action: Option<&str>) -> Result<()> {
         println!();
         println!("  {} {}", ui::bold(&name), ui::dim(&format!("the host · TPCloud {}", h["version"].as_str().unwrap_or(""))));
         println!();
-        update_host(&remote, &n)?;
+        update_host(&remote, &n, false)?;
         println!();
         return Ok(());
     }
@@ -834,21 +834,23 @@ impl Live {
 /// Updates the network's host and follows it until it runs the new version, on one line that
 /// changes in place. It doesn't trust the host's last look at GitHub (once a day, so a release
 /// from this morning looked like «the latest»): the host asks GitHub itself and says `latest`
-/// only if there's really nothing newer.
-fn update_host(remote: &Remote, n: &Value) -> Result<()> {
+/// only if there's really nothing newer. With `modules`, its external modules go in the same
+/// update, and how each went is told at the end.
+fn update_host(remote: &Remote, n: &Value, modules: bool) -> Result<()> {
     let name = n["name"].as_str().unwrap_or("the host").to_string();
     let before = remote.get("/auth/admin/host")?;
     let from = before["version"].as_str().unwrap_or("").to_string();
     // Only what the host writes after this request counts: update.json may still hold the
     // previous update's «latest» or «done».
     let since = before["update"]["at"].as_i64().unwrap_or(0);
-    remote.send("POST", "/auth/admin/host/update", None)?;
+    remote.send("POST", if modules { "/auth/admin/host/update?modules=true" } else { "/auth/admin/host/update" }, None)?;
     let started = std::time::Instant::now();
     let mut live = Live::new();
     live.show(&ui::accent("›"), "Host", "asking GitHub for the newest TPCloud…");
     let mut installing = false;
     let mut target = String::new();
-    for _ in 0..240 {
+    // A module can bring hundreds of megabytes of its own.
+    for _ in 0..if modules { 1200 } else { 240 } {
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let Ok(h) = remote.get("/auth/admin/host") else {
             // While it restarts it doesn't answer: keep asking.
@@ -860,7 +862,7 @@ fn update_host(remote: &Remote, n: &Value) -> Result<()> {
         let version = h["version"].as_str().unwrap_or("").to_string();
         if version != from && !version.is_empty() {
             live.finish(&ui::green("✓"), "Host", &format!("{name} runs TPCloud {version} · {} s", started.elapsed().as_secs()));
-            return Ok(());
+            return module_results(&h);
         }
         if h["update"]["at"].as_i64().unwrap_or(0) <= since {
             continue;
@@ -870,6 +872,9 @@ fn update_host(remote: &Remote, n: &Value) -> Result<()> {
             "downloading" => {
                 target = detail.clone();
                 live.show(&ui::accent("↓"), "Host", &format!("downloading TPCloud {detail}…"));
+            }
+            "installing" if h["update"]["module"].is_string() => {
+                live.show(&ui::accent("↓"), "Modules", &format!("updating {detail}…"));
             }
             "installing" => {
                 installing = true;
@@ -884,10 +889,11 @@ fn update_host(remote: &Remote, n: &Value) -> Result<()> {
             }
             "done" => {
                 live.finish(&ui::green("✓"), "Host", &format!("{name} runs TPCloud {version} · {} s", started.elapsed().as_secs()));
-                return Ok(());
+                return module_results(&h);
             }
             "failed" => {
                 live.finish(&ui::warn_dot(), "Host", &format!("the update failed: {detail}"));
+                let _ = module_results(&h);
                 bail!("{name} is still on TPCloud {from}");
             }
             _ => {}
@@ -897,39 +903,111 @@ fn update_host(remote: &Remote, n: &Value) -> Result<()> {
     bail!("it's taking long: `tpcloud host` shows how it's going")
 }
 
+/// A line for each module the update touched; an error if any stayed as it was.
+fn module_results(h: &Value) -> Result<()> {
+    let mut failed = 0;
+    for m in h["update"]["modules"].as_array().into_iter().flatten() {
+        let title = m["title"].as_str().unwrap_or("?");
+        match m["error"].as_str() {
+            None => println!("  {} {title:<10} {}", ui::green("✓"), ui::dim(m["version"].as_str().unwrap_or(""))),
+            Some(err) => {
+                failed += 1;
+                println!("  {} {title:<10} {}", ui::warn_dot(), ui::warn_text(&format!("not updated: {err}")));
+            }
+        }
+    }
+    if failed > 0 {
+        bail!("{failed} module{} stayed on the version before", if failed == 1 { "" } else { "s" });
+    }
+    Ok(())
+}
+
+/// Has the host look at GitHub now and waits a moment for what it finds: its own look is once a
+/// day. What it had before, if it takes too long.
+fn fresh_host(remote: &Remote, h: Value) -> Value {
+    let before = h["checked"].clone();
+    if remote.send("POST", "/auth/admin/host/check", None).is_err() {
+        return h;
+    }
+    let mut live = Live::new();
+    live.show(&ui::accent("›"), "Modules", "looking for newer ones…");
+    let mut last = h;
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        if let Ok(now) = remote.get("/auth/admin/host") {
+            last = now;
+            if last["checked"] != before {
+                break;
+            }
+        }
+    }
+    live.clear();
+    last
+}
+
 /// The hidden argument `tpcloud update` runs its replacement with to offer the host's update.
 pub const OFFER_HOST: &str = "__offer-host";
 
 /// After this computer is up to date: if it's signed in as an admin to a host that runs an older
-/// TPCloud than `newest`, offers to bring the host along (Enter = yes), so one `tpcloud update`
-/// leaves everything on the same version.
+/// TPCloud than `newest`, or has external modules with something newer, offers to bring them along
+/// (Enter = everything), so one `tpcloud update` leaves it all up to date.
 pub fn offer_host_update(newest: &str) {
     if !signed_in() || !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         return;
     }
     let Ok((remote, n)) = connect() else { return };
     // Not an admin (403) or an old host: nothing to offer.
-    let Ok(h) = remote.get("/auth/admin/host") else { return };
-    let running = h["version"].as_str().unwrap_or("");
-    if running.is_empty() || !crate::client::newer(newest, running) {
+    let Ok(mut h) = remote.get("/auth/admin/host") else { return };
+    if h["has_modules"] == true {
+        h = fresh_host(&remote, h);
+    }
+    let running = h["version"].as_str().unwrap_or("").to_string();
+    let build = h["build"].as_str().unwrap_or("");
+    // A local build gives way to the release with its same number.
+    let host = !running.is_empty() && (newer(newest, &running) || (!build.is_empty() && !newer(&running, newest)));
+    let local = |build: &str| if build.is_empty() { String::new() } else { " (local build)".to_string() };
+    // Hosts before 0.12 don't list them and can't update them from here.
+    let modules: Vec<String> = h["modules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            let field = |k: &str| m[k].as_str().unwrap_or("");
+            format!("  {:<10} {}", field("title"), ui::dim(&format!("{}{} → {}", field("version"), local(field("build")), field("latest"))))
+        })
+        .collect();
+    if !host && modules.is_empty() {
         return;
     }
     let name = n["name"].as_str().unwrap_or("The host");
-    println!("  {} {}", ui::bold(name), ui::dim(&format!("the host runs TPCloud {running}; {newest} is out")));
+    println!("  {} {}", ui::bold(name), ui::dim("the host has updates"));
     println!();
-    println!("    {}  {}", ui::accent("1"), "Update it too");
-    println!("    {}  {}", ui::accent("2"), "Not now");
-    println!();
-    let pick = ui::key("  Choose", 2, 0).unwrap_or(1);
-    println!();
-    if pick == 0 {
-        println!("  {} {}", ui::bold(name), ui::dim(&format!("the host · TPCloud {running}")));
-        println!();
-        if let Err(e) = update_host(&remote, &n) {
-            ui::warn(&format!("{e:#}"));
-        }
-        println!();
+    if host {
+        println!("  {:<10} {}", "TPCloud", ui::dim(&format!("{running}{} → {newest}", local(build))));
     }
+    for m in &modules {
+        println!("{m}");
+    }
+    println!();
+    let options: &[&str] = match (host, modules.is_empty()) {
+        (true, false) => &["Update everything", "Only TPCloud", "Not now"],
+        (true, true) => &["Update it too", "Not now"],
+        _ => &["Update the modules", "Not now"],
+    };
+    for (i, o) in options.iter().enumerate() {
+        println!("    {}  {o}", ui::accent(&(i + 1).to_string()));
+    }
+    println!();
+    let last = options.len() - 1;
+    let pick = ui::key("  Choose", options.len(), 0).unwrap_or(last);
+    println!();
+    if pick == last {
+        return;
+    }
+    if let Err(e) = update_host(&remote, &n, pick == 0 && !modules.is_empty()) {
+        ui::warn(&format!("{e:#}"));
+    }
+    println!();
 }
 
 /// Whether version `a` is later than `b` (`0.10.0` > `0.9.9`).

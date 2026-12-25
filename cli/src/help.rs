@@ -43,7 +43,7 @@ const SERVER: &[Row] = &[
     ("storage", "", "The disks and the storage pool"),
     ("backup", "[--list|--to|--off]", "Back up settings and databases now"),
     ("restore", "<backup>", "Put a backup back"),
-    ("update", "", "The latest release, for the whole server (sudo)"),
+    ("update", "[--all|--from <file>]", "The latest release, modules too, or a file you have (sudo)"),
     ("delete", "", "Asks what goes: the program, or everything (sudo)"),
 ];
 

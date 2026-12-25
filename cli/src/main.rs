@@ -136,6 +136,13 @@ enum Command {
         /// Install the latest release even if it's the version already here.
         #[arg(long)]
         force: bool,
+        /// On a server: its external modules too, without asking.
+        #[arg(long)]
+        all: bool,
+        /// On a server: install this tpcloud file instead of looking for a release (--force if
+        /// it's an older version).
+        #[arg(long, value_name = "FILE", conflicts_with = "all")]
+        from: Option<PathBuf>,
     },
     #[cfg(feature = "host")]
     /// Back TPCloud's own data up now (settings and databases, not the files): needs sudo.
@@ -408,7 +415,8 @@ enum ModuleAction {
     /// Install an external module: owner/repo (its newest release), owner/repo@1.2.0, or a folder
     /// or .tar.gz on this machine. Needs sudo.
     Add { source: String },
-    /// Update one external module, or all of them, to the newest release. Needs sudo.
+    /// Update one external module, or all of them, to the newest release (one installed from a
+    /// folder with no releases, from that folder). Needs sudo.
     Update { module: Option<String> },
     /// Remove an external module, keeping its data unless --purge. Storage folders (a media
     /// library) are never deleted. Needs sudo.
@@ -553,7 +561,8 @@ fn run() -> Result<()> {
             Some(other) => anyhow::bail!("{other}? `tpcloud host`, `tpcloud host check` or `tpcloud host update`"),
         },
         #[cfg(feature = "host")]
-        Some(Command::Update { force }) if host_here() => update::command(force),
+        Some(Command::Update { force, all, from }) if host_here() => update::command(force, all, from),
+        Some(Command::Update { from: Some(_), .. }) => anyhow::bail!("--from is for a server: run it there"),
         Some(Command::Update { .. }) => client::self_update(),
         // Accounts: over the network when signed in to one; on a server, also right here.
         Some(Command::Users { action }) if client::signed_in() || !host_here() => client::users(match action {
