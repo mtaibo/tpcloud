@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 436" width="840" height="436" role="img" aria-label="TPCloud repository architecture and tech stack across services, web, apple, desktop, cli, site and tphome.">
-  <rect x="0.5" y="0.5" width="839" height="435" rx="12" fill="#121317" stroke="#282c35" stroke-width="1" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 476" width="840" height="476" role="img" aria-label="TPCloud repository architecture and tech stack across services, web, apple, desktop, cli, site, modules and tphome.">
+  <rect x="0.5" y="0.5" width="839" height="475" rx="12" fill="#121317" stroke="#282c35" stroke-width="1" />
 
   <text x="24" y="24" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.5">MODULE</text>
   <text x="196" y="24" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="0.5">ROLE</text>
@@ -51,7 +51,12 @@
   <text x="636" y="381" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">HTML · CSS · Cloudflare</text>
   <line x1="24" y1="396" x2="816" y2="396" stroke="#1d2027" stroke-width="1" />
 
-  <text x="24" y="421" fill="#6895fa" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600">tphome</text>
-  <text x="196" y="421" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">Separate home-automation repo bundled into the tpcloud binary</text>
-  <text x="636" y="421" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">C++17 · MQTT · FastAPI</text>
+  <text x="24" y="421" fill="#6895fa" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600">modules/</text>
+  <text x="196" y="421" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">Template for external modules added with tpcloud module add</text>
+  <text x="636" y="421" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">JSON · Python · Vue 3</text>
+  <line x1="24" y1="436" x2="816" y2="436" stroke="#1d2027" stroke-width="1" />
+
+  <text x="24" y="461" fill="#6895fa" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600">tphome</text>
+  <text x="196" y="461" fill="#9ea3ae" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="12.5">Separate home-automation repo bundled into the tpcloud binary</text>
+  <text x="636" y="461" fill="#8b949e" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5">C++17 · MQTT · FastAPI</text>
 </svg>

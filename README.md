@@ -56,12 +56,12 @@ Install one binary on a Raspberry Pi or any Linux machine and you get a private 
 
 ## Architecture
 
-Every backend binds exclusively to `127.0.0.1` under one `systemd` service (`tpcloud serve`). Caddy sits in front, strips each module's path prefix, checks sessions via `forward_auth` against `auth`, and serves the built Vue web apps directly. Nightly online SQLite backups keep the last 14 snapshots of all settings and databases.
+Every backend binds exclusively to `127.0.0.1` under one `systemd` service (`tpcloud serve`). Caddy sits in front, strips each module's path prefix, checks sessions via `forward_auth` against `auth`, and serves the built Vue web apps directly. Other repositories can plug in as external modules with `tpcloud module add`; [TPMedia](https://github.com/mtaibo/tpmedia) is the first. Nightly online SQLite backups keep the last 14 snapshots of all settings and databases.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/architecture-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./assets/architecture-light.svg" />
-  <img alt="TPCloud repository architecture and tech stack across services, web, apple, desktop, cli, site and tphome." src="./assets/architecture-light.svg" width="840" />
+  <img alt="TPCloud repository architecture and tech stack across services, web, apple, desktop, cli, site, modules and tphome." src="./assets/architecture-light.svg" width="840" />
 </picture>
 
 <p>
@@ -76,13 +76,14 @@ Every backend binds exclusively to `127.0.0.1` under one `systemd` service (`tpc
     <a href="desktop/">desktop</a> &nbsp;·&nbsp;
     <a href="cli/">cli</a> &nbsp;·&nbsp;
     <a href="site/">site</a> &nbsp;·&nbsp;
+    <a href="modules/">modules</a> &nbsp;·&nbsp;
     <a href="https://github.com/mtaibo/tphome">tphome</a>
   </sub>
 </p>
 
 ## How it was built
 
-TPCloud started in July 2026 as a handful of separate Docker repositories (`tpstore`, `tpapp`, `tpadmin`) behind per-service subdomains. Over 690+ commits (`v0.9.20`), it went through several major rewrites: consolidating into a single path-routed monorepo, replacing Docker with a self-contained static Rust binary, and adding a shared second brain. It is built iteratively alongside Claude and Antigravity, staying aligned across sessions through TPCloud's own Brain MCP.
+TPCloud started in July 2026 as a handful of separate Docker repositories (`tpstore`, `tpapp`, `tpadmin`) behind per-service subdomains. Over 735+ commits (`v0.11.5`), it went through several major rewrites: consolidating into a single path-routed monorepo, replacing Docker with a self-contained static Rust binary, and adding a shared second brain. It is built iteratively alongside Claude and Antigravity, staying aligned across sessions through TPCloud's own Brain MCP.
 
 ## How to run
 
