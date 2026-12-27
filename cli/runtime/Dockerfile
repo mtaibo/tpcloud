@@ -173,7 +173,7 @@ WORKDIR /src
 # Exact dependency versions from each app's package-lock.json (npm ci refuses a lockfile out of step
 # with package.json), so a release never picks up a package version nobody looked at.
 COPY tpcloud/web ./
-RUN for app in login accounts cloud home store photos share setup trust brain; do \
+RUN for app in login accounts cloud home store photos share setup trust brain machines; do \
       (cd $app && npm ci --no-audit --no-fund --loglevel=error && npm run build >/dev/null) || exit 1; \
     done
 
@@ -192,9 +192,10 @@ RUN arch=$([ "$TARGETARCH" = arm64 ] && echo aarch64 || echo x86_64) \
 COPY tpcloud/services/auth/requirements.txt /req/auth.txt
 COPY tpcloud/services/store/requirements.txt /req/store.txt
 COPY tpcloud/services/brain/requirements.txt /req/brain.txt
+COPY tpcloud/services/machines/requirements.txt /req/machines.txt
 COPY tphome/api/requirements.txt /req/home.txt
 # Binary wheels only: nothing gets compiled on the way, so what's packed is what pip downloaded.
-RUN for svc in auth store home brain; do \
+RUN for svc in auth store home brain machines; do \
       /opt/python/bin/python3 -m pip install -q --no-compile --only-binary=:all: --target /opt/py/$svc -r /req/$svc.txt || exit 1; \
     done && find /opt/py -name "__pycache__" -prune -exec rm -rf {} +
 
@@ -233,9 +234,11 @@ COPY --from=web /src/share/dist /runtime/web/share
 COPY --from=web /src/setup/dist /runtime/web/setup
 COPY --from=web /src/trust/dist /runtime/web/trust
 COPY --from=web /src/brain/dist /runtime/web/brain
+COPY --from=web /src/machines/dist /runtime/web/machines
 COPY tpcloud/services/auth/app /runtime/code/auth
 COPY tpcloud/services/store/app /runtime/code/store/app
 COPY tpcloud/services/brain/app /runtime/code/brain/app
+COPY tpcloud/services/machines/app /runtime/code/machines/app
 COPY tphome/api/app /runtime/code/home
 COPY tpcloud/services/gateway/Caddyfile /runtime/Caddyfile
 # Slimmer: stdlib parts no service uses, unneeded symbols in the packages' native libraries, and

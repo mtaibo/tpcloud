@@ -26,6 +26,7 @@ mod install;
 mod localca;
 #[cfg(feature = "host")]
 mod logs;
+mod machine;
 #[cfg(feature = "host")]
 mod modules;
 #[cfg(feature = "host")]
@@ -114,6 +115,17 @@ enum Command {
         #[command(subcommand)]
         action: Option<BrainAction>,
     },
+    /// The computers in the network (admins): which are on, in which mode, how they're doing.
+    ///
+    /// `tpcloud machines <name>` shows one, `add [name]` puts this computer there and
+    /// `remove <name>` takes one out.
+    #[command(alias = "machine")]
+    Machines {
+        /// A machine's name, or add or remove.
+        verb: Option<String>,
+        /// With add, what to call this computer (its own name when left out); with remove, which one.
+        name: Option<String>,
+    },
     /// The host's TPCloud version (admins); `check` looks for a newer one, `update` installs it.
     Host {
         /// check or update
@@ -184,7 +196,7 @@ enum Command {
     /// Stop and start again (also picks up changed settings).
     Restart,
     #[cfg(feature = "host")]
-    /// A process's log: gateway, auth, store-api, home-api, brain-api, mqtt-broker, cloudflared.
+    /// A process's log: gateway, auth, store-api, home-api, brain-api, machines-api, mqtt-broker, cloudflared.
     Logs {
         /// The logs to show; every one when left out.
         services: Vec<String>,
@@ -410,7 +422,7 @@ enum BrainAction {
 enum ModuleAction {
     /// Which modules there are and which are on, external ones too.
     List,
-    /// Turn a module on (store, home, brain): needs sudo.
+    /// Turn a module on (store, home, brain, machines): needs sudo.
     Enable { module: String },
     /// Turn a module off, keeping its data: needs sudo.
     Disable { module: String },
@@ -558,6 +570,7 @@ fn run() -> Result<()> {
             Some(BrainAction::Mcp) => client::brain::mcp(),
             Some(BrainAction::SetupAgents { no_copy }) => client::brain::setup_agents(!no_copy),
         },
+        Some(Command::Machines { verb, name }) => client::machines::command(verb.as_deref(), name.as_deref()),
         Some(Command::Host { action }) => match action.as_deref() {
             None | Some("check") | Some("update") => client::host(action.as_deref()),
             Some(other) => anyhow::bail!("{other}? `tpcloud host`, `tpcloud host check` or `tpcloud host update`"),
@@ -680,9 +693,9 @@ fn run() -> Result<()> {
 #[cfg(feature = "host")]
 fn module_list() -> Result<()> {
     let on = install::modules();
-    for (name, what) in [("store", "files, photo backup and share links"), ("home", "blinds and lights, with tphome's switches"), ("brain", "the second brain: notes any AI reads and writes through MCP")] {
+    for (name, what) in [("store", "files, photo backup and share links"), ("home", "blinds and lights, with tphome's switches"), ("brain", "the second brain: notes any AI reads and writes through MCP"), ("machines", "your computers: which are on, in which mode and how they're doing")] {
         let enabled = on.iter().any(|m| m == name);
-        println!("  {} {:<6} {}", if enabled { ui::green("●") } else { ui::dim("○") }, name, ui::dim(what));
+        println!("  {} {:<8} {}", if enabled { ui::green("●") } else { ui::dim("○") }, name, ui::dim(what));
     }
     modules::print_list();
     Ok(())

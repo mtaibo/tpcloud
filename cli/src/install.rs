@@ -75,7 +75,7 @@ fn install_this(adopt: Option<PathBuf>, start: bool, local: Option<&str>) -> Res
     runtime::unpack(local)?;
     ui::step(&format!("Preparing {}", state.display()));
     ensure_group();
-    for dir in ["data/auth", "data/store", "data/brain", "gateway-extra", "home/db", "home/mosquitto", "caddy", "logs", "run"] {
+    for dir in ["data/auth", "data/store", "data/brain", "data/machines", "gateway-extra", "home/db", "home/mosquitto", "caddy", "logs", "run"] {
         std::fs::create_dir_all(state.join(dir))?;
     }
 
@@ -324,8 +324,8 @@ pub fn sync_links() -> Result<()> {
 
 pub fn set_module(module: &str, on: bool) -> Result<()> {
     require_root("Changing modules")?;
-    if !["store", "home", "brain"].contains(&module) {
-        bail!("unknown module {module} (there's store, home and brain)");
+    if !["store", "home", "brain", "machines"].contains(&module) {
+        bail!("unknown module {module} (there's store, home, brain and machines)");
     }
     let env = paths::env_file();
     let mut list = modules();

@@ -228,9 +228,9 @@ fn handle_key(app: &mut App, code: KeyCode) {
         Section::Home => home_key(app, code),
         Section::Modules => match code {
             KeyCode::Up | KeyCode::Char('k') => app.module = app.module.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => app.module = (app.module + 1).min(2),
+            KeyCode::Down | KeyCode::Char('j') => app.module = (app.module + 1).min(3),
             KeyCode::Enter | KeyCode::Char(' ') => {
-                let name = ["store", "home", "brain"][app.module];
+                let name = ["store", "home", "brain", "machines"][app.module];
                 let on = !app.data.lock().unwrap().status.as_ref().is_some_and(|s| s.modules.iter().any(|m| m == name));
                 if unsafe { libc::geteuid() } != 0 {
                     app.say("Changing modules needs root: open it with `sudo tpcloud`.", ORANGE);
@@ -443,7 +443,7 @@ fn draw_users(f: &mut Frame, app: &App, data: &Data, area: Rect) {
 
 fn draw_modules(f: &mut Frame, app: &App, data: &Data, area: Rect) {
     let modules = data.status.as_ref().map(|s| s.modules.clone()).unwrap_or_default();
-    let rows = [("store", "Files, photo backup from the app and share links"), ("home", "Blinds and lights, with tphome's switches; adds the tphome command"), ("brain", "The second brain: notes any AI reads and writes through MCP")];
+    let rows = [("store", "Files, photo backup from the app and share links"), ("home", "Blinds and lights, with tphome's switches; adds the tphome command"), ("brain", "The second brain: notes any AI reads and writes through MCP"), ("machines", "Your computers: which are on, in which mode and how they're doing")];
     let lines: Vec<Line> = rows
         .iter()
         .enumerate()
@@ -453,7 +453,7 @@ fn draw_modules(f: &mut Frame, app: &App, data: &Data, area: Rect) {
             let style = if selected { Style::default().add_modifier(Modifier::REVERSED) } else { Style::default() };
             Line::from(vec![
                 Span::styled(if on { " ● on  " } else { " ○ off " }, Style::default().fg(if on { GREEN } else { DIM })),
-                Span::styled(format!("{name:<6}"), style.add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{name:<8}"), style.add_modifier(Modifier::BOLD)),
                 Span::styled(format!("  {what}"), Style::default().fg(DIM)),
             ])
         })

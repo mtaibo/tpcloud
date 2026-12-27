@@ -589,6 +589,17 @@ impl Remote {
         })
     }
 
+    /// A machine's agent speaking: a POST that gives up soon. Nothing back means its token isn't
+    /// accepted (any more).
+    pub fn post_quickly(&self, path: &str, body: Value, timeout: Duration) -> Result<Option<Value>> {
+        match send_json(self.request("POST", path).timeout(timeout), body) {
+            Err(ureq::Error::Status(401, _)) => Ok(None),
+            Ok(r) if r.status() == 200 => Ok(Some(json_of(r)?)),
+            Ok(r) => bail!("the server answered {}: does it have Machines on?", r.status()),
+            other => Err(Self::finish(other).err().unwrap_or_else(|| anyhow::anyhow!("no answer"))),
+        }
+    }
+
     /// Runs `call`; if the server wants a recent sign-in first and there's a terminal to ask on,
     /// asks for the code (or the password), confirms it and runs `call` once more.
     fn again_after_reauth<T>(&self, call: impl Fn() -> Result<T>) -> Result<T> {

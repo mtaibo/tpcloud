@@ -36,9 +36,9 @@ const SCHEMA: u64 = 1;
 /// Where modules' processes listen (127.0.0.1 only), away from TPCloud's own 84xx.
 const PORTS: std::ops::Range<u16> = 8500..9000;
 /// Paths of TPCloud itself, and names that would read as part of it.
-const RESERVED: [&str; 22] = [
+const RESERVED: [&str; 24] = [
     "auth", "login", "accounts", "store", "share", "photos", "home", "brain", "cloud", "trust", "setup", "ui", "api", "assets",
-    "firmware", "modules", "module", "tpcloud", "well-known", "static", "admin", "server",
+    "firmware", "modules", "module", "tpcloud", "well-known", "static", "admin", "server", "machines", "machine",
 ];
 const TINTS: [&str; 10] = ["blue", "pink", "teal", "orange", "purple", "gray", "green", "red", "yellow", "indigo"];
 

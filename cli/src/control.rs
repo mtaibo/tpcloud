@@ -87,18 +87,23 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
     ok.then_some(cred.uid)
 }
 
+fn is_user(uid: u32, name: &str) -> bool {
+    crate::harden::ids_of(name).is_some_and(|(u, _)| u == uid)
+}
+
 fn is_control_peer(uid: u32) -> bool {
     if cfg!(test) && uid == unsafe { libc::getuid() } {
         return true;
     }
     uid == 0
         || crate::harden::auth_ids().is_some_and(|(u, _)| u == uid)
-        || crate::harden::ids_of(crate::harden::BRAIN).is_some_and(|(u, _)| u == uid)
+        || is_user(uid, crate::harden::BRAIN)
+        || is_user(uid, crate::harden::MACHINES)
 }
 
 /// What each one on the other end may ask: root and auth (`tpcloud-auth`, for admins) anything;
-/// Brain (its own user) only what its owner-approved actions need (brain/app/host.py); nobody else
-/// anything. Checked on every request with SO_PEERCRED, whatever the socket file's mode.
+/// Brain (its own user) only what its owner-approved actions need (brain/app/host.py);
+/// Machines (its own user) only how this machine is; nobody else anything. Checked on every request with SO_PEERCRED, whatever the socket file's mode.
 fn allowed(uid: u32, op: &str) -> bool {
     // Tests run the socket as whoever runs them.
     if cfg!(test) && uid == unsafe { libc::getuid() } {
@@ -107,8 +112,7 @@ fn allowed(uid: u32, op: &str) -> bool {
     if uid == 0 || crate::harden::auth_ids().is_some_and(|(u, _)| u == uid) {
         return true;
     }
-    let brain = crate::harden::ids_of(crate::harden::BRAIN).is_some_and(|(u, _)| u == uid);
-    brain && BRAIN_OPS.contains(&op)
+    (BRAIN_OPS.contains(&op) && is_user(uid, crate::harden::BRAIN)) || (op == "machine" && is_user(uid, crate::harden::MACHINES))
 }
 
 const BRAIN_OPS: [&str; 3] = ["overview", "backup", "renew_ca"];
@@ -140,6 +144,10 @@ fn handle(stream: UnixStream) -> Result<()> {
 fn dispatch(r: &Value) -> Result<Value> {
     match r["op"].as_str().unwrap_or("") {
         "overview" => Ok(overview()),
+        "machine" => {
+            static SAMPLER: std::sync::Mutex<crate::machine::Sampler> = std::sync::Mutex::new(crate::machine::Sampler::new());
+            Ok(SAMPLER.lock().unwrap_or_else(|e| e.into_inner()).sample())
+        }
         "settings" => {
             let f = engine::facts();
             Ok(json!({ "answers": setup_server::answers_json(&engine::current(&f)), "facts": setup_server::facts_json(&f) }))
@@ -413,6 +421,7 @@ mod tests {
         let fields: Vec<&str> = c["problems"].as_array().unwrap().iter().map(|p| p["field"].as_str().unwrap()).collect();
         assert!(fields.contains(&"local_names"), "{c}");
         assert_eq!(super::ask(&serde_json::json!({"op": "progress"})).unwrap()["state"], "idle");
+        assert!(super::ask(&serde_json::json!({"op": "machine"})).unwrap()["memory"]["total"].as_u64().unwrap() > 0);
         assert!(super::ask(&serde_json::json!({"op": "nope"})).unwrap()["error"].is_string());
         let _ = std::fs::remove_dir_all(&dir);
     }

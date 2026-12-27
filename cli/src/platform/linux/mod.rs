@@ -35,6 +35,7 @@ pub mod service {
     tpcloud-auth = {};
     tpcloud-store = {};
     tpcloud-brain = {};
+    tpcloud-machines = {};
     tpcloud-home = {};
     tpcloud-tunnel = {};
     tpcloud-gateway = {};
@@ -44,6 +45,7 @@ pub mod service {
     tpcloud-auth = { isSystemUser = true; group = "tpcloud-auth"; };
     tpcloud-store = { isSystemUser = true; group = "tpcloud-store"; };
     tpcloud-brain = { isSystemUser = true; group = "tpcloud-brain"; };
+    tpcloud-machines = { isSystemUser = true; group = "tpcloud-machines"; };
     tpcloud-home = { isSystemUser = true; group = "tpcloud-home"; };
     tpcloud-tunnel = { isSystemUser = true; group = "tpcloud-tunnel"; };
     tpcloud-gateway = { isSystemUser = true; group = "tpcloud-gateway"; };

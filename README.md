@@ -11,7 +11,7 @@
   <a href="https://github.com/mtaibo/tphome">TPHome</a>
 </p>
 
-Everything I self-host, in one repository. One gateway at a single address where each module is a path (`/store`, `/photos`, `/home`, `/brain`…), one auth service that signs you in once for all of them, native apps for iPhone, Mac and Linux, and the `tpcloud` binary that runs the whole server or connects to it from any computer. Anyone can self-host it with no account, relay or server of mine in between.
+Everything I self-host, in one repository. One gateway at a single address where each module is a path (`/store`, `/photos`, `/home`, `/brain`, `/machines`…), one auth service that signs you in once for all of them, native apps for iPhone, Mac and Linux, and the `tpcloud` binary that runs the whole server or connects to it from any computer. Anyone can self-host it with no account, relay or server of mine in between.
 
 <p>
   <sub>
@@ -71,6 +71,7 @@ Every backend binds exclusively to `127.0.0.1` under one `systemd` service (`tpc
     <a href="services/gateway/">gateway</a> &nbsp;·&nbsp;
     <a href="services/store/">store</a> &nbsp;·&nbsp;
     <a href="services/brain/">brain</a> &nbsp;·&nbsp;
+    <a href="services/machines/">machines</a> &nbsp;·&nbsp;
     <a href="web/">web</a> &nbsp;·&nbsp;
     <a href="apple/">apple</a> &nbsp;·&nbsp;
     <a href="desktop/">desktop</a> &nbsp;·&nbsp;

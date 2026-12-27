@@ -15,7 +15,7 @@ const RESERVED: &[&str] = &[
     "status", "login", "logout", "networks", "whoami", "sessions", "brain", "host", "install",
     "update", "backup", "restore", "setup", "start", "stop", "restart", "logs", "module", "users",
     "storage", "delete", "uninstall", "sync", "home", "serve", "shortcuts", "shortcut", "help",
-    "version",
+    "version", "machines", "machine",
 ];
 
 #[derive(Clone, Debug, PartialEq)]

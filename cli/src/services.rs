@@ -9,6 +9,7 @@ pub const AUTH_PORT: u16 = 8401;
 pub const STORE_PORT: u16 = 8402;
 pub const HOME_PORT: u16 = 8403;
 pub const BRAIN_PORT: u16 = 8404;
+pub const MACHINES_PORT: u16 = 8405;
 
 /// A key made once per start of the supervisor, given only to store-api and brain-api, so Brain
 /// can read its owner's files through Store as that owner (see store's `auth.py`).
@@ -317,6 +318,25 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         });
     }
 
+    // Machines: how this server is, it asks the supervisor (it can't see it all as its own user).
+    if settings.has_module("machines") {
+        let mut env = base(rt.join("py/machines"));
+        env.insert("TPCLOUD_URL".into(), url.clone());
+        env.insert("TPCLOUD_STATE_DIR".into(), state.display().to_string());
+        env.insert("AUTH_SERVICE_URL".into(), format!("http://127.0.0.1:{AUTH_PORT}"));
+        env.insert("DATA_DIR".into(), state.join("data/machines").display().to_string());
+        services.push(Service {
+            name: "machines-api".into(),
+            program: python.clone(),
+            args: uvicorn("app.main:app", MACHINES_PORT, &rt.join("code/machines")),
+            env,
+            cwd: state.join("data/machines"),
+            user: harden::user_for(harden::MACHINES),
+            bind_low_ports: false,
+            oneshot: false,
+        });
+    }
+
     // External modules' processes, started before the gateway that sends requests to them.
     services.extend(crate::modules::services(settings));
 
@@ -336,6 +356,7 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
     env.insert("TPCLOUD_STORE_UPSTREAM".into(), format!("127.0.0.1:{STORE_PORT}"));
     env.insert("TPCLOUD_HOME_UPSTREAM".into(), format!("127.0.0.1:{HOME_PORT}"));
     env.insert("TPCLOUD_BRAIN_UPSTREAM".into(), format!("127.0.0.1:{BRAIN_PORT}"));
+    env.insert("TPCLOUD_MACHINES_UPSTREAM".into(), format!("127.0.0.1:{MACHINES_PORT}"));
     env.insert("TPCLOUD_WEB_ROOT".into(), rt.join("web").display().to_string());
     // The main address's origin: the local sites let its pages read what they fetch there (the
     // home route, see the Caddyfile's `home_route`).

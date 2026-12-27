@@ -4,7 +4,7 @@
 //! - Every service runs as a system user of its own (no shell, no home), owning only its own folders,
 //!   so a flaw in one can't read another's data nor reach root: auth as `tpcloud`, store-api as
 //!   `tpcloud-store` (it owns the users' files), brain-api as `tpcloud-brain`, home-api as
-//!   `tpcloud-home`, cloudflared as `tpcloud-tunnel` and Caddy as `tpcloud-gateway` (with only the
+//!   `tpcloud-home`, machines-api as `tpcloud-machines`, cloudflared as `tpcloud-tunnel` and Caddy as `tpcloud-gateway` (with only the
 //!   right to listen on ports 80 and 443). Only the supervisor is root. A machine where those users
 //!   can't be made falls back to how older versions ran (store and the gateway as root, the rest as
 //!   `tpcloud`).
@@ -22,12 +22,13 @@ pub const USER: &str = "tpcloud";
 pub const AUTH: &str = "tpcloud-auth";
 pub const STORE: &str = "tpcloud-store";
 pub const BRAIN: &str = "tpcloud-brain";
+pub const MACHINES: &str = "tpcloud-machines";
 pub const HOME: &str = "tpcloud-home";
 pub const TUNNEL: &str = "tpcloud-tunnel";
 pub const GATEWAY: &str = "tpcloud-gateway";
 /// The services' own users, each in a group of its own (never the `tpcloud` group, which reads the
 /// settings and their secrets).
-pub const SERVICE_USERS: [&str; 6] = [AUTH, STORE, BRAIN, HOME, TUNNEL, GATEWAY];
+pub const SERVICE_USERS: [&str; 7] = [AUTH, STORE, BRAIN, MACHINES, HOME, TUNNEL, GATEWAY];
 pub const NOBODY: (u32, u32) = (65534, 65534);
 
 /// uid and gid of the `tpcloud` system user (fallback for older setups without per-service users).
@@ -307,6 +308,7 @@ pub fn secure_state() {
     let auth = user_for(AUTH).unwrap_or(svc);
     let store = user_for(STORE).unwrap_or(root);
     let brain = user_for(BRAIN).unwrap_or(svc);
+    let machines = user_for(MACHINES).unwrap_or(svc);
     let home = user_for(HOME).unwrap_or(svc);
     let tunnel = user_for(TUNNEL).unwrap_or(svc);
     let gateway = user_for(GATEWAY).unwrap_or(root);
@@ -349,6 +351,9 @@ pub fn secure_state() {
     // Brain: every account's notes, in the clear like the rest for now; its own user's only.
     set(&state.join("data/brain"), 0o700, brain);
     chown_tree(&state.join("data/brain"), brain);
+    // Machines: what each computer last said, and the fingerprints of their tokens.
+    set(&state.join("data/machines"), 0o700, machines);
+    chown_tree(&state.join("data/machines"), machines);
     set(&state.join("home"), 0o711, root);
     set(&state.join("home/home.env"), 0o640, group);
     set(&state.join("home/db"), 0o700, home);

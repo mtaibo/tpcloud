@@ -23,6 +23,7 @@ const CLOUD: &[Row] = &[
 const ADMINS: &[Row] = &[
     ("users", "[add|remove|admin]", "The accounts"),
     ("sessions", "--all", "Everyone's sessions"),
+    ("machines", "[<name>|add|remove]", "Your computers: which are on, and how they're doing"),
     ("host", "[check|update]", "The server's version, and updating it"),
 ];
 

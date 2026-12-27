@@ -6,6 +6,7 @@
 #[cfg(target_os = "linux")]
 pub mod drive;
 pub mod brain;
+pub mod machines;
 pub mod net;
 pub mod releases;
 pub mod shortcuts;
@@ -1133,6 +1134,7 @@ pub fn self_update() -> Result<()> {
     let _ = std::fs::remove_dir_all(&tmp_dir);
     // The synced folders' service still runs the old program until it's restarted.
     sync::restart_service_if_running();
+    machines::restart_service_if_running();
     println!();
     println!("  {} {}", ui::bold("Up to date."), ui::dim("An open TPCloud app picks it up the next time it starts."));
     println!();
@@ -1269,11 +1271,12 @@ pub fn uninstall() -> Result<()> {
         println!();
     }
 
+    let machine = machines::installed();
     let root = unsafe { libc::geteuid() } == 0;
     let writable = |p: &PathBuf| {
         p.parent().and_then(|d| std::ffi::CString::new(d.as_os_str().as_encoded_bytes()).ok()).is_some_and(|d| unsafe { libc::access(d.as_ptr(), libc::W_OK) } == 0)
     };
-    let needs_sudo = !root && (state || user || group || command.iter().chain(&app).any(|p| !writable(p)));
+    let needs_sudo = !root && (machine || state || user || group || command.iter().chain(&app).any(|p| !writable(p)));
     if needs_sudo {
         println!("  {}", ui::dim("Your password, to remove it for everyone on this computer:"));
         println!();
@@ -1308,6 +1311,10 @@ pub fn uninstall() -> Result<()> {
     };
     let row = |what: &str, detail: &str| println!("  {} {what:<11} {}", ui::green("✓"), ui::dim(detail));
 
+    if machine {
+        machines::uninstall()?;
+        row("Machines", "it no longer reports; `tpcloud machines remove` elsewhere takes it off the list");
+    }
     let synced = sync::load_pairs();
     if !synced.is_empty() {
         sync::remove_service();

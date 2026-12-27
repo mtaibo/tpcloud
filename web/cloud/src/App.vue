@@ -8,6 +8,7 @@ import Spinner from '@ui/Spinner.vue'
 import { api, signOut } from '@ui/api.js'
 import { ask } from '@ui/dialog.js'
 import { locale, syncLang, t } from '@ui/i18n.js'
+import MachinesCard from './MachinesCard.vue'
 import QuickAccess from './QuickAccess.vue'
 
 const user = ref(null)
@@ -21,6 +22,7 @@ const allServices = () => [
   { module: 'store', name: t('Shared', 'Compartido'), description: t('Folders open with a link', 'Carpetas abiertas con enlace'), icon: 'link', tint: 'teal', url: '/share/' },
   { module: 'home', name: t('Home', 'Casa'), description: t('Lights, blinds and plugs', 'Luces, persianas y enchufes'), icon: 'house', tint: 'orange', url: '/home/' },
   { module: 'brain', name: t('Brain', 'Cerebro'), description: t('Your second brain, for every AI', 'Tu segundo cerebro, para cualquier IA'), icon: 'brain', tint: 'purple', url: '/brain/' },
+  { module: 'machines', admin: true, name: t('Machines', 'Equipos'), description: t('Which computers are on', 'Qué ordenadores están encendidos'), icon: 'desktop', tint: 'indigo', url: '/machines/' },
   { module: null, name: t('Account', 'Cuenta'), description: t('Security and devices', 'Seguridad y dispositivos'), icon: 'person', tint: 'gray', url: '/accounts' },
 ]
 // External modules installed on this server (cli/src/modules.rs), before Account.
@@ -28,7 +30,7 @@ const externalServices = () => (user.value?.external_modules || []).map(m => ({
   name: m.title, description: m.description, icon: m.icon, tint: m.tint || 'gray', url: m.path, external: true,
 }))
 const services = computed(() => {
-  const own = allServices().filter(s => !s.module || user.value?.modules?.includes(s.module))
+  const own = allServices().filter(s => (!s.module || user.value?.modules?.includes(s.module)) && (!s.admin || user.value?.is_admin))
   return [...own.slice(0, -1), ...externalServices(), own[own.length - 1]]
 })
 
@@ -47,7 +49,7 @@ const failures = computed(() => {
   return activity.value.filter(e => e.kind === 'failed' && Date.now() - new Date(e.at) < 7 * 86400000 && new Date(e.at) > reviewed).length
 })
 
-// Quick access (blinds, server) is only for a desktop-sized window.
+// Quick access (computers, blinds) is only for a desktop-sized window.
 const wide = window.matchMedia('(min-width: 900px)')
 const desktop = ref(wide.matches)
 const onWide = e => { desktop.value = e.matches }
@@ -118,6 +120,7 @@ async function confirmSignOut() {
           </a>
         </div>
 
+        <MachinesCard v-if="desktop && user.is_admin && user.modules?.includes('machines')" />
         <QuickAccess v-if="desktop" :user="user" />
       </div>
 

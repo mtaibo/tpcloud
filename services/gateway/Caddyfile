@@ -4,6 +4,7 @@
 #   /store  /share  /photos        Store (files, public share links, gallery)
 #   /home                          Home (tphome's control panel)
 #   /brain                         Brain (the second brain: its API, and /brain/mcp for AIs)
+#   /machines                      Machines (your computers; /machines/agent is where they report)
 #   /auth                          the auth API every client signs in against
 #   /<module>                      external modules (cli/src/modules.rs), each with its own routes
 #
@@ -293,6 +294,26 @@
 	handle @brain_server {
 		rewrite * /.well-known/oauth-authorization-server
 		reverse_proxy {$TPCLOUD_BRAIN_UPSTREAM:brain-api:8000}
+	}
+
+	# Machines, the computers. /machines/agent is where they report, each with its own token (checked
+	# by machines-api on every request; the owner's session is never accepted there).
+	redir /machines /machines/ 308
+	handle /machines/* {
+		route {
+			@machines_agent path /machines/agent/*
+			handle @machines_agent {
+				uri strip_prefix /machines
+				header Cache-Control "no-store"
+				reverse_proxy {$TPCLOUD_MACHINES_UPSTREAM:machines-api:8000}
+			}
+			import protected
+			uri strip_prefix /machines
+			@machines_api path /api/*
+			header @machines_api Cache-Control "no-store"
+			reverse_proxy @machines_api {$TPCLOUD_MACHINES_UPSTREAM:machines-api:8000}
+			import app machines
+		}
 	}
 
 	# External modules, each under /<name> (written by the `tpcloud` command, see cli/src/modules.rs).

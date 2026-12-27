@@ -108,6 +108,24 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
+  # ── Machines: which computers are on and how they're doing (COMPOSE_PROFILES=machines) ───────
+
+  machines-api:
+    build: ./services/machines
+    container_name: machines-api
+    profiles: ["machines"]
+    environment:
+      - AUTH_SERVICE_URL=${AUTH_SERVICE_URL:-http://auth:8000}
+      - TPCLOUD_URL=${TPCLOUD_URL}
+      - DATA_DIR=/app/data
+    volumes:
+      - ${TPCLOUD_DATA:-./data}/machines:/app/data
+    networks:
+      - gateway
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
 networks:
   # Every module joins this one network to sit behind the gateway.
   gateway:
