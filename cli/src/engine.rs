@@ -361,7 +361,8 @@ pub fn apply(a: &Answers, p: &mut dyn Progress) -> Result<Outcome> {
             None => (format!("https://{host}"), format!("https://{host}"), "internal", "443"),
         },
     };
-    let mut modules = Vec::new();
+    // The ones these answers don't ask about (Brain, Machines) stay as they were.
+    let mut modules = other_modules(&envfile::get_list(&env, "TPCLOUD_MODULES"));
     let mut profiles = Vec::new();
     if a.store {
         modules.push("store".to_string());
@@ -436,9 +437,20 @@ pub fn tailscale_name() -> Result<String> {
     }
 }
 
+/// The modules the setup's answers say nothing about.
+fn other_modules(on: &[String]) -> Vec<String> {
+    on.iter().filter(|m| !["store", "home"].contains(&m.as_str())).cloned().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_the_settings_keeps_the_other_modules_on() {
+        let on: Vec<String> = ["store", "brain", "home", "machines"].map(String::from).to_vec();
+        assert_eq!(other_modules(&on), ["brain", "machines"]);
+    }
 
     fn facts() -> Facts {
         Facts { first: true, host: "tpcloud.local".into(), disks: vec![], pool: None, tailscale: None, has_token: false, needs_owner: true, accounts: 0 }
