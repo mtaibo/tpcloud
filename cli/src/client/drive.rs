@@ -205,6 +205,32 @@ impl Tree {
     }
 }
 
+/// Room on the server's disk, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Room {
+    total: u64,
+    used: u64,
+    free: u64,
+}
+
+impl Room {
+    const BLOCK: u64 = 4096;
+
+    fn from_json(v: &Value) -> Option<Room> {
+        let room = Room { total: v["total"].as_u64()?, used: v["used"].as_u64()?, free: v["free"].as_u64()? };
+        (room.total > 0).then_some(room)
+    }
+
+    fn to_json(self) -> Value {
+        json!({ "total": self.total, "used": self.used, "free": self.free })
+    }
+
+    /// In blocks: all, not used, and those that can be written (some are the system's).
+    fn blocks(self) -> (u64, u64, u64) {
+        (self.total / Self::BLOCK, self.total.saturating_sub(self.used) / Self::BLOCK, self.free / Self::BLOCK)
+    }
+}
+
 struct Inodes {
     by_path: HashMap<String, u64>,
     by_ino: HashMap<u64, String>,
@@ -256,6 +282,8 @@ pub struct Drive {
     pair: Pair,
     remote: Mutex<Option<Arc<Remote>>>,
     tree: RwLock<Tree>,
+    /// As the server last said.
+    room: RwLock<Option<Room>>,
     inodes: Mutex<Inodes>,
     handles: Mutex<HashMap<u64, Handle>>,
     next_fh: AtomicU64,
@@ -272,7 +300,9 @@ impl Drive {
     pub fn new(pair: Pair) -> Arc<Drive> {
         let root = cache_root(&pair.id);
         let _ = std::fs::create_dir_all(root.join("files"));
-        let tree = std::fs::read_to_string(root.join("tree.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| Tree::from_json(&v)).unwrap_or_else(Tree::new);
+        let saved = std::fs::read_to_string(root.join("tree.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let room = saved.as_ref().and_then(|v| Room::from_json(&v["disk"]));
+        let tree = saved.map(|v| Tree::from_json(&v)).unwrap_or_else(Tree::new);
         let opened: HashMap<String, i64> = std::fs::read_to_string(root.join("index.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -283,6 +313,7 @@ impl Drive {
             pair,
             remote: Mutex::new(None),
             tree: RwLock::new(tree),
+            room: RwLock::new(room),
             inodes: Mutex::new(Inodes::new()),
             handles: Mutex::new(HashMap::new()),
             next_fh: AtomicU64::new(1),
@@ -395,7 +426,14 @@ impl Drive {
                 }
             }
         }
-        let json = fresh.to_json();
+        // Only for show: without it, the last one known stays.
+        if let Some(room) = remote.get(&format!("{API}/disk")).ok().and_then(|v| Room::from_json(&v)) {
+            *self.room.write().unwrap() = Some(room);
+        }
+        let mut json = fresh.to_json();
+        if let Some(room) = *self.room.read().unwrap() {
+            json["disk"] = room.to_json();
+        }
         *self.tree.write().unwrap() = fresh;
         let _ = std::fs::write(cache_root(&self.pair.id).join("tree.json"), json.to_string());
         Ok(())
@@ -920,8 +958,9 @@ impl Filesystem for DriveFs {
     }
 
     fn statfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyStatfs) {
-        // The cloud's room isn't known here: plenty, so programs don't refuse to save.
-        reply.statfs(1 << 32, 1 << 31, 1 << 31, 1 << 20, 1 << 19, 4096, 255, 4096);
+        // Not known until the server first answers: plenty, so programs don't refuse to save.
+        let (blocks, unused, free) = self.0.room.read().unwrap().map_or((1 << 32, 1 << 31, 1 << 31), Room::blocks);
+        reply.statfs(blocks, unused, free, 1 << 20, 1 << 19, Room::BLOCK as u32, 255, Room::BLOCK as u32);
     }
 
     fn access(&self, _req: &Request, _ino: INodeNo, _mask: fuser::AccessFlags, reply: ReplyEmpty) {
@@ -1034,6 +1073,15 @@ mod tests {
         assert_eq!(t.children[""], BTreeSet::from(["e.txt".to_string(), "x".to_string()]));
         t.remove("x");
         assert_eq!(t.nodes.len(), 2); // the root and e.txt
+    }
+
+    #[test]
+    fn room_is_the_servers() {
+        let room = Room::from_json(&json!({ "total": 4096 * 100, "used": 4096 * 70, "free": 4096 * 25 })).unwrap();
+        assert_eq!(room.blocks(), (100, 30, 25));
+        assert_eq!(Room::from_json(&room.to_json()), Some(room));
+        assert_eq!(Room::from_json(&json!({ "detail": "Not found" })), None);
+        assert_eq!(Room::from_json(&Value::Null), None);
     }
 
     #[test]
