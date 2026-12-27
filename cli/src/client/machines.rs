@@ -3,7 +3,11 @@
 //!
 //! The agent is a system service (it has to report at the login screen too, with nobody signed in),
 //! run by a user of its own that can't write anywhere. Its settings hold the machine's own token,
-//! which can only send this machine's reports, and are root's: systemd hands them to it.
+//! which can only send this machine's reports, and are root's: systemd hands them to it. On a Mac
+//! launchd runs it, in two parts (machines/mac.rs).
+
+#[cfg(target_os = "macos")]
+mod mac;
 
 use super::{connect, connect_to, net::Remote, read_line};
 use crate::{machine, ui};
@@ -14,9 +18,15 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
+#[cfg(not(target_os = "macos"))]
 const CONFIG: &str = "/var/lib/tpcloud-machine/config.json";
+#[cfg(target_os = "macos")]
+const CONFIG: &str = "/Library/Application Support/tpcloud-machine/config.json";
+#[cfg(not(target_os = "macos"))]
 const UNITS: &str = "/etc/systemd/system";
+#[cfg(not(target_os = "macos"))]
 const UNIT: &str = "tpcloud-machine.service";
+#[cfg(not(target_os = "macos"))]
 const SLEEP_UNIT: &str = "tpcloud-machine-sleep.service";
 
 pub fn command(verb: Option<&str>, name: Option<&str>) -> Result<()> {
@@ -26,7 +36,13 @@ pub fn command(verb: Option<&str>, name: Option<&str>) -> Result<()> {
         (Some("remove"), Some(name)) => remove(name),
         (Some("remove"), None) => bail!("`tpcloud machines remove <name>`"),
         // What the system services and `add`/`remove` (through sudo) run.
+        #[cfg(target_os = "macos")]
+        (Some("run"), None) => mac::run(),
+        #[cfg(target_os = "macos")]
+        (Some("send"), None) => mac::send(),
+        #[cfg(not(target_os = "macos"))]
         (Some("run"), None) => run(),
+        #[cfg(not(target_os = "macos"))]
         (Some("bye"), Some("sleep")) => bye_to_sleep(),
         (Some("install"), None) => install(),
         (Some("forget"), None) => forget(),
@@ -196,6 +212,7 @@ fn show(which: &str) -> Result<()> {
 
 // ── Adding and removing ──
 
+#[cfg(not(target_os = "macos"))]
 fn on_nixos() -> bool {
     Path::new("/etc/NIXOS").exists()
 }
@@ -207,7 +224,7 @@ fn program() -> Result<PathBuf> {
         return Ok(installed);
     }
     let me = std::env::current_exe()?.canonicalize()?;
-    if me.starts_with("/home") || me.starts_with("/root") || me.starts_with("/tmp") {
+    if me.starts_with("/home") || me.starts_with("/Users") || me.starts_with("/root") || me.starts_with("/tmp") {
         bail!("tpcloud has to be installed for everyone (in /usr/local/bin) for the system to run it");
     }
     Ok(me)
@@ -235,8 +252,8 @@ fn as_root(verb: &str, input: Option<&str>) -> Result<()> {
 }
 
 fn add(name: Option<&str>) -> Result<()> {
-    if !cfg!(target_os = "linux") {
-        bail!("only Linux computers can be added for now");
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        bail!("only Linux computers and Macs can be added for now");
     }
     if crate::host_here() {
         bail!("this is the server: it's in Machines by itself, with nothing to add");
@@ -288,7 +305,7 @@ fn remove(which: &str) -> Result<()> {
 }
 
 pub fn installed() -> bool {
-    cfg!(target_os = "linux") && Path::new(CONFIG).exists()
+    Path::new(CONFIG).exists()
 }
 
 /// Forgets this computer as part of deleting TPCloud from it.
@@ -296,22 +313,27 @@ pub fn uninstall() -> Result<()> {
     as_root("forget", None)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn systemctl(args: &[&str]) -> bool {
     Command::new("systemctl").args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// After an update: the agent goes on as the new version.
 pub fn restart_service_if_running() {
-    if installed() && systemctl(&["is-active", "--quiet", UNIT]) {
-        let args = ["systemctl", "restart", UNIT];
+    #[cfg(target_os = "macos")]
+    let (running, args) = (mac::running(), mac::restart_command());
+    #[cfg(not(target_os = "macos"))]
+    let (running, args) = (systemctl(&["is-active", "--quiet", UNIT]), ["systemctl", "restart", UNIT].map(String::from));
+    if installed() && running {
         let root = unsafe { libc::geteuid() } == 0;
-        let ok = if root { systemctl(&args[1..]) } else { Command::new("sudo").args(["-p", ui::SUDO_PROMPT]).args(args).status().is_ok_and(|s| s.success()) };
+        let ok = if root { Command::new(&args[0]).args(&args[1..]).status().is_ok_and(|s| s.success()) } else { Command::new("sudo").args(["-p", ui::SUDO_PROMPT]).args(&args).status().is_ok_and(|s| s.success()) };
         if !ok {
-            ui::warn(&format!("Its Machines agent still runs the old version: `sudo systemctl restart {UNIT}`."));
+            ui::warn(&format!("Its Machines agent still runs the old version: `sudo {}`.", args.join(" ")));
         }
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 const SERVICE: &str = "[Unit]
 Description=Tells the TPCloud network how this computer is
 ConditionPathExists=/var/lib/tpcloud-machine/config.json
@@ -334,6 +356,7 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 WantedBy=multi-user.target
 ";
 
+#[cfg(not(target_os = "macos"))]
 const SLEEP_SERVICE: &str = "[Unit]
 Description=Tells the TPCloud network this computer is going to sleep
 ConditionPathExists=/var/lib/tpcloud-machine/config.json
@@ -350,6 +373,7 @@ TimeoutStartSec=5
 WantedBy=sleep.target
 ";
 
+#[cfg(not(target_os = "macos"))]
 const NIXOS_SNIPPET: &str = r#"  systemd.services.tpcloud-machine = {
     description = "Tells the TPCloud network how this computer is";
     wantedBy = [ "multi-user.target" ];
@@ -394,6 +418,14 @@ fn install() -> Result<()> {
     f.sync_all()?;
     std::fs::rename(&tmp, path)?;
 
+    #[cfg(target_os = "macos")]
+    return mac::start(&program()?);
+    #[cfg(not(target_os = "macos"))]
+    start()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn start() -> Result<()> {
     if on_nixos() {
         if !systemctl(&["cat", UNIT]) {
             println!("  On NixOS its service goes in your configuration; add this and rebuild:");
@@ -418,6 +450,16 @@ fn install() -> Result<()> {
 /// As root, from `remove`: stops the agent and forgets its token.
 fn forget() -> Result<()> {
     require_root()?;
+    #[cfg(target_os = "macos")]
+    mac::stop();
+    #[cfg(not(target_os = "macos"))]
+    stop();
+    std::fs::remove_dir_all(Path::new(CONFIG).parent().expect("it has one")).ok();
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn stop() {
     systemctl(&["stop", UNIT]);
     if !on_nixos() {
         systemctl(&["disable", UNIT, SLEEP_UNIT]);
@@ -426,8 +468,6 @@ fn forget() -> Result<()> {
         }
         systemctl(&["daemon-reload"]);
     }
-    std::fs::remove_dir_all(Path::new(CONFIG).parent().expect("it has one")).ok();
-    Ok(())
 }
 
 // ── The agent ──
@@ -437,6 +477,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(15);
 const RETRY_REFUSED: Duration = Duration::from_secs(300);
 
+#[cfg(not(target_os = "macos"))]
 fn load_config() -> Result<Value> {
     let path = std::env::var_os("CREDENTIALS_DIRECTORY").map(|d| PathBuf::from(d).join("config")).unwrap_or_else(|| PathBuf::from(CONFIG));
     let text = std::fs::read_to_string(&path).with_context(|| format!("this computer isn't in Machines (no {})", path.display()))?;
@@ -446,9 +487,8 @@ fn load_config() -> Result<Value> {
 /// The address in use, for the goodbye (sent from another thread than the reports).
 static REMOTE: Mutex<Option<Remote>> = Mutex::new(None);
 
-fn run() -> Result<()> {
-    let config = load_config()?;
-    // Waited for by this thread; blocked before any other starts, so none of them gets it.
+/// Waited for by one thread (`wait_for`); blocked before any other starts, so none of them gets it.
+fn block_stop_signals() -> libc::sigset_t {
     let mut stop: libc::sigset_t = unsafe { std::mem::zeroed() };
     unsafe {
         libc::sigemptyset(&mut stop);
@@ -456,36 +496,55 @@ fn run() -> Result<()> {
         libc::sigaddset(&mut stop, libc::SIGINT);
         libc::pthread_sigmask(libc::SIG_BLOCK, &stop, std::ptr::null_mut());
     }
+    stop
+}
+
+fn wait_for(signals: &libc::sigset_t) {
+    let mut signal = 0;
+    unsafe { libc::sigwait(signals, &mut signal) };
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run() -> Result<()> {
+    let config = load_config()?;
+    let stop = block_stop_signals();
     std::thread::spawn(move || {
         let mut sampler = machine::Sampler::new();
         let mut trouble = String::new();
         loop {
-            let (wait, now) = match report(&config, &mut sampler) {
-                Ok(Some(next)) => (next, String::new()),
-                Ok(None) => (RETRY_REFUSED, "this machine isn't registered in the network any more".into()),
-                Err(err) => (RETRY, format!("{err:#}")),
-            };
-            // Said once, not every time.
-            if now != trouble {
-                eprintln!("tpcloud: {}", if now.is_empty() { "reporting" } else { &now });
-                trouble = now;
-            }
-            std::thread::sleep(wait);
+            std::thread::sleep(send_report(&config, sampler.sample(), &mut trouble));
         }
     });
-    let mut signal = 0;
-    unsafe { libc::sigwait(&stop, &mut signal) };
+    wait_for(&stop);
     if let Some(reason) = going_down() {
-        let remote = REMOTE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(remote) = remote {
-            let _ = remote.post_quickly("/machines/agent/bye", json!({ "reason": reason }), Duration::from_secs(5));
-        }
+        goodbye(reason);
     }
     std::process::exit(0)
 }
 
+fn goodbye(reason: &str) {
+    let remote = REMOTE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(remote) = remote {
+        let _ = remote.post_quickly("/machines/agent/bye", json!({ "reason": reason }), Duration::from_secs(5));
+    }
+}
+
+/// Sends a report and gives how long to wait for the next. What goes wrong is said once, not every time.
+fn send_report(config: &Value, sample: Value, trouble: &mut String) -> Duration {
+    let (wait, now) = match report(config, sample) {
+        Ok(Some(next)) => (next, String::new()),
+        Ok(None) => (RETRY_REFUSED, "this machine isn't registered in the network any more".into()),
+        Err(err) => (RETRY, format!("{err:#}")),
+    };
+    if now != *trouble {
+        eprintln!("tpcloud: {}", if now.is_empty() { "reporting" } else { &now });
+        *trouble = now;
+    }
+    wait
+}
+
 /// One report: when to send the next, or nothing if the machine isn't registered any more.
-fn report(config: &Value, sampler: &mut machine::Sampler) -> Result<Option<Duration>> {
+fn report(config: &Value, sample: Value) -> Result<Option<Duration>> {
     let known = REMOTE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let remote = match known {
         Some(r) => r,
@@ -495,7 +554,7 @@ fn report(config: &Value, sampler: &mut machine::Sampler) -> Result<Option<Durat
             r
         }
     };
-    match remote.post_quickly("/machines/agent/report", sampler.sample(), TIMEOUT) {
+    match remote.post_quickly("/machines/agent/report", sample, TIMEOUT) {
         Ok(Some(answer)) => Ok(Some(Duration::from_secs(answer["next"].as_u64().unwrap_or(15).clamp(1, 300)))),
         Ok(None) => Ok(None),
         Err(err) => {
@@ -506,12 +565,14 @@ fn report(config: &Value, sampler: &mut machine::Sampler) -> Result<Option<Durat
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Whether the agent is being stopped because the whole computer is (and how), or only itself.
 fn going_down() -> Option<&'static str> {
     let out = Command::new("systemctl").args(["list-jobs", "--no-legend", "--plain"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     shutdown_kind(&String::from_utf8_lossy(&out.stdout))
 }
 
+#[cfg(any(test, not(target_os = "macos")))]
 fn shutdown_kind(jobs: &str) -> Option<&'static str> {
     let starting = |unit: &str| jobs.lines().any(|l| {
         let f: Vec<&str> = l.split_whitespace().collect();
@@ -526,6 +587,7 @@ fn shutdown_kind(jobs: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn bye_to_sleep() -> Result<()> {
     let (remote, _) = connect_to(load_config()?)?;
     remote.post_quickly("/machines/agent/bye", json!({ "reason": "sleep" }), Duration::from_secs(3))?;

@@ -167,7 +167,7 @@ async function copy() {
   <Sheet v-model:open="adding" :title="t('Add a computer', 'Añadir un equipo')">
     <p class="how">{{ t('On that computer, with TPCloud installed and signed in as an admin, run this in the terminal:', 'En ese equipo, con TPCloud instalado y la sesión de un administrador iniciada, ejecuta esto en la terminal:') }}</p>
     <button type="button" class="command mono" @click="copy"><span>{{ COMMAND }}</span><Icon name="copy" :size="18" /></button>
-    <p class="how footnote secondary">{{ t('It appears here a few seconds later. Linux only for now.', 'Aparecerá aquí a los pocos segundos. De momento, solo Linux.') }}</p>
+    <p class="how footnote secondary">{{ t('It appears here a few seconds later. For Linux and Mac.', 'Aparecerá aquí a los pocos segundos. Para Linux y Mac.') }}</p>
   </Sheet>
   <AlertHost />
 </template>

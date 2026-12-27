@@ -1,13 +1,64 @@
 //! What a computer says about itself: how it's doing (the same as the dotfiles' `status`), who's
 //! using it and which mode it's in. Read by the agent (client/machines.rs) and, for the server
-//! itself, by its supervisor (control.rs). Everything comes from /proc and /sys, with no root: what
-//! isn't there is left out.
+//! itself, by its supervisor (control.rs). On Linux everything comes from /proc and /sys, with no
+//! root; on a Mac, from machine/mac.rs. What isn't there is left out.
+
+// The Linux half still builds on a Mac, so its tests run there too.
+#![cfg_attr(target_os = "macos", allow(dead_code))]
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[cfg(target_os = "macos")]
+pub mod mac;
+#[cfg(target_os = "macos")]
+use mac as system;
+
+/// What each system answers in its own way.
+#[cfg(not(target_os = "macos"))]
+mod system {
+    use super::*;
+    pub(super) use super::{battery, cpu_temp, gpu, in_use, kind, processes};
+
+    pub fn os() -> String {
+        os_name(&read("/etc/os-release"))
+    }
+
+    pub fn booted() -> Option<u64> {
+        read("/proc/stat").lines().find_map(|l| l.strip_prefix("btime ")).and_then(|t| t.trim().parse().ok())
+    }
+
+    pub fn cpu() -> (String, usize) {
+        let cpuinfo = read("/proc/cpuinfo");
+        (cpu_name(&cpuinfo), cpuinfo.lines().filter(|l| l.starts_with("processor")).count())
+    }
+
+    pub fn load1() -> Option<f64> {
+        read("/proc/loadavg").split(' ').next().and_then(|l| l.parse().ok())
+    }
+
+    pub fn ticks() -> (u64, u64) {
+        cpu_ticks(read("/proc/stat").lines().next().unwrap_or(""))
+    }
+
+    pub fn memory() -> Value {
+        super::memory(&read("/proc/meminfo"))
+    }
+
+    pub fn network() -> (String, u64, u64) {
+        let interface = default_interface(&read("/proc/net/route"));
+        let (down, up) = interface_bytes(&read("/proc/net/dev"), &interface);
+        (interface, down, up)
+    }
+
+    /// Where each disk is mounted, what's used and how much there is.
+    pub fn disks() -> Vec<(String, u64, u64)> {
+        mounts(&read("/proc/self/mounts")).into_iter().filter_map(|(_, mount)| space(&mount).map(|(used, total)| (mount, used, total))).collect()
+    }
+}
 
 /// Written by whatever changes the mode (a boot script, a command): `local`, or `remote` and who
 /// it's for (`remote ana`). Its date is since when. With no file, the machine has no modes.
@@ -26,6 +77,12 @@ fn dir(path: &str) -> Vec<PathBuf> {
 /// A program's output, or nothing if it fails or takes too long (a stuck driver can't stop the agent).
 fn output(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
     let mut child = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    // Read while it runs: one that says a lot would wait forever for someone to listen.
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        std::io::Read::read_to_end(&mut out, &mut text).map(|_| String::from_utf8_lossy(&text).into_owned())
+    });
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -38,9 +95,7 @@ fn output(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
             }
         }
     }
-    let mut text = String::new();
-    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut text).ok()?;
-    Some(text)
+    reader.join().ok()?.ok()
 }
 
 /// The counters that only mean something against the ones before.
@@ -73,10 +128,10 @@ impl Sampler {
 
     pub fn sample(&mut self) -> Value {
         if self.before.as_ref().is_none_or(|b| b.at.elapsed() > STALE) {
-            self.before = Some(counters(&processes()));
+            self.before = Some(counters(&system::processes()));
             std::thread::sleep(Duration::from_millis(300));
         }
-        let processes = processes();
+        let processes = system::processes();
         let now = counters(&processes);
         let before = self.before.replace(counters_copy(&now)).expect("set above");
         let secs = now.at.duration_since(before.at).as_secs_f64().max(0.001);
@@ -84,24 +139,23 @@ impl Sampler {
         let share = |ticks: u64| if total == 0 { 0.0 } else { (ticks as f64 / total as f64 * 1000.0).round() / 10.0 };
         let rate = |a: u64, b: u64| if now.net.0 == before.net.0 { Some((a.saturating_sub(b) as f64 / secs) as u64) } else { None };
 
-        let cpuinfo = read("/proc/cpuinfo");
-        let cores = cpuinfo.lines().filter(|l| l.starts_with("processor")).count();
-        let battery = battery();
+        let (cpu, cores) = system::cpu();
+        let battery = system::battery();
         json!({
             "hostname": hostname(),
-            "os": os_name(&read("/etc/os-release")),
-            "kind": kind(battery.is_some()),
+            "os": system::os(),
+            "kind": system::kind(battery.is_some()),
             "version": env!("CARGO_PKG_VERSION"),
-            "booted": read("/proc/stat").lines().find_map(|l| l.strip_prefix("btime ")).and_then(|t| t.trim().parse::<u64>().ok()),
+            "booted": system::booted(),
             "cpu": {
-                "name": cpu_name(&cpuinfo),
+                "name": cpu,
                 "cores": cores,
                 "load": share(now.busy.saturating_sub(before.busy)),
-                "load1": read("/proc/loadavg").split(' ').next().and_then(|l| l.parse::<f64>().ok()),
-                "temp": cpu_temp(),
+                "load1": system::load1(),
+                "temp": system::cpu_temp(),
             },
-            "gpu": gpu(),
-            "memory": memory(&read("/proc/meminfo")),
+            "gpu": system::gpu(),
+            "memory": system::memory(),
             "disks": disks(),
             "network": {
                 "interface": now.net.0,
@@ -114,7 +168,7 @@ impl Sampler {
             "undervoltage": undervoltage(),
             "processes": top(&processes, &before.processes, share),
             "mode": mode(Path::new(MODE_FILE)),
-            "use": in_use(),
+            "use": system::in_use(),
         })
     }
 }
@@ -124,11 +178,8 @@ fn counters_copy(c: &Counters) -> Counters {
 }
 
 fn counters(processes: &HashMap<u32, Process>) -> Counters {
-    let stat = read("/proc/stat");
-    let (busy, total) = cpu_ticks(stat.lines().next().unwrap_or(""));
-    let interface = default_interface(&read("/proc/net/route"));
-    let (down, up) = interface_bytes(&read("/proc/net/dev"), &interface);
-    Counters { at: Instant::now(), busy, total, net: (interface, down, up), processes: processes.iter().map(|(pid, p)| (*pid, p.ticks)).collect() }
+    let (busy, total) = system::ticks();
+    Counters { at: Instant::now(), busy, total, net: system::network(), processes: processes.iter().map(|(pid, p)| (*pid, p.ticks)).collect() }
 }
 
 /// `cpu user nice system idle iowait irq softirq steal …` → (busy, total). Guest time is already in user's.
@@ -245,23 +296,25 @@ fn mounts(table: &str) -> Vec<(String, String)> {
     list
 }
 
+/// What's used of the disk a path is in, and how much there is.
+fn space(path: &str) -> Option<(u64, u64)> {
+    let path = std::ffi::CString::new(path).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    #[allow(clippy::unnecessary_cast)] // their types change from one system to another
+    let (block, blocks, free, avail) = (st.f_frsize as u64, st.f_blocks as u64, st.f_bfree as u64, st.f_bavail as u64);
+    let used = blocks.saturating_sub(free) * block;
+    // As `df`: what's kept for root counts as neither.
+    Some((used, used + avail * block))
+}
+
 fn disks() -> Vec<Value> {
-    mounts(&read("/proc/self/mounts"))
+    system::disks()
         .into_iter()
-        .filter_map(|(_, mount)| {
-            let path = std::ffi::CString::new(mount.as_str()).ok()?;
-            let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-            if unsafe { libc::statvfs(path.as_ptr(), &mut st) } != 0 {
-                return None;
-            }
-            #[allow(clippy::unnecessary_cast)] // their types change from one system to another
-            let (block, blocks, free, avail) = (st.f_frsize as u64, st.f_blocks as u64, st.f_bfree as u64, st.f_bavail as u64);
-            let used = blocks.saturating_sub(free) * block;
-            // As `df`: what's kept for root counts as neither.
-            let total = used + avail * block;
-            let name = mount.rsplit('/').next().unwrap_or("").to_string();
-            (total > 0).then(|| json!({ "name": name, "mount": mount, "used": used, "total": total }))
-        })
+        .filter(|(_, _, total)| *total > 0)
+        .map(|(mount, used, total)| json!({ "name": mount.rsplit('/').next().unwrap_or(""), "mount": mount, "used": used, "total": total }))
         .take(30)
         .collect()
 }
