@@ -11,6 +11,8 @@ public struct TPServer: Sendable, Equatable {
 
     public enum Module: Sendable {
         case auth, store, home, brain, machines
+        /// The TPDot external module.
+        case dot
     }
 
     public func url(for module: Module) -> URL {
@@ -20,6 +22,7 @@ public struct TPServer: Sendable, Equatable {
         case .home: url.appending(path: "home")
         case .brain: url.appending(path: "brain")
         case .machines: url.appending(path: "machines")
+        case .dot: url.appending(path: "dot")
         }
     }
 

@@ -6,6 +6,7 @@ import TPUI
 private enum MoreDestination: Hashable {
     case brain
     case machines
+    case dot
     #if os(iOS)
     case filesBridge
     case health
@@ -65,6 +66,12 @@ struct MoreView: View {
                     if profile.isAdmin, profile.has("machines") {
                         NavigationLink(value: MoreDestination.machines) {
                             row("Machines", detail: "Which computers are on & how they’re doing", symbol: "desktopcomputer", tint: .indigo)
+                        }
+                    }
+
+                    if hasDot {
+                        NavigationLink(value: MoreDestination.dot) {
+                            row("TPDot", detail: "Your computers & their Claude sessions", symbol: "terminal", tint: .indigo)
                         }
                     }
 
@@ -140,6 +147,8 @@ struct MoreView: View {
                     BrainPreviewView(client: brainClient)
                 case .machines:
                     MachinesView(client: MachinesClient())
+                case .dot:
+                    DotView(client: DotClient(), page: passkeyAddress)
                 #if os(iOS)
                 case .filesBridge:
                     FilesBridgeView(
@@ -186,8 +195,18 @@ struct MoreView: View {
     /// The server's own extra modules that have a page on it.
     private var externalModules: [(module: ExternalModule, url: URL)] {
         (profile.externalModules ?? []).compactMap { module in
-            module.url(on: .current).map { (module, $0) }
+            hasDot && module.name == DotClient.module ? nil : module.url(on: .current).map { (module, $0) }
         }
+    }
+
+    /// TPDot has its own screen here instead of its web page.
+    private var hasDot: Bool {
+        profile.isAdmin && profile.externalModules?.contains { $0.name == DotClient.module } == true
+    }
+
+    /// Passkeys belong to the network's public name, when it has one.
+    private var passkeyAddress: URL {
+        networks.current?.addresses.first { $0.kind == "public" }?.url ?? TPServer.current.url
     }
 
     /// TPCloud's icon names (`web/ui/Icon.vue`) as SF Symbols; a module may also give a symbol's
