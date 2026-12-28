@@ -1776,9 +1776,10 @@ mod tests {
     fn offers_what_its_folder_has_now() {
         let dir = std::env::temp_dir().join(format!("tpcloud-waiting-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let hello = Path::new(env!("CARGO_MANIFEST_DIR")).join("../modules/hello");
-        copy_dir(&hello, &dir).unwrap();
-        let version = Manifest::read(&dir).unwrap().version;
+        std::fs::create_dir_all(&dir).unwrap();
+        let version = "0.1.0".to_string();
+        let manifest = json!({ "schema": 1, "name": "hello", "title": "Hello", "description": "An example", "version": version, "icon": "app" });
+        std::fs::write(dir.join("tpcloud-module.json"), manifest.to_string()).unwrap();
         let mut m = Installed { name: "hello".into(), source: dir.display().to_string(), version: version.clone(), build: tree_id(&dir).unwrap(), ..Default::default() };
         assert_eq!(waiting_in_source(&m).unwrap(), None, "the same files");
         std::fs::create_dir_all(dir.join("artifacts")).unwrap();
