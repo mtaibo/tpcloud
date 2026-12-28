@@ -215,6 +215,17 @@ def _module_updates(latest: dict) -> list[dict]:
     ]
 
 
+def _folder_modules(latest: dict) -> list[dict]:
+    """The external modules the host installs from a folder of its own, with their repository: a
+    computer that has its checkout can bring a newer one (`tpcloud update`, client/checkouts.rs)."""
+    here = {m.get("name"): m.get("version") for m in _read_json("modules.json") or [] if isinstance(m, dict)}
+    return [
+        {k: m.get(k, "") for k in ("name", "title", "version", "repo", "folder")}
+        for m in latest.get("folder_modules") or []
+        if isinstance(m, dict) and here.get(m.get("name")) == m.get("version")
+    ]
+
+
 def _request(name: str) -> None:
     requests = os.path.join(_STATE_DIR, "requests")
     if not _STATE_DIR or not os.path.isdir(requests):
@@ -252,6 +263,7 @@ def host(admin: User = Depends(require_admin)):
         # Its external modules with something newer; the list being there says this host can update
         # them (POST /host/update?modules=true).
         "modules": _module_updates(latest),
+        "folder_modules": _folder_modules(latest),
         "has_modules": bool(_read_json("modules.json")),
         "update": update,
         "can_update": bool(_STATE_DIR and os.path.isdir(os.path.join(_STATE_DIR, "requests"))),

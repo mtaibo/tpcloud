@@ -127,6 +127,9 @@ pub struct Manifest {
     pub title: String,
     pub description: String,
     pub version: String,
+    /// `owner/repo` on GitHub, for one with no releases there: a computer with its checkout offers
+    /// it in `tpcloud update` (see `client::checkouts`).
+    pub repo: Option<String>,
     pub icon: String,
     pub tint: String,
     pub min_tpcloud: Option<String>,
@@ -368,7 +371,16 @@ impl Manifest {
             bail!("backup exclude {bad:?} must be a plain relative path inside the module's data");
         }
 
+        let repo = opt_text(&v, "repo");
+        if let Some(r) = &repo {
+            let ok = |s: &str| !s.is_empty() && !s.starts_with(['.', '-']) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+            if !r.split_once('/').is_some_and(|(owner, name)| ok(owner) && ok(name)) {
+                bail!("repo {r:?}: owner/repo on GitHub");
+            }
+        }
+
         Ok(Manifest {
+            repo,
             title: opt_text(&v, "title").unwrap_or_else(|| name.clone()),
             description: opt_text(&v, "description").unwrap_or_default(),
             min_tpcloud: opt_text(&v, "min_tpcloud"),
@@ -1483,6 +1495,19 @@ pub fn outdated() -> Vec<Outdated> {
         .collect()
 }
 
+/// The modules installed from a folder here that say which repository they're from: what a computer
+/// with that repository's checkout needs to bring a newer one (kept in run/latest.json).
+pub fn from_folders() -> Vec<Value> {
+    loaded()
+        .into_iter()
+        .filter(|m| m.installed.upstream.is_empty() && Path::new(&m.installed.source).is_dir())
+        .filter_map(|m| {
+            let repo = m.manifest.repo?;
+            Some(json!({ "name": m.installed.name, "title": m.manifest.title, "version": m.installed.version, "repo": repo, "folder": m.installed.source }))
+        })
+        .collect()
+}
+
 fn title_of(name: &str) -> String {
     Manifest::read(&code_dir(name)).map(|m| m.title).unwrap_or_else(|_| name.to_string())
 }
@@ -1708,6 +1733,8 @@ mod tests {
         assert!(with("\"service\": \"api\"}", "\"service\": \"nope\"}").is_err(), "unknown service");
         assert!(with("\"out/done\"", "\"../out\"").is_err(), "storage outside");
         assert!(with("\"schema\": 1", "\"schema\": 2").is_err(), "newer schema");
+        assert_eq!(with("\"schema\": 1", "\"schema\": 1, \"repo\": \"ana/hello\"").unwrap().repo.as_deref(), Some("ana/hello"));
+        assert!(with("\"schema\": 1", "\"schema\": 1, \"repo\": \"https://github.com/ana/hello\"").is_err(), "an address as repo");
         assert!(with("\"exclude\": [\"cache\"]", "\"exclude\": [\"/etc\"]").is_err(), "absolute exclude");
     }
 

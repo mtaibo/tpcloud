@@ -6,6 +6,7 @@
 #[cfg(target_os = "linux")]
 pub mod drive;
 pub mod brain;
+pub mod checkouts;
 pub mod machines;
 pub mod net;
 pub mod releases;
@@ -973,17 +974,43 @@ pub fn offer_host_update(newest: &str) {
     // A local build gives way to the release with its same number.
     let host = !running.is_empty() && (newer(newest, &running) || (!build.is_empty() && !newer(&running, newest)));
     let local = |build: &str| if build.is_empty() { String::new() } else { " (local build)".to_string() };
+    // Newer ones in their checkouts on this computer (never as root: it would run their builds).
+    let (mut made_here, mut blocked) = (Vec::new(), Vec::new());
+    let hosted = checkouts::hosted(&h);
+    if !hosted.is_empty() && unsafe { libc::geteuid() } != 0 {
+        let nearby = checkouts::nearby();
+        for m in &hosted {
+            match checkouts::look(m, &nearby, if newer(newest, &running) { newest } else { &running }) {
+                Some(checkouts::Found::Ready(c)) => made_here.push(c),
+                Some(checkouts::Found::Blocked(why)) => blocked.push(format!("  {:<10} {}", m.title, ui::dim(&why))),
+                None => {}
+            }
+        }
+    }
+    let from_here = |name: &Value| made_here.iter().any(|c| *name == c.module.name.as_str());
     // Hosts before 0.12 don't list them and can't update them from here.
-    let modules: Vec<String> = h["modules"]
+    let mut modules: Vec<String> = h["modules"]
         .as_array()
         .into_iter()
         .flatten()
+        .filter(|m| !from_here(&m["name"]))
         .map(|m| {
             let field = |k: &str| m[k].as_str().unwrap_or("");
             format!("  {:<10} {}", field("title"), ui::dim(&format!("{}{} → {}", field("version"), local(field("build")), field("latest"))))
         })
         .collect();
+    let on_host = !modules.is_empty();
+    modules.extend(made_here.iter().map(|c| {
+        let running = h["folder_modules"].as_array().into_iter().flatten().find(|m| m["name"] == c.module.name.as_str()).and_then(|m| m["version"].as_str());
+        format!("  {:<10} {}", c.module.title, ui::dim(&format!("{} → {}  from {}", running.unwrap_or(&c.module.version), c.version, checkouts::tilde(&c.path))))
+    }));
     if !host && modules.is_empty() {
+        for b in &blocked {
+            println!("{b}");
+        }
+        if !blocked.is_empty() {
+            println!();
+        }
         return;
     }
     let name = n["name"].as_str().unwrap_or("The host");
@@ -994,6 +1021,13 @@ pub fn offer_host_update(newest: &str) {
     }
     for m in &modules {
         println!("{m}");
+    }
+    if !blocked.is_empty() {
+        println!();
+        println!("  {}", ui::dim("Not ready:"));
+        for b in &blocked {
+            println!("{b}");
+        }
     }
     println!();
     let options: &[&str] = match (host, modules.is_empty()) {
@@ -1011,10 +1045,44 @@ pub fn offer_host_update(newest: &str) {
     if pick == last {
         return;
     }
-    if let Err(e) = update_host(&remote, &n, pick == 0 && !modules.is_empty()) {
+    let mut with_modules = pick == 0 && !modules.is_empty();
+    if with_modules && !made_here.is_empty() {
+        let sent = send_checkouts(&made_here, n["name"].as_str().unwrap_or(""));
+        // None got there and the host had nothing of its own: there's nothing to restart it for.
+        if sent == 0 && !on_host {
+            with_modules = false;
+            if !host {
+                println!();
+                return;
+            }
+        }
+    }
+    if let Err(e) = update_host(&remote, &n, with_modules) {
         ui::warn(&format!("{e:#}"));
     }
     println!();
+}
+
+/// Builds each of these and leaves it in the folder the host installs it from. One that fails
+/// doesn't stop the others. How many got there.
+fn send_checkouts(list: &[checkouts::Checkout], network: &str) -> usize {
+    let mut sent = 0;
+    for c in list {
+        let mut live = Live::new();
+        let title = &c.module.title;
+        let result = checkouts::ssh_name(network).and_then(|ssh| {
+            live.show(&ui::accent("⟳"), title, &format!("building {} from {}…", c.version, checkouts::tilde(&c.path)));
+            let dist = c.build()?;
+            live.show(&ui::accent("↑"), title, &format!("copying it to {ssh}…"));
+            c.send(&dist, &ssh)
+        });
+        live.clear();
+        match result {
+            Ok(()) => sent += 1,
+            Err(err) => println!("  {} {title:<10} {}", ui::warn_dot(), ui::warn_text(&format!("not updated: {err:#}"))),
+        }
+    }
+    sent
 }
 
 /// Whether version `a` is later than `b` (`0.10.0` > `0.9.9`).

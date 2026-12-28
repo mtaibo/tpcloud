@@ -40,11 +40,19 @@ def test_lists_modules_still_behind(host):
     assert h["has_modules"] is True and h["available"] is False
 
 
+def test_lists_modules_installed_from_a_folder(host):
+    client, write, _ = host
+    cram = {"name": "cram", "title": "Cram", "version": "0.6.0", "repo": "ana/cram", "folder": "/home/ana/cram"}
+    write("modules.json", [{"name": "cram", "version": "0.6.0"}])
+    write("latest.json", {"version": "0.12.0", "checked": 1, "folder_modules": [cram, {**cram, "name": "gone"}]})
+    assert client.get("/auth/admin/host").json()["folder_modules"] == [cram]
+
+
 def test_a_look_from_before_modules(host):
     client, write, _ = host
     write("latest.json", {"version": "0.12.1", "checked": 1})
     h = client.get("/auth/admin/host").json()
-    assert h["modules"] == [] and h["has_modules"] is False and h["available"] is True
+    assert h["modules"] == [] and h["folder_modules"] == [] and h["has_modules"] is False and h["available"] is True
 
 
 @pytest.mark.parametrize("latest,available", [("0.11.5", False), ("0.12.0", True), ("0.12.1", True)])

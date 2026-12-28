@@ -512,7 +512,7 @@ fn remember_latest(version: &str, modules: &[crate::modules::Outdated]) {
         .iter()
         .map(|m| serde_json::json!({ "name": m.installed.name, "title": m.title, "version": m.installed.version, "build": m.installed.build, "latest": m.latest }))
         .collect();
-    let body = serde_json::json!({ "version": version, "modules": modules, "checked": crate::backup::now_secs() });
+    let body = serde_json::json!({ "version": version, "modules": modules, "folder_modules": crate::modules::from_folders(), "checked": crate::backup::now_secs() });
     let _ = std::fs::write(paths::state_dir().join("run/latest.json"), body.to_string());
 }
 
