@@ -56,4 +56,4 @@ jobs:
       - name: Test
         run: >
           docker run --rm -v "$PWD/cli":/src -w /src rust:1.88-alpine
-          sh -c 'apk add -q musl-dev >/dev/null && touch runtime.tar.zst && cargo test --locked && cargo test --locked --no-default-features'
+          sh -c 'apk add -q musl-dev git bash >/dev/null && touch runtime.tar.zst && cargo test --locked && cargo test --locked --no-default-features'
