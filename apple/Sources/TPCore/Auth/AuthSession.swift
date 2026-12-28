@@ -6,6 +6,8 @@ public final class AuthSession: ObservableObject {
         case checkingSession
         case signedOut
         case totpRequired(email: String)
+        /// The password was right, but the account must set up two-step verification to get in.
+        case enrollmentRequired(email: String)
         case signedIn(UserProfile)
     }
 
@@ -58,20 +60,32 @@ public final class AuthSession: ObservableObject {
 
     public func login(email: String, password: String) async throws {
         let outcome = try await authenticator.login(email: email, password: password)
-        if outcome.totpRequired {
+        if outcome.totpRequired, outcome.enroll == true {
+            state = .enrollmentRequired(email: email)
+        } else if outcome.totpRequired {
             state = .totpRequired(email: email)
         } else {
             state = .signedIn(try await authenticator.currentProfile())
         }
     }
 
-    /// Returns from the TOTP step to the password step without contacting the server, mirroring the web login's "Back" button.
+    /// Returns from the TOTP (or its setup) step to the password step without contacting the server, mirroring the web login's "Back" button.
     public func cancelTOTP() {
         state = .signedOut
     }
 
     public func verifyTOTP(_ code: String) async throws {
         try await authenticator.verifyTOTP(code: code)
+        state = .signedIn(try await authenticator.currentProfile())
+    }
+
+    /// The secret for the person's authenticator app, during `enrollmentRequired`.
+    public func beginEnrollment() async throws -> CloudAccountClient.TOTPSetup {
+        try await authenticator.beginEnrollment()
+    }
+
+    public func completeEnrollment(_ code: String) async throws {
+        try await authenticator.completeEnrollment(code: code)
         state = .signedIn(try await authenticator.currentProfile())
     }
 

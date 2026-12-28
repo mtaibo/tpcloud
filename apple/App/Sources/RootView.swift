@@ -53,7 +53,7 @@ struct RootView: View {
             case .checkingSession:
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .signedOut, .totpRequired:
+            case .signedOut, .totpRequired, .enrollmentRequired:
                 LoginView(session: session, networks: networks)
             case .signedIn(let profile):
                 tabs(for: profile)
@@ -139,7 +139,7 @@ struct RootView: View {
                 #if os(iOS)
                 PhotoBackgroundUploader.forgetSignedIn()
                 #endif
-            case .checkingSession, .totpRequired:
+            case .checkingSession, .totpRequired, .enrollmentRequired:
                 break
             }
         }
@@ -174,8 +174,10 @@ struct RootView: View {
                 gallery(for: profile)
             }
             #endif
-            Tab("Home", systemImage: "house", value: AppTab.home) {
-                HomeRootView(store: homeStore, isAdmin: profile.isAdmin)
+            if profile.has("home") {
+                Tab("Home", systemImage: "house", value: AppTab.home) {
+                    HomeRootView(store: homeStore, isAdmin: profile.isAdmin)
+                }
             }
             Tab("More", systemImage: "ellipsis", value: AppTab.more) {
                 #if os(iOS)

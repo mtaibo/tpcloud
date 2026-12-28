@@ -8,8 +8,8 @@ import AppKit
 import UIKit
 #endif
 
-enum QRCodeGenerator {
-    static func image(for string: String, scale: CGFloat = 8) -> Image? {
+public enum QRCodeGenerator {
+    public static func image(for string: String, scale: CGFloat = 8) -> Image? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(string.utf8)
         filter.correctionLevel = "M"

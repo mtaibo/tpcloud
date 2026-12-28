@@ -3,6 +3,8 @@ import Foundation
 public struct PasswordTOTPAuthenticator: Sendable {
     public struct LoginOutcome: Decodable, Sendable {
         public let totpRequired: Bool
+        /// The account has no second factor yet, and has to set one up before it gets in.
+        public var enroll: Bool? = nil
     }
 
     private struct LoginRequest: Encodable {
@@ -30,6 +32,15 @@ public struct PasswordTOTPAuthenticator: Sendable {
 
     public func verifyTOTP(code: String) async throws {
         let _: StatusResponse = try await client.post("/auth/password/totp/verify", body: TOTPRequest(code: code))
+    }
+
+    /// Setting up two-step verification as part of a first password sign-in.
+    public func beginEnrollment() async throws -> CloudAccountClient.TOTPSetup {
+        try await client.post("/auth/password/totp/enroll/begin")
+    }
+
+    public func completeEnrollment(code: String) async throws {
+        let _: StatusResponse = try await client.post("/auth/password/totp/enroll/complete", body: TOTPRequest(code: code))
     }
 
     public func currentProfile() async throws -> UserProfile {

@@ -1,9 +1,11 @@
 import SwiftUI
 import TPCloudFeature
 import TPCore
+import TPUI
 
 private enum MoreDestination: Hashable {
     case brain
+    case machines
     #if os(iOS)
     case filesBridge
     case health
@@ -14,7 +16,7 @@ private enum MoreDestination: Hashable {
     case terminal
 }
 
-/// The fourth tab: Brain preview, Files & iCloud integration (iOS), Account, Server, Terminal,
+/// The fourth tab: Brain preview, Machines, the server's external modules, Files & iCloud integration (iOS), Account, Server, Terminal,
 /// Networks, and Sign Out.
 struct MoreView: View {
     @ObservedObject var networks: NetworkStore
@@ -28,7 +30,7 @@ struct MoreView: View {
     let icloudSync: ICloudFolderSyncStore
     #endif
 
-    @State private var path: [MoreDestination] = []
+    @State private var path = NavigationPath()
     @State private var isConfirmingSignOut = false
 
     var body: some View {
@@ -55,52 +57,49 @@ struct MoreView: View {
                 }
 
                 Section {
-                    NavigationLink(value: MoreDestination.brain) {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Brain")
-                                    .font(.body.weight(.medium))
-                                Text("Notes, tasks & AI inbox")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: "brain.head.profile")
-                                .foregroundStyle(.purple)
+                    if profile.has("brain") {
+                        NavigationLink(value: MoreDestination.brain) {
+                            row("Brain", detail: "Notes, tasks & AI inbox", symbol: "brain.head.profile", tint: .purple)
+                        }
+                    }
+                    if profile.isAdmin, profile.has("machines") {
+                        NavigationLink(value: MoreDestination.machines) {
+                            row("Machines", detail: "Which computers are on & how they’re doing", symbol: "desktopcomputer", tint: .indigo)
                         }
                     }
 
                     #if os(iOS)
                     NavigationLink(value: MoreDestination.filesBridge) {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Files & Sync")
-                                    .font(.body.weight(.medium))
-                                Text("Apple Files, Downloads & iCloud Drive")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: "externaldrive.badge.icloud")
-                                .foregroundStyle(.blue)
-                        }
+                        row("Files & Sync", detail: "Apple Files, Downloads & iCloud Drive", symbol: "externaldrive.badge.icloud", tint: .blue)
                     }
 
                     NavigationLink(value: MoreDestination.health) {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Health")
-                                    .font(.body.weight(.medium))
-                                Text("Weight, workouts, sleep & activity to Brain")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: "heart.fill")
-                                .foregroundStyle(.pink)
-                        }
+                        row("Health", detail: "Weight, workouts, sleep & activity to Brain", symbol: "heart.fill", tint: .pink)
                     }
                     #endif
+                }
+
+                if !externalModules.isEmpty {
+                    Section {
+                        ForEach(externalModules, id: \.module.id) { module, url in
+                            Link(destination: url) {
+                                HStack {
+                                    row(
+                                        module.title ?? module.name, detail: module.description ?? "",
+                                        symbol: Self.symbol(module.icon), tint: Self.tint(module.tint)
+                                    )
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .foregroundStyle(.primary)
+                        }
+                    } footer: {
+                        Text("Modules installed on your server. They open in the browser.")
+                    }
                 }
 
                 Section {
@@ -139,6 +138,8 @@ struct MoreView: View {
                 switch destination {
                 case .brain:
                     BrainPreviewView(client: brainClient)
+                case .machines:
+                    MachinesView(client: MachinesClient())
                 #if os(iOS)
                 case .filesBridge:
                     FilesBridgeView(
@@ -165,8 +166,49 @@ struct MoreView: View {
             }
         }
         .onChange(of: resetSignal) {
-            path = []
+            path = NavigationPath()
         }
+    }
+
+    private func row(_ title: String, detail: String, symbol: String, tint: Color) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body.weight(.medium))
+                if !detail.isEmpty {
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(tint)
+        }
+    }
+
+    /// The server's own extra modules that have a page on it.
+    private var externalModules: [(module: ExternalModule, url: URL)] {
+        (profile.externalModules ?? []).compactMap { module in
+            module.url(on: .current).map { (module, $0) }
+        }
+    }
+
+    /// TPCloud's icon names (`web/ui/Icon.vue`) as SF Symbols; a module may also give a symbol's
+    /// own name, and one that doesn't exist falls back to the generic icon.
+    private static func symbol(_ icon: String?) -> String {
+        guard let icon else { return "app" }
+        let known = ["desktop": "desktopcomputer", "laptop": "laptopcomputer", "server": "server.rack",
+                     "database": "cylinder.split.1x2", "chart": "chart.bar", "download": "arrow.down.circle",
+                     "list": "list.bullet", "pages": "doc.on.doc", "location": "location.fill"]
+        let name = known[icon] ?? icon
+        #if os(macOS)
+        let exists = NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
+        #else
+        let exists = UIImage(systemName: name) != nil
+        #endif
+        return exists ? name : "app"
+    }
+
+    private static func tint(_ name: String?) -> Color {
+        ["blue": .blue, "pink": .pink, "teal": .teal, "orange": .orange, "purple": .purple, "indigo": .indigo,
+         "green": .green, "red": .red, "yellow": .yellow, "cyan": .cyan, "mint": .mint][name ?? ""] ?? .gray
     }
 
     private var initials: String {

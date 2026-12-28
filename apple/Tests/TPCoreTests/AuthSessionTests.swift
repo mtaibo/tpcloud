@@ -35,6 +35,29 @@ extension TPCoreTestsRoot {
         #expect(session.state == .totpRequired(email: "a@b.com"))
     }
 
+    @Test func firstPasswordSignInSetsUpTwoStep() async throws {
+        StubURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/auth/password/login":
+                jsonResponse(request.url!, status: 200, json: #"{"totp_required": true, "enroll": true}"#)
+            case "/auth/password/totp/enroll/begin":
+                jsonResponse(request.url!, status: 200, json: #"{"secret": "ABC", "otpauth_uri": "otpauth://totp/x?secret=ABC"}"#)
+            case "/auth/password/totp/enroll/complete":
+                jsonResponse(request.url!, status: 200, json: #"{"status":"ok"}"#)
+            default:
+                jsonResponse(request.url!, status: 200, json: #"{"email":"a@b.com","display_name":"A","is_admin":false}"#)
+            }
+        }
+        let session = AuthSession(authenticator: makeAuthenticator(), cookieStore: FakeSessionCookieStore())
+
+        try await session.login(email: "a@b.com", password: "secret")
+        #expect(session.state == .enrollmentRequired(email: "a@b.com"))
+        #expect(try await session.beginEnrollment().secret == "ABC")
+        try await session.completeEnrollment("123456")
+
+        #expect(session.state == .signedIn(UserProfile(email: "a@b.com", displayName: "A", isAdmin: false)))
+    }
+
     @Test func cancelTOTPReturnsToSignedOutWithoutNetworkCall() async throws {
         StubURLProtocol.handler = { request in
             if request.url?.path == "/auth/password/login" {

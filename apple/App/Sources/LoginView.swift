@@ -26,6 +26,8 @@ struct LoginView: View {
                 Group {
                     if case .totpRequired = session.state {
                         totpStep
+                    } else if case .enrollmentRequired = session.state {
+                        EnrollmentStep(session: session)
                     } else {
                         passwordStep
                     }
@@ -53,7 +55,7 @@ struct LoginView: View {
                 .accessibilityHidden(true)
             Text("TPCloud")
                 .font(.largeTitle.bold())
-            Text(isTOTPStep ? "Enter the 6-digit code from your authenticator app." : "Sign in to your files, photos and home.")
+            Text(subtitle)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -78,9 +80,12 @@ struct LoginView: View {
         }
     }
 
-    private var isTOTPStep: Bool {
-        if case .totpRequired = session.state { return true }
-        return false
+    private var subtitle: String {
+        switch session.state {
+        case .totpRequired: "Enter the 6-digit code from your authenticator app."
+        case .enrollmentRequired: "Your account needs two-step verification. Add it to your authenticator app and type the code it shows."
+        default: "Sign in to your files, photos and home."
+        }
     }
 
     private var passwordStep: some View {

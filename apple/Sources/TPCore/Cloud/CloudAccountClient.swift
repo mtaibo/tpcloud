@@ -56,6 +56,33 @@ public struct CloudAccountClient: Sendable {
         let _: [String: String] = try await client.post("/auth/admin/host/update")
     }
 
+    // MARK: Devices and activity
+
+    /// The owner's name for one of their devices; empty goes back to the detected one.
+    public func renameSession(_ id: Int, to name: String) async throws {
+        struct Body: Encodable { let name: String }
+        struct Response: Decodable { let name: String? }
+        let _: Response = try await client.patch("/auth/account/session/\(id)", body: Body(name: name))
+    }
+
+    /// Signs out every device but this one, and says how many.
+    @discardableResult
+    public func revokeOtherSessions() async throws -> Int {
+        struct Response: Decodable { let revoked: Int }
+        let response: Response = try await client.delete("/auth/account/sessions/others")
+        return response.revoked
+    }
+
+    public func activity(limit: Int = 200) async throws -> [AccountEvent] {
+        try await client.get("/auth/account/activity", query: ["limit": String(limit)])
+    }
+
+    /// The failed sign-ins so far were the owner's own: stop warning about them.
+    public func markFailuresReviewed() async throws {
+        struct Response: Decodable { let failuresReviewedAt: String? }
+        let _: Response = try await client.post("/auth/account/failures/reviewed")
+    }
+
     public func revokeSession(_ id: Int) async throws {
         let _: StatusResponse = try await client.delete("/auth/account/session/\(id)")
     }

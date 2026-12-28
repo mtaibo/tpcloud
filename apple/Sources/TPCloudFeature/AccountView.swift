@@ -24,6 +24,10 @@ public struct AccountView: View {
     @State private var totpCode = ""
     @State private var isTOTPBusy = false
 
+    @State private var renamedSession: AccountSession?
+    @State private var sessionNameDraft = ""
+    @State private var isConfirmingSignOutOthers = false
+
     public init(accountClient: CloudAccountClient) {
         self.accountClient = accountClient
     }
@@ -34,6 +38,7 @@ public struct AccountView: View {
                 profileSection(profile)
                 passwordSection(profile)
                 totpSection(profile)
+                activitySection(profile)
                 sessionsSection(profile)
             } else if let loadError {
                 ContentUnavailableView {
@@ -53,6 +58,21 @@ public struct AccountView: View {
         .task { await loadProfile() }
         .refreshable { await loadProfile() }
         .errorAlert($errorMessage)
+        .alert("Device Name", isPresented: Binding(
+            get: { renamedSession != nil },
+            set: { if !$0 { renamedSession = nil } }
+        ), presenting: renamedSession) { session in
+            TextField(session.deviceInfo ?? "Name", text: $sessionNameDraft)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { Task { await renameSession(session.id) } }
+        } message: { _ in
+            Text("Leave it empty to go back to the detected name.")
+        }
+        .confirmationDialog("Sign out every other device?", isPresented: $isConfirmingSignOutOthers, titleVisibility: .visible) {
+            Button("Sign Out Others", role: .destructive) { Task { await signOutOthers() } }
+        } message: {
+            Text("They’ll have to sign in again. This device stays signed in.")
+        }
     }
 
     // MARK: - Profile
@@ -212,8 +232,20 @@ public struct AccountView: View {
 
     // MARK: - Sessions
 
+    private func activitySection(_ profile: AccountProfile) -> some View {
+        Section {
+            NavigationLink {
+                AccountActivityView(accountClient: accountClient, failuresReviewedAt: profile.failuresReviewedAt)
+            } label: {
+                Label("Activity", systemImage: "clock.arrow.circlepath")
+            }
+        } footer: {
+            Text("Sign-ins, failed attempts and signed-out sessions.")
+        }
+    }
+
     private func sessionsSection(_ profile: AccountProfile) -> some View {
-        Section("Active Sessions") {
+        Section("Devices") {
             ForEach(profile.sessions) { session in
                 sessionRow(session)
                     .swipeActions {
@@ -224,6 +256,10 @@ public struct AccountView: View {
                         }
                     }
                     .contextMenu {
+                        Button("Rename", systemImage: "pencil") {
+                            sessionNameDraft = session.name ?? ""
+                            renamedSession = session
+                        }
                         if !session.current {
                             Button("Revoke", systemImage: "xmark.circle", role: .destructive) {
                                 Task { await revokeSession(session.id) }
@@ -231,13 +267,16 @@ public struct AccountView: View {
                         }
                     }
             }
+            if profile.sessions.contains(where: { !$0.current }) {
+                Button("Sign Out Other Devices", role: .destructive) { isConfirmingSignOutOthers = true }
+            }
         }
     }
 
     private func sessionRow(_ session: AccountSession) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text(session.deviceInfo ?? "Unknown device")
+                Text(session.name ?? session.deviceInfo ?? "Unknown device")
                     .lineLimit(1)
                 if session.current {
                     StatusBadge("This device", tint: .green)
@@ -256,16 +295,15 @@ public struct AccountView: View {
         var parts: [String] = []
         if let location = session.location { parts.append(location) }
         if let ip = session.ipAddress { parts.append(ip) }
+        if session.name != nil, let device = session.deviceInfo { parts.insert(device, at: 0) }
+        if !session.current, let seen = relativeDate(session.lastSeenAt) { parts.append("Used \(seen)") }
         if let started = relativeDate(session.createdAt) { parts.append("Started \(started)") }
         if let expires = relativeDate(session.expiresAt) { parts.append("Expires \(expires)") }
         return parts.joined(separator: " · ")
     }
 
-    private func relativeDate(_ iso: String) -> String? {
-        let withFractional = ISO8601DateFormatter()
-        withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = withFractional.date(from: iso) ?? ISO8601DateFormatter().date(from: iso) else { return nil }
-        return date.formatted(.relative(presentation: .named))
+    private func relativeDate(_ iso: String?) -> String? {
+        ServerDate.parse(iso)?.formatted(.relative(presentation: .named))
     }
 
     // MARK: - Actions
@@ -346,6 +384,24 @@ public struct AccountView: View {
         do {
             try await accountClient.disableTOTP(code: totpCode)
             totpCode = ""
+            await loadProfile()
+        } catch {
+            errorMessage = apiErrorMessage(error)
+        }
+    }
+
+    private func renameSession(_ id: Int) async {
+        do {
+            try await accountClient.renameSession(id, to: sessionNameDraft.trimmingCharacters(in: .whitespacesAndNewlines))
+            await loadProfile()
+        } catch {
+            errorMessage = apiErrorMessage(error)
+        }
+    }
+
+    private func signOutOthers() async {
+        do {
+            try await accountClient.revokeOtherSessions()
             await loadProfile()
         } catch {
             errorMessage = apiErrorMessage(error)
