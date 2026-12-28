@@ -370,6 +370,7 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
     env.insert("TPCLOUD_CADDY_EXTRA".into(), state.join("gateway-extra").display().to_string());
     env.insert("TPCLOUD_CADDY_SITES".into(), crate::network::caddy_sites_dir().display().to_string());
     env.insert("TPCLOUD_MODULE_ROUTES".into(), crate::modules::routes_dir().display().to_string());
+    env.insert("TPCLOUD_MODULE_LAN_ROUTES".into(), crate::modules::lan_routes_dir().display().to_string());
     services.push(Service {
         name: "gateway".into(),
         program: rt.join("bin/caddy"),

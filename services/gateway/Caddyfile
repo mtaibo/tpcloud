@@ -385,12 +385,15 @@
 
 # OTA downloads for tphome's switches. They fetch http://<server LAN IP>/firmware with no session,
 # so this listener sits on its own port (published on the LAN only, never through the tunnel) and
-# serves that one path only.
+# serves that one path, and what external modules offer to screens that can't sign in to TPCloud (a
+# TV's app): each answers only to the home network and Tailscale (cli/src/modules.rs, `lan`), and as
+# this is another origin, it never shares a browser's session with TPCloud.
 {$TPCLOUD_OTA_SITE::8081} {
 	bind {$TPCLOUD_OTA_BIND:0.0.0.0}
 	handle /firmware {
 		reverse_proxy {$TPCLOUD_HOME_UPSTREAM:home-api:8000}
 	}
+	import {$TPCLOUD_MODULE_LAN_ROUTES:module-lan}/*.caddy
 	handle {
 		respond 404
 	}

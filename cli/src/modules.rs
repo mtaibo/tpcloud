@@ -105,6 +105,12 @@ pub struct Route {
     pub strip: Strip,
     /// A Content-Security-Policy of its own, for apps TPCloud's default would break.
     pub csp: Option<String>,
+    /// Also at `http://<this server's IP>/<name><path>` with no TPCloud sign-in, for screens that
+    /// can't do one (a TV's app): only from the home network and Tailscale, never the tunnel. The
+    /// app behind it needs a sign-in of its own.
+    pub lan: bool,
+    /// The policy there, when it isn't `csp`.
+    pub lan_csp: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -299,6 +305,12 @@ impl Manifest {
                     Some(other) => bail!("route strip is true, false or \"route\", not {other}"),
                 },
                 csp: opt_text(r, "csp"),
+                lan: match r.get("lan") {
+                    None => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(other) => bail!("route lan is true or false, not {other}"),
+                },
+                lan_csp: opt_text(r, "lan_csp"),
             };
             if !is_route_path(&route.path) {
                 bail!("route {:?}: a path like /api (under /{name}), no trailing /", route.path);
@@ -306,7 +318,10 @@ impl Manifest {
             if !services.iter().any(|s| s.name == route.service) {
                 bail!("route {} goes to service {:?}, which isn't in \"services\"", route.path, route.service);
             }
-            if let Some(csp) = &route.csp {
+            if route.lan && route.auth == Auth::Admin {
+                bail!("route {}: one for admins can't be on the network with no sign-in", route.path);
+            }
+            for csp in route.csp.iter().chain(&route.lan_csp) {
                 if csp.contains('"') || csp.contains('\n') || csp.contains('}') {
                     bail!("route {}: csp can't have quotes, braces or new lines", route.path);
                 }
@@ -686,12 +701,14 @@ fn service_for(m: &Loaded, svc: &ModService, ctx: &Placeholders, ids: (u32, u32)
 /// card auth shows and the keys it checks. Run as root by the supervisor on every start.
 pub fn prepare(settings: &Settings) -> Result<()> {
     let state = paths::state_dir();
-    let routes_dir = routes_dir();
-    std::fs::create_dir_all(&routes_dir)?;
-    for entry in std::fs::read_dir(&routes_dir)? {
-        let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "caddy") {
-            std::fs::remove_file(path)?;
+    let (routes_dir, lan_dir) = (routes_dir(), lan_routes_dir());
+    for dir in [&routes_dir, &lan_dir] {
+        std::fs::create_dir_all(dir)?;
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "caddy") {
+                std::fs::remove_file(path)?;
+            }
         }
     }
     std::fs::create_dir_all(state.join("modules"))?;
@@ -740,6 +757,9 @@ pub fn prepare(settings: &Settings) -> Result<()> {
             }
         }
         std::fs::write(routes_dir.join(format!("{name}.caddy")), caddy_routes(&m, tunnel_host.as_deref()))?;
+        if let Some(lan) = lan_routes(&m) {
+            std::fs::write(lan_dir.join(format!("{name}.caddy")), lan)?;
+        }
         keys.insert(name.clone(), Value::String(m.installed.key.clone()));
         if m.manifest.web.is_some() {
             cards.push(json!({
@@ -769,6 +789,11 @@ pub fn prepare(settings: &Settings) -> Result<()> {
 
 pub fn routes_dir() -> PathBuf {
     paths::state_dir().join("run/module-routes")
+}
+
+/// The routes on the plain http site, with no TPCloud sign-in (see `Route::lan`).
+pub fn lan_routes_dir() -> PathBuf {
+    paths::state_dir().join("run/module-lan")
 }
 
 pub fn cards_file() -> PathBuf {
@@ -817,15 +842,7 @@ pub fn caddy_routes(m: &Loaded, tunnel_host: Option<&str>) -> String {
         if let Some(csp) = &r.csp {
             out.push_str(&format!("\t\t\theader Content-Security-Policy \"{csp}\"\n"));
         }
-        match r.strip {
-            Strip::Nothing => {}
-            Strip::Module => out.push_str(&format!("\t\t\turi strip_prefix /{name}\n")),
-            Strip::Route => {
-                // Served at the root behind it: its relative links need the trailing slash.
-                out.push_str(&format!("\t\t\t@m_{id}_{i}_bare path {path}\n\t\t\tredir @m_{id}_{i}_bare {path}/ 308\n"));
-                out.push_str(&format!("\t\t\turi strip_prefix {path}\n"));
-            }
-        }
+        strip(&mut out, r, name, &format!("m_{id}_{i}"));
         out.push_str(&format!("\t\t\treverse_proxy 127.0.0.1:{port}\n\t\t}}\n\t}}\n"));
     }
     out.push_str("\thandle {\n\t\troute {\n");
@@ -840,6 +857,46 @@ pub fn caddy_routes(m: &Loaded, tunnel_host: Option<&str>) -> String {
     }
     out.push_str("\t\t}\n\t}\n}\n");
     out
+}
+
+fn strip(out: &mut String, r: &Route, name: &str, id: &str) {
+    let path = format!("/{name}{}", r.path);
+    match r.strip {
+        Strip::Nothing => {}
+        Strip::Module => out.push_str(&format!("\t\t\turi strip_prefix /{name}\n")),
+        Strip::Route => {
+            // Served at the root behind it: its relative links need the trailing slash.
+            out.push_str(&format!("\t\t\t@{id}_bare path {path}\n\t\t\tredir @{id}_bare {path}/ 308\n"));
+            out.push_str(&format!("\t\t\turi strip_prefix {path}\n"));
+        }
+    }
+}
+
+/// The home network, link-local and Tailscale. Not loopback: cloudflared comes from there.
+const NEARBY: &str = "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 fc00::/7 fe80::/10";
+
+/// A module's routes on the plain http site (imported in the Caddyfile's OTA one), if it has any.
+/// `remote_ip` is who's really connected, whatever its headers say.
+pub fn lan_routes(m: &Loaded) -> Option<String> {
+    let name = &m.installed.name;
+    let id = name.replace('-', "_");
+    let mut out = String::new();
+    for (i, r) in m.manifest.routes.iter().enumerate().filter(|(_, r)| r.lan) {
+        let Some(port) = m.installed.ports.get(&r.service) else { continue };
+        let (path, id) = (format!("/{name}{}", r.path), format!("l_{id}_{i}"));
+        out.push_str(&format!("@{id} path {path} {path}/*\nhandle @{id} {{\n\troute {{\n"));
+        out.push_str(&format!("\t\t@{id}_far not remote_ip {NEARBY}\n\t\trespond @{id}_far 404\n"));
+        for header in ["User", "User-Id", "Admin", "Module-Key", "Internal-Key", "Internal-User"] {
+            out.push_str(&format!("\t\trequest_header -X-TPCloud-{header}\n"));
+        }
+        if let Some(csp) = r.lan_csp.as_ref().or(r.csp.as_ref()) {
+            out.push_str(&format!("\t\theader Content-Security-Policy \"{csp}\"\n"));
+        }
+        out.push_str("\t\theader X-Content-Type-Options nosniff\n");
+        strip(&mut out, r, name, &id);
+        out.push_str(&format!("\t\treverse_proxy 127.0.0.1:{port}\n\t}}\n}}\n"));
+    }
+    (!out.is_empty()).then(|| format!("# Module {name} {} (written by the supervisor on every start)\n{out}", m.installed.version))
 }
 
 fn guard(out: &mut String, auth: &Auth, id: &str) {
@@ -1554,6 +1611,26 @@ mod tests {
         assert_eq!(ctx.expand("{{\"json\": 1}}").unwrap(), "{\"json\": 1}");
         assert!(ctx.expand("{nope}").is_err());
         assert!(ctx.expand("{port").is_err());
+    }
+
+    #[test]
+    fn lan_routes_are_only_for_the_network() {
+        // Nothing unless the manifest asks for it.
+        assert!(lan_routes(&loaded_hello()).is_none());
+        let asks = HELLO.replace("\"auth\": \"public\", \"tunnel\": false", "\"csp\": \"a\", \"lan\": true, \"lan_csp\": \"b\"");
+        let m = Loaded { manifest: Manifest::parse(&asks).unwrap(), ..loaded_hello() };
+        let lan = lan_routes(&m).unwrap();
+        assert!(lan.contains("path /hello/player /hello/player/*") && lan.contains("reverse_proxy 127.0.0.1:8501"));
+        assert!(lan.contains("not remote_ip 10.0.0.0/8") && !lan.contains("127.0.0.0"), "not from the tunnel");
+        assert!(lan.contains("request_header -X-TPCloud-Admin") && lan.contains("Content-Security-Policy \"b\""));
+        assert!(!lan.contains("8500"), "only the route that asked");
+        // On TPCloud's own addresses that same route still needs the session.
+        let main = caddy_routes(&m, None);
+        let player = &main[main.find("@m_hello_1 path").unwrap()..main.find("@m_hello_2 path").unwrap()];
+        assert!(player.contains("import protected") && player.contains("Content-Security-Policy \"a\""));
+        // One for admins can't be opened to the network, nor anything but true or false.
+        assert!(Manifest::parse(&HELLO.replace("\"auth\": \"admin\"", "\"auth\": \"admin\", \"lan\": true")).is_err());
+        assert!(Manifest::parse(&HELLO.replace("\"tunnel\": false", "\"lan\": \"yes\"")).is_err());
     }
 
     #[test]
