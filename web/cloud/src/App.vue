@@ -4,6 +4,7 @@ import AlertHost from '@ui/AlertHost.vue'
 import Icon from '@ui/Icon.vue'
 import ListRow from '@ui/ListRow.vue'
 import ListSection from '@ui/ListSection.vue'
+import Sheet from '@ui/Sheet.vue'
 import Spinner from '@ui/Spinner.vue'
 import { api, signOut } from '@ui/api.js'
 import { ask } from '@ui/dialog.js'
@@ -25,13 +26,18 @@ const allServices = () => [
   { module: 'machines', admin: true, name: t('Machines', 'Equipos'), description: t('Which computers are on', 'Qué ordenadores están encendidos'), icon: 'desktop', tint: 'indigo', url: '/machines/' },
   { module: null, name: t('Account', 'Cuenta'), description: t('Security and devices', 'Seguridad y dispositivos'), icon: 'person', tint: 'gray', url: '/accounts' },
 ]
-// External modules installed on this server (cli/src/modules.rs), before Account.
-const externalServices = () => (user.value?.external_modules || []).map(m => ({
-  name: m.title, description: m.description, icon: m.icon, tint: m.tint || 'gray', url: m.path, external: true,
-}))
+// External modules installed on this server (cli/src/modules.rs). They share one "More" tile
+// before Account, which opens a sheet with all of them; a single one keeps its own tile.
+const external = computed(() => (user.value?.external_modules || []).map(m => ({
+  name: m.title, description: m.description, icon: m.icon, tint: m.tint || 'gray', url: m.path,
+})))
+const moreOpen = ref(false)
+const moreTile = () => ({
+  more: true, name: t('More', 'Más'), description: external.value.map(m => m.name).join(', '), icon: 'ellipsis', url: '#more',
+})
 const services = computed(() => {
   const own = allServices().filter(s => (!s.module || user.value?.modules?.includes(s.module)) && (!s.admin || user.value?.is_admin))
-  return [...own.slice(0, -1), ...externalServices(), own[own.length - 1]]
+  return [...own.slice(0, -1), ...(external.value.length > 1 ? [moreTile()] : external.value), own[own.length - 1]]
 })
 
 const greeting = computed(() => {
@@ -90,14 +96,24 @@ async function confirmSignOut() {
 
       <div class="stack">
         <div class="grid">
-          <a v-for="s in services" :key="s.url" :href="s.url" class="tile">
-            <span class="tile-icon" :style="{ background: `var(--${s.tint})` }"><Icon :name="s.icon" fallback="app" :size="28" :weight="1.9" /></span>
+          <component
+            :is="s.more ? 'button' : 'a'"
+            v-for="s in services"
+            :key="s.url"
+            :href="s.more ? undefined : s.url"
+            :type="s.more ? 'button' : undefined"
+            :aria-haspopup="s.more ? 'dialog' : undefined"
+            class="tile"
+            :class="{ more: s.more }"
+            @click="s.more && (moreOpen = true)"
+          >
+            <span class="tile-icon" :style="s.more ? undefined : { background: `var(--${s.tint})` }"><Icon :name="s.icon" fallback="app" :size="28" :weight="1.9" /></span>
             <span class="tile-text">
               <span class="headline">{{ s.name }}</span>
               <span class="footnote secondary">{{ s.description }}</span>
             </span>
             <Icon name="chevron-right" :size="17" :weight="2.4" class="row-chevron tile-chevron" />
-          </a>
+          </component>
         </div>
 
         <MachinesCard v-if="desktop && user.is_admin && user.modules?.includes('machines')" />
@@ -118,6 +134,16 @@ async function confirmSignOut() {
         <ListRow :title="t('Log out', 'Cerrar sesión')" clickable destructive centered @click="confirmSignOut" />
       </ListSection>
     </main>
+
+    <Sheet v-model:open="moreOpen" :title="t('More', 'Más')">
+      <ListSection icons>
+        <ListRow v-for="m in external" :key="m.url" :title="m.name" :subtitle="m.description" :href="m.url">
+          <template #leading>
+            <span class="row-icon" :style="{ background: `var(--${m.tint})` }"><Icon :name="m.icon" fallback="app" :size="18" :weight="2" /></span>
+          </template>
+        </ListRow>
+      </ListSection>
+    </Sheet>
 
     <AlertHost />
   </template>
@@ -147,6 +173,14 @@ html::-webkit-scrollbar { display: none; }
   border-radius: var(--radius-card);
   background: var(--cell);
   transition: transform 0.3s var(--spring);
+}
+.tile.more { text-align: left; }
+.tile.more .tile-icon { background: var(--fill); color: var(--label); }
+.tile.more .footnote {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 .tile:active { transform: scale(0.97); }
 @media (hover: hover) { .tile:hover { transform: translateY(-2px); } }
