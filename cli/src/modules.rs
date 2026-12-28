@@ -836,7 +836,9 @@ pub fn caddy_routes(m: &Loaded, tunnel_host: Option<&str>) -> String {
         out.push_str(&format!("\t@m_{id}_{i} path {path} {path}/*\n"));
         out.push_str(&format!("\thandle @m_{id}_{i} {{\n\t\troute {{\n"));
         if let (false, Some(host)) = (r.tunnel, tunnel_host) {
-            out.push_str(&format!("\t\t\t@m_{id}_{i}_tunnel host {host}\n\t\t\trespond @m_{id}_{i}_tunnel 404\n"));
+            // The same name also answers over Tailscale (network::extra_sites): what tells them
+            // apart is who's connected, cloudflared (loopback) or a device of the owner's.
+            out.push_str(&format!("\t\t\t@m_{id}_{i}_tunnel {{\n\t\t\t\thost {host}\n\t\t\t\tnot remote_ip {NEARBY}\n\t\t\t}}\n\t\t\trespond @m_{id}_{i}_tunnel 404\n"));
         }
         guard(&mut out, &r.auth, &format!("m_{id}_{i}"));
         if let Some(csp) = &r.csp {
@@ -1645,7 +1647,7 @@ mod tests {
         // The public, tunnel-less player: no sign-in, 404 through the tunnel, prefix kept.
         let player = &text[text.find("@m_hello_1 path").unwrap()..text.find("@m_hello_2 path").unwrap()];
         assert!(!player.contains("import protected"));
-        assert!(player.contains("host cloud.example.com") && player.contains("respond @m_hello_1_tunnel 404"));
+        assert!(player.contains("host cloud.example.com\n\t\t\t\tnot remote_ip 10.0.0.0/8") && player.contains("respond @m_hello_1_tunnel 404"));
         assert!(!player.contains("strip_prefix") && player.contains("reverse_proxy 127.0.0.1:8501"));
         // A route served at its app's root: the bare path gets its slash, then the route goes.
         let mut whole = loaded_hello();

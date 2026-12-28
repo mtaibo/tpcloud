@@ -22,7 +22,8 @@ from security import (
 from sessions import rotate_token, session_json
 from utils import LANGUAGES, device_for_request, iso, record_event, say
 import webauthn
-from webauthn.helpers import options_to_json
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from webauthn.helpers import decode_credential_public_key, decoded_public_key_to_cryptography, options_to_json
 from webauthn.helpers.structs import (
     AuthenticatorSelectionCriteria,
     PublicKeyCredentialDescriptor,
@@ -37,6 +38,14 @@ _pending_add_challenges = ExpiringDict(ttl=300)
 
 def b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+def _spki(cose: str) -> str | None:
+    """A passkey's public key in the usual format, for whatever else its owner wants to trust it."""
+    try:
+        key = decoded_public_key_to_cryptography(decode_credential_public_key(b64url_decode(cose)))
+    except Exception:  # an unreadable one doesn't take the account page down
+        return None
+    return b64url_encode(key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
 def b64url_decode(data: str) -> bytes:
     padding = "=" * (-len(data) % 4)
@@ -81,6 +90,7 @@ def get_profile(
                 "credential_id": p.credential_id,
                 "device_name": p.device_name,
                 "rp_id": p.rp_id or RP_ID,
+                "public_key": _spki(p.public_key),
                 "created_at": iso(p.created_at),
                 "last_used_at": iso(p.last_used_at),
             }

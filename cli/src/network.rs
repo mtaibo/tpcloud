@@ -124,7 +124,7 @@ pub fn addresses(s: &Settings) -> Vec<String> {
 
 /// Caddy sites for the addresses beyond the main one (TPCLOUD_SITE), all serving the same
 /// TPCloud: the local names with the host's own authority, Tailscale's name with Tailscale's
-/// certificate. Written to run/caddy-sites/ before the gateway starts.
+/// certificate, and the tunnel's name for the tailnet's devices (see below). Written to run/caddy-sites/ before the gateway starts.
 pub fn extra_sites(s: &Settings) -> String {
     let main = host_of(s.get("TPCLOUD_SITE").unwrap_or("")).to_lowercase();
     let main_is_https = s.get("TPCLOUD_SITE").is_some_and(|site| !site.starts_with("http://") && !site.starts_with(':'));
@@ -148,6 +148,15 @@ pub fn extra_sites(s: &Settings) -> String {
     }
     if let Some(host) = s.get(TAILSCALE).filter(|h| !taken(h)) {
         out.push_str(&format!("\nhttps://{host} {{\n\tbind 0.0.0.0\n\timport tpcloud\n}}\n"));
+    }
+    // The tunnel's own name, straight here: a tailnet whose DNS points it at this machine uses the
+    // same address and passkeys without going through Cloudflare. The certificate is Let's Encrypt's:
+    // its check of the name comes in through the tunnel, so no port is opened.
+    let public = host_of(s.get(TUNNEL_HOSTNAME).or(s.get("TPCLOUD_URL")).unwrap_or("")).to_lowercase();
+    if s.get(TAILSCALE).is_some() && s.tunnel().is_some() && public.contains('.') && !public.ends_with(".local") && !taken(&public) {
+        out.push_str(&format!(
+            "\nhttps://{public} {{\n\tbind 0.0.0.0\n\ttls {{\n\t\tissuer acme {{\n\t\t\tdisable_tlsalpn_challenge\n\t\t}}\n\t}}\n\timport tpcloud\n}}\n"
+        ));
     }
     // The tunnel delivers to the plain-HTTP site: there must be one even when the main site is
     // an HTTPS one.
@@ -293,6 +302,18 @@ mod tests {
         assert!(extra_sites(&s).contains("http://:8080 {\n\tbind 127.0.0.1\n\timport tpcloud"), "{}", extra_sites(&s));
         let s = settings(&[("TPCLOUD_SITE", "http://cloud.example.com"), ("COMPOSE_PROFILES", "tunnel"), ("TUNNEL_TOKEN", "t")]);
         assert!(!extra_sites(&s).contains("http://:"));
+    }
+
+    #[test]
+    fn the_tunnels_name_answers_here_too_with_tailscale() {
+        let tunnel = [("TPCLOUD_URL", "https://cloud.example.com"), ("TPCLOUD_SITE", "http://cloud.example.com"), ("COMPOSE_PROFILES", "tunnel"), ("TUNNEL_TOKEN", "t")];
+        assert!(!extra_sites(&settings(&tunnel)).contains("https://cloud.example.com"), "not without Tailscale");
+        let mut both = tunnel.to_vec();
+        both.push((TAILSCALE, "box.tail1.ts.net"));
+        let sites = extra_sites(&settings(&both));
+        assert!(sites.contains("https://cloud.example.com {\n\tbind 0.0.0.0\n\ttls {\n\t\tissuer acme {"), "{sites}");
+        both.retain(|(k, _)| *k != "TUNNEL_TOKEN");
+        assert!(!extra_sites(&settings(&both)).contains("https://cloud.example.com"), "nor without a tunnel to check the name through");
     }
 
     #[test]

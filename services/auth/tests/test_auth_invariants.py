@@ -569,3 +569,23 @@ def test_change_password_rotates_token_and_preserves_spaces(owner):
     fresh = client()
     assert fresh.post("/auth/password/login", json={"email": user.email, "password": spaced.strip()}).status_code == 401
     assert fresh.post("/auth/password/login", json={"email": user.email, "password": spaced}).status_code == 200
+
+
+def test_the_profile_gives_a_passkeys_public_key_and_survives_a_broken_one(owner):
+    import base64
+    import cbor2
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.serialization import load_der_public_key
+
+    user, secret = owner
+    numbers = ec.generate_private_key(ec.SECP256R1()).public_key().public_numbers()
+    cose = cbor2.dumps({1: 2, 3: -7, -1: 1, -2: numbers.x.to_bytes(32, "big"), -3: numbers.y.to_bytes(32, "big")})
+    good, broken = _add_dummy_passkey(user.id), _add_dummy_passkey(user.id)
+    with DBSession(engine) as db:
+        db.get(PasskeyCredential, good.id).public_key = base64.urlsafe_b64encode(cose).rstrip(b"=").decode()
+        db.commit()
+    c = sign_in(user.email, secret)
+    keys = {p["credential_id"]: p["public_key"] for p in c.get("/auth/account/profile").json()["passkeys"]}
+    der = base64.urlsafe_b64decode(keys[good.credential_id] + "==")
+    assert load_der_public_key(der).public_numbers() == numbers
+    assert keys[broken.credential_id] is None
