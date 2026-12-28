@@ -147,6 +147,9 @@ class Access:
             return True
         return self.grant.grade == "write" if write else self.grant.grade in ("read", "write")
 
+    def can_module(self, name: str) -> bool:
+        return self.grant is None or name in self.grant.modules
+
     def can_delete(self, path: str) -> bool:
         """Whether this caller may delete a note: the owner always; an AI that writes, for inbox captures
         and for whatever the owner gave it to delete (`deletes`, asked for with `request_access`)."""

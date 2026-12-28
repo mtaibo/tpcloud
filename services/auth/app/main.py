@@ -94,8 +94,10 @@ def health():
 @app.get("/internal/accounts/{email}")
 def account_exists(email: str, _internal: None = Depends(require_internal_loopback)):
     """For other services on this machine (Brain): whether an account still exists, so the grants
-    and tokens of a deleted one stop working. Outside /auth on purpose: the gateway only forwards
+    and tokens of a deleted one stop working, and who it is for an external module it calls. Outside /auth on purpose: the gateway only forwards
     /auth/*, and anything that came through a proxy is refused."""
     with DBSession(engine) as db:
         user = db.exec(select(User).where(User.email == email.strip().lower())).first()
-    return {"exists": user is not None}
+        if user is None:
+            return {"exists": False}
+        return {"exists": True, "id": user.id, "is_admin": user.is_admin}

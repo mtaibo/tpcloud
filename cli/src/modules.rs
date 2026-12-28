@@ -15,7 +15,8 @@
 //!
 //! The gateway learns who's asking from auth (`X-TPCloud-User`, `-User-Id`, `-Admin`, set by
 //! `forward_auth` and stripped from what clients send), and a module asks auth for the list of
-//! accounts with its own key (`X-TPCloud-Module-Key`, only on 127.0.0.1).
+//! accounts with its own key (`X-TPCloud-Module-Key`, only on 127.0.0.1). One with `mcp` in its
+//! manifest can also be used by the owner's AIs: Brain calls it with that same key.
 
 use crate::client::releases;
 use crate::rollback::{self, Scope};
@@ -113,6 +114,13 @@ pub struct Route {
     pub lan_csp: Option<String>,
 }
 
+/// Where a module answers what an AI asks it through Brain's `module` tool.
+#[derive(Debug, Clone)]
+pub struct Mcp {
+    pub service: String,
+    pub path: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Manifest {
     pub name: String,
@@ -131,6 +139,7 @@ pub struct Manifest {
     pub web: Option<String>,
     pub web_auth: Auth,
     pub setup: Option<ModService>,
+    pub mcp: Option<Mcp>,
     /// Folders of its data left out of the nightly backup (caches, transcodes).
     pub backup_exclude: Vec<String>,
 }
@@ -338,6 +347,19 @@ impl Manifest {
             None | Some(Value::Null) => None,
             Some(s) => Some(service_of(s, "setup")?),
         };
+        let mcp = match v.get("mcp") {
+            None | Some(Value::Null) => None,
+            Some(m) => {
+                let mcp = Mcp { service: text(m, "service")?, path: opt_text(m, "path").unwrap_or_else(|| "/mcp".into()) };
+                if !services.iter().any(|s| s.name == mcp.service) {
+                    bail!("mcp goes to service {:?}, which isn't in \"services\"", mcp.service);
+                }
+                if !is_route_path(&mcp.path) {
+                    bail!("mcp path {:?}: a path like /mcp, no trailing /", mcp.path);
+                }
+                Some(mcp)
+            }
+        };
         let backup_exclude = match v.get("backup") {
             Some(b) => strings(b, "exclude")?,
             None => Vec::new(),
@@ -361,6 +383,7 @@ impl Manifest {
             web,
             web_auth,
             setup,
+            mcp,
             backup_exclude,
         })
     }
@@ -716,6 +739,7 @@ pub fn prepare(settings: &Settings) -> Result<()> {
 
     let mut cards = Vec::new();
     let mut keys = Map::new();
+    let mut mcp = Map::new();
     let tunnel_host = tunnel_host(settings);
     for m in loaded() {
         let name = m.installed.name.clone();
@@ -761,6 +785,9 @@ pub fn prepare(settings: &Settings) -> Result<()> {
             std::fs::write(lan_dir.join(format!("{name}.caddy")), lan)?;
         }
         keys.insert(name.clone(), Value::String(m.installed.key.clone()));
+        if let Some(entry) = mcp_entry(&m) {
+            mcp.insert(name.clone(), entry);
+        }
         if m.manifest.web.is_some() {
             cards.push(json!({
                 "name": name,
@@ -784,7 +811,29 @@ pub fn prepare(settings: &Settings) -> Result<()> {
     let auth_gid = harden::user_for(harden::AUTH).map(|(_, g)| g).unwrap_or(0);
     let _ = std::os::unix::fs::chown(&keys_file, Some(0), Some(auth_gid));
     set_mode(&keys_file, 0o640);
+    // And only Brain (its group) and root, where each module answers AIs and with which key.
+    let mcp_file = mcp_file();
+    std::fs::write(&mcp_file, "{}")?;
+    let brain_gid = harden::user_for(harden::BRAIN).map(|(_, g)| g).unwrap_or(0);
+    let _ = std::os::unix::fs::chown(&mcp_file, Some(0), Some(brain_gid));
+    set_mode(&mcp_file, 0o640);
+    std::fs::write(&mcp_file, Value::Object(mcp).to_string())?;
     Ok(())
+}
+
+/// What Brain needs to call a module that answers AIs.
+fn mcp_entry(m: &Loaded) -> Option<Value> {
+    let mcp = m.manifest.mcp.as_ref()?;
+    let port = m.installed.ports.get(&mcp.service)?;
+    Some(json!({
+        "title": m.manifest.title,
+        "description": m.manifest.description,
+        "icon": m.manifest.icon,
+        "tint": m.manifest.tint,
+        "admin": m.manifest.web_auth == Auth::Admin,
+        "url": format!("http://127.0.0.1:{port}{}", mcp.path),
+        "key": m.installed.key,
+    }))
 }
 
 pub fn routes_dir() -> PathBuf {
@@ -802,6 +851,10 @@ pub fn cards_file() -> PathBuf {
 
 pub fn keys_file() -> PathBuf {
     paths::state_dir().join("run/module-keys.json")
+}
+
+pub fn mcp_file() -> PathBuf {
+    paths::state_dir().join("run/module-mcp.json")
 }
 
 fn set_mode(path: &Path, mode: u32) {
@@ -1631,6 +1684,18 @@ mod tests {
         assert!(Manifest::parse(&HELLO.replace("\"strip\": false", "\"strip\": \"all\"")).is_err());
         assert_eq!(m.setup.as_ref().unwrap().name, "setup");
         assert_eq!(secrets_named(&m), ["token"]);
+    }
+
+    #[test]
+    fn answers_ais_only_when_it_says_so() {
+        assert!(mcp_entry(&loaded_hello()).is_none());
+        let with = |mcp: &str| Manifest::parse(&HELLO.replace("\"web\": \"web\",", &format!("\"web\": \"web\", \"web_auth\": \"admin\", \"mcp\": {mcp},")));
+        let m = Loaded { manifest: with(r#"{"service": "api"}"#).unwrap(), ..loaded_hello() };
+        let entry = mcp_entry(&m).unwrap();
+        assert_eq!(entry["url"], "http://127.0.0.1:8500/mcp");
+        assert!(entry["key"] == "k" && entry["admin"] == true);
+        assert!(!caddy_routes(&m, None).contains("/hello/mcp"), "never through the gateway");
+        assert!(with(r#"{"service": "nope"}"#).is_err() && with(r#"{"service": "api", "path": "mcp"}"#).is_err());
     }
 
     #[test]

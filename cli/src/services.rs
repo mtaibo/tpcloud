@@ -298,6 +298,8 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         if settings.has_module("home") {
             env.insert("HOME_SERVICE_URL".into(), format!("http://127.0.0.1:{HOME_PORT}"));
         }
+        // External modules that answer the owner's AIs through it.
+        env.insert("TPCLOUD_MODULE_MCP_FILE".into(), crate::modules::mcp_file().display().to_string());
         // The panel shows whether the brain is backed up, and where.
         env.insert("BRAIN_BACKUP_STATUS".into(), state.join("run/backup.json").display().to_string());
         if let Some(dir) = settings.get("TPCLOUD_BACKUP_DIR") {

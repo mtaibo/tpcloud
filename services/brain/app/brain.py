@@ -16,6 +16,7 @@ from pathlib import Path
 from . import branchfiles as BF
 from . import calendar as C
 from . import grade as G
+from . import modules
 from . import layout
 from . import notes as N
 from . import records as R
@@ -2175,8 +2176,14 @@ class Brain:
             if v not in ("read", "write"):
                 raise BrainError("For grade, value is 'read' or 'write'.")
             kind, value = "grade", v
+        elif what == "module":
+            value = (value or "").strip().lower()
+            if value not in modules.installed():
+                names = ", ".join(sorted(modules.installed())) or "none installed"
+                raise BrainError(f"Say which module, by its name ({names}).")
+            kind = "modules"
         else:
-            raise BrainError("what is branch, private, write, system, files, files_write, files_delete, repo, delete, album or grade.")
+            raise BrainError("what is branch, private, write, system, files, files_write, files_delete, repo, delete, album, grade or module.")
         pending = [p for p in self.grants.proposals(self.owner) if p["kind"] == "access" and p["grant_id"] == g.id
                    and p["path"] == f"{kind}:{value}"]
         if pending:

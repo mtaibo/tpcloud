@@ -17,7 +17,7 @@ const grants = ref([])
 const loading = ref(true)
 const detail = ref(null)
 const activity = ref([])
-const blankAccess = () => ({ allow: [], deny: [], ceiling: 'normal', write: 'append', system: false, files: [], files_write: [], files_delete: [], repos: [], albums: [], deletes: [], custody: false, grade: 'none' })
+const blankAccess = () => ({ allow: [], deny: [], ceiling: 'normal', write: 'append', system: false, files: [], files_write: [], files_delete: [], repos: [], albums: [], deletes: [], custody: false, grade: 'none', modules: [] })
 const edit = reactive({ name: '', access: blankAccess() })
 const busy = ref(false)
 const creating = ref(false)
@@ -53,6 +53,7 @@ function summary(g) {
   if (g.custody) parts.push(t('custody', 'custodia'))
   if (g.grade === 'read') parts.push(t('Grade (read)', 'Grade (leer)'))
   if (g.grade === 'write') parts.push(t('Grade (edit)', 'Grade (editar)'))
+  if (g.modules?.length) parts.push(t(`modules: ${g.modules.join(', ')}`, `módulos: ${g.modules.join(', ')}`))
   if (g.albums?.length) parts.push(t(`albums: ${g.albums.join(', ')}`, `álbumes: ${g.albums.join(', ')}`))
   if (g.elevations?.length) parts.push(t(`${g.elevations.length} temporary`, `${g.elevations.length} temporales`))
   return parts.join(' · ')
@@ -119,7 +120,7 @@ async function disconnectGrade() {
 async function open(g) {
   detail.value = g
   Object.assign(edit, { name: g.name, access: { allow: [...g.allow], deny: [...g.deny], ceiling: g.ceiling, write: g.write, system: g.system,
-    files: [...(g.files || [])], files_write: [...(g.files_write || [])], files_delete: [...(g.files_delete || [])], repos: [...(g.repos || [])], albums: [...(g.albums || [])], deletes: [...(g.deletes || [])], custody: !!g.custody, grade: g.grade || 'none' } })
+    files: [...(g.files || [])], files_write: [...(g.files_write || [])], files_delete: [...(g.files_delete || [])], repos: [...(g.repos || [])], albums: [...(g.albums || [])], deletes: [...(g.deletes || [])], custody: !!g.custody, grade: g.grade || 'none', modules: [...(g.modules || [])] } })
   activity.value = []
   activity.value = await get(`/activity?grant=${g.id}&limit=60`)
 }
@@ -201,7 +202,7 @@ const ACTIONS = {
   file_delete: ['Deleted from Store', 'Borró del Store'],
   repos: ['Listed repos', 'Listó repos'], repo_read: ['Read code', 'Leyó código'], repo_search: ['Searched code', 'Buscó en el código'],
   repo_log: ['Read a repo’s history', 'Leyó el historial de un repo'], upcoming: ['Checked deadlines', 'Miró las entregas'],
-  grade_read: ['Read Grade', 'Leyó Grade'], grade_write: ['Changed Grade', 'Editó Grade'],
+  grade_read: ['Read Grade', 'Leyó Grade'], grade_write: ['Changed Grade', 'Editó Grade'], module_change: ['Changed a module', 'Cambió un módulo'],
 }
 const actionName = a => t(...(ACTIONS[a] || [a, a]))
 

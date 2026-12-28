@@ -3658,3 +3658,79 @@ def test_pass2_brain_security_invariants(client, tmp_path):
     imp = client.post("/api/import", headers=fresh, content=bundle.read_bytes())
     assert imp.status_code == 400, (imp.status_code, imp.text)
     assert not (main.brains.get(OWNER).vault.root / "leak.md").exists()
+
+
+def test_external_modules_answer_ais(client, monkeypatch, tmp_path):
+    import httpx
+    from app import modules, owners
+
+    owner = {"cookie": "session=ok"}
+    seen, admin = [], {"is_admin": True}
+
+    def answer(request):
+        if "/internal/accounts/" in str(request.url):
+            return httpx.Response(200, json={"exists": True, "id": 7, **admin})
+        seen.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, json={"guide": "# Cram\n- `read`"})
+        body = json.loads(request.content)
+        if body["action"] == "read":
+            return httpx.Response(200, json={"text": f"note {body['args']['doc']}"})
+        if body["action"] == "write":
+            return httpx.Response(200, json={"text": "Saved.", "changed": "write DS/Notes/T1"})
+        return httpx.Response(400, json={"detail": "No such action: read or write."})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(modules.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **kw))
+
+    async def yes(_):
+        return True
+
+    monkeypatch.setattr(owners, "exists", yes)
+    g = client.post("/api/grants", headers=owner, json={"name": "Claude ñ", "allow": ["projects/**"], "write": "write"}).json()
+
+    def names():
+        return {t["name"] for t in rpc(client, g["token"], "tools/list").json()["result"]["tools"]}
+
+    def call(name, args):
+        res = rpc(client, g["token"], "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return bool(res.get("isError")), "".join(c.get("text", "") for c in res["content"])
+
+    # No module that answers AIs: the tool isn't there.
+    assert "module" not in names() and client.get("/api/modules", headers=owner).json() == []
+    file = tmp_path / "module-mcp.json"
+    file.write_text(json.dumps({"cram": {"title": "TPCram", "description": "Study notes", "icon": "pages", "tint": "blue", "admin": True,
+                                         "url": "http://127.0.0.1:8500/mcp", "key": "sekret"}}))
+    monkeypatch.setenv("TPCLOUD_MODULE_MCP_FILE", str(file))
+    assert "module" in names()
+    assert "sekret" not in client.get("/api/modules", headers=owner).text
+
+    # Listed, but not usable until the owner says so.
+    err, text = call("module", {})
+    assert not err and "TPCram" in text and "request_access(what='module', value='cram')" in text
+    err, text = call("module", {"name": "cram"})
+    assert err and "request_access" in text and not seen
+    err, text = call("request_access", {"what": "module", "value": "nope", "reason": "x"})
+    assert err and "cram" in text
+    assert not call("request_access", {"what": "module", "value": "cram", "reason": "To fix a note"})[0]
+    pid = client.get("/api/proposals", headers=owner).json()[0]["id"]
+    assert client.post(f"/api/requests/{pid}/approve", headers=owner, json={"duration": "forever"}).status_code == 200
+
+    assert call("module", {"name": "cram"}) == (False, "# Cram\n- `read`")
+    assert call("module", {"name": "cram", "action": "read", "args": {"doc": "DS/Notes/T1"}}) == (False, "note DS/Notes/T1")
+    h = seen[-1].headers
+    assert (h["x-tpcloud-module-key"], h["x-tpcloud-user"], h["x-tpcloud-user-id"], h["x-tpcloud-admin"]) == ("sekret", OWNER, "7", "1")
+    err, text = call("module", {"name": "cram", "action": "nope"})
+    assert err and "No such action: read or write." in text
+    assert not call("module", {"name": "cram", "action": "write"})[0]
+    log = client.get("/api/activity", headers=owner).json()
+    assert [a["detail"] for a in log if a["action"] == "module_change"] == ["write DS/Notes/T1"]
+
+    # An admin's module stays an admin's, whatever the grant says.
+    admin["is_admin"] = False
+    before = len(seen)
+    err, text = call("module", {"name": "cram"})
+    assert err and "admins" in text and len(seen) == before
+    # Taken away, it stops at once.
+    client.patch(f"/api/grants/{g['id']}", headers=owner, json={"modules": []})
+    assert call("module", {"name": "cram"})[0]

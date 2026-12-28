@@ -12,15 +12,16 @@ import { tintOf } from '../colors.js'
 import { folderNote } from '../paths.js'
 
 // What one AI may see and do, as switches instead of patterns: the brain's folders (and their
-// sub-folders), private notes, writing, the manual, Store folders, repos and photo albums. The
+// sub-folders), private notes, writing, the manual, Store folders, repos, photo albums and external modules. The
 // patterns underneath (`projects/**`, `udc/so/**` kept out…) are what the brain checks; «Advanced»
 // shows them for anything the switches don't cover.
-const model = defineModel({ type: Object, required: true }) // { allow, deny, ceiling, write, system, files, files_write, files_delete, repos, albums, deletes }
+const model = defineModel({ type: Object, required: true }) // { allow, deny, ceiling, write, system, files, files_write, files_delete, repos, albums, deletes, modules }
 
 const tree = ref([])
 const storeFolders = ref(null)
 const repos = ref(null)
 const albums = ref(null)
+const modules = ref([])
 const open = reactive({})
 const advanced = ref(false)
 
@@ -35,6 +36,7 @@ onMounted(async () => {
   storeFolders.value = ((await once('store', () => get('/files/list?path='))) || []).filter(e => e.type === 'directory').map(e => e.name)
   repos.value = ((await once('repos', () => get('/sources'))) || { repos: [] }).repos.map(r => r.name)
   albums.value = (await once('albums', () => get('/photo-albums'))) || []
+  modules.value = (await once('modules', () => get('/modules'))) || []
 })
 
 // ── patterns ──
@@ -158,6 +160,8 @@ const extraFilesWrite = computed(() => (model.value.files_write || []).filter(p 
 const extraFilesDelete = computed(() => (model.value.files_delete || []).filter(p => !isTopStore(p)))
 const extraAlbums = computed(() => model.value.albums.filter(a => !(albums.value || []).some(x => x.name === a)))
 
+const extraModules = computed(() => (model.value.modules || []).filter(m => !modules.value.some(x => x.name === m)))
+
 const writeOptions = computed(() => [
   { value: 'none', label: t('Read', 'Leer') },
   { value: 'append', label: t('Add', 'Añadir') },
@@ -271,6 +275,15 @@ const rawAllow = raw('allow'), rawDeny = raw('deny'), rawFiles = raw('files'), r
       </ListRow>
       <ListRow v-for="a in extraAlbums" :key="a" icon="photo" tint="gray" :title="a" :subtitle="t('Not in Photos', 'No está en Fotos')" small-subtitle>
         <template #trailing><button type="button" class="btn btn-plain small danger" @click="setIn('albums', a, false)">{{ t('Remove', 'Quitar') }}</button></template>
+      </ListRow>
+    </ListSection>
+
+    <ListSection v-if="modules.length || extraModules.length" :header="t('Modules', 'Módulos')" :footer="t('With one on, it can use everything that module offers AIs, changes included.', 'Con uno activado, puede usar todo lo que ese módulo ofrece a las IA, también para cambiar cosas.')" icons>
+      <ListRow v-for="m in modules" :key="m.name" :icon="m.icon || 'app'" :tint="m.tint || 'gray'" :title="m.title" :subtitle="m.description" small-subtitle>
+        <template #trailing><Toggle :model-value="(model.modules || []).includes(m.name)" @update:model-value="v => setIn('modules', m.name, v)" /></template>
+      </ListRow>
+      <ListRow v-for="m in extraModules" :key="m" icon="app" tint="gray" :title="m" :subtitle="t('Not installed', 'No está instalado')" small-subtitle>
+        <template #trailing><button type="button" class="btn btn-plain small danger" @click="setIn('modules', m, false)">{{ t('Remove', 'Quitar') }}</button></template>
       </ListRow>
     </ListSection>
 

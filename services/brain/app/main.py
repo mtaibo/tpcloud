@@ -21,7 +21,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import branchfiles as BF, host, mcp_server, orchestrator, owners
+from . import branchfiles as BF, host, mcp_server, modules, orchestrator, owners
 from . import notes as N
 from .access import Access
 from .auth import get_current_user
@@ -406,6 +406,7 @@ class GrantIn(BaseModel):
     albums: list[str] | None = None
     custody: bool = False
     grade: str = "none"
+    modules: list[str] | None = None
 
 
 class GrantPatch(BaseModel):
@@ -425,6 +426,7 @@ class GrantPatch(BaseModel):
     albums: list[str] | None = None
     custody: bool | None = None
     grade: str | None = None
+    modules: list[str] | None = None
 
 
 @app.get("/api/grants")
@@ -442,7 +444,7 @@ def create_grant(body: GrantIn, access: Access = Depends(recent_owner)):
                                  ceiling=body.ceiling, write=body.write, system=body.system, share=body.share,
                                  expires=body.expires, files=body.files, files_write=body.files_write,
                                  files_delete=body.files_delete, repos=body.repos, albums=body.albums,
-                                 custody=body.custody, grade=body.grade)
+                                 custody=body.custody, grade=body.grade, modules=body.modules)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return g.public() | {"token": brains.grants.new_token(access.owner, g.id)}
@@ -771,6 +773,12 @@ def repo_log(name: str, path: str | None = None, limit: int = 50, access: Access
 @app.get("/api/files/list")
 async def files_list(path: str = "", access: Access = Depends(owner)):
     return await brains.files.list(access.owner, path)
+
+
+@app.get("/api/modules")
+def external_modules(access: Access = Depends(owner)):
+    """The external modules AIs can use through the brain, to pick which ones an access may."""
+    return modules.cards()
 
 
 @app.get("/api/photo-albums")

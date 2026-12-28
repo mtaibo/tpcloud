@@ -103,8 +103,9 @@ TOKEN_COLUMNS = {"kind": "text not null default 'personal'", "expires": "real", 
 GRANT_COLUMNS = {"files": "text not null default '[]'", "files_write": "text not null default '[]'",
                  "files_delete": "text not null default '[]'", "repos": "text not null default '[]'",
                  "deletes": "text not null default '[]'", "albums": "text not null default '[]'",
-                 "custody": "integer not null default 0", "grade": "text not null default 'none'"}
-ELEVATION_KINDS = ("allow", "ceiling", "write", "system", "files", "files_write", "files_delete", "repos", "delete", "albums", "grade")
+                 "custody": "integer not null default 0", "grade": "text not null default 'none'",
+                 "modules": "text not null default '[]'"}
+ELEVATION_KINDS = ("allow", "ceiling", "write", "system", "files", "files_write", "files_delete", "repos", "delete", "albums", "grade", "modules")
 
 
 @dataclass
@@ -135,6 +136,8 @@ class Grant:
     custody: bool = False
     # Access to Grade (none, read, write): grades, exam dates, timetable, and optionally queued edits.
     grade: str = "none"
+    # External modules it may use through `module` (names; empty = none): whatever each one offers, changes included.
+    modules: list[str] = field(default_factory=list)
     created: float = 0.0
     last_used: float | None = None
     expires: float | None = None
@@ -170,6 +173,7 @@ def _row_to_grant(r: sqlite3.Row) -> Grant:
         albums=json.loads(r["albums"]) if "albums" in r.keys() and r["albums"] else [],
         custody=bool(r["custody"]) if "custody" in r.keys() else False,
         grade=r["grade"] if "grade" in r.keys() and r["grade"] in GRADE_MODES else "none",
+        modules=json.loads(r["modules"]) if "modules" in r.keys() and r["modules"] else [],
     )
 
 
@@ -179,6 +183,17 @@ def check_albums(names: list[str]) -> list[str]:
         n = " ".join(str(n).split())
         if not n or len(n) > 120:
             raise ValueError(f"Invalid album name: {n!r}")
+        if n not in out:
+            out.append(n)
+    return out
+
+
+def check_modules(names: list[str]) -> list[str]:
+    out = []
+    for n in names:
+        n = str(n).strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9-]{1,23}", n):
+            raise ValueError(f"Invalid module name: {n!r}")
         if n not in out:
             out.append(n)
     return out
@@ -231,7 +246,8 @@ class Grants:
                system: bool = False, share: bool = False, expires: float | None = None,
                files: list[str] | None = None, files_write: list[str] | None = None,
                files_delete: list[str] | None = None, repos: list[str] | None = None,
-               albums: list[str] | None = None, custody: bool = False, grade: str = "none") -> Grant:
+               albums: list[str] | None = None, custody: bool = False, grade: str = "none",
+               modules: list[str] | None = None) -> Grant:
         if ceiling not in CEILINGS:
             raise ValueError(f"ceiling must be one of {CEILINGS}")
         if write not in WRITE_MODES:
@@ -247,13 +263,14 @@ class Grants:
                   files=check_patterns(files or []), files_write=check_patterns(files_write or []),
                   files_delete=check_patterns(files_delete or []), repos=check_patterns(repos or []),
                   albums=check_albums(albums or []), custody=bool(custody), grade=grade,
+                  modules=check_modules(modules or []),
                   created=time.time(), expires=expires)
         with self.lock:
             self.db.execute(
-                "insert into grants (id, owner, name, kind, allow, deny, ceiling, write, system, share, created, expires, files, files_write, files_delete, repos, albums, custody, grade)"
-                " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "insert into grants (id, owner, name, kind, allow, deny, ceiling, write, system, share, created, expires, files, files_write, files_delete, repos, albums, custody, grade, modules)"
+                " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (g.id, owner, g.name, g.kind, json.dumps(g.allow), json.dumps(g.deny), g.ceiling, g.write,
-                 int(g.system), int(g.share), g.created, g.expires, json.dumps(g.files), json.dumps(g.files_write), json.dumps(g.files_delete), json.dumps(g.repos), json.dumps(g.albums), int(g.custody), g.grade),
+                 int(g.system), int(g.share), g.created, g.expires, json.dumps(g.files), json.dumps(g.files_write), json.dumps(g.files_delete), json.dumps(g.repos), json.dumps(g.albums), int(g.custody), g.grade, json.dumps(g.modules)),
             )
             self.db.commit()
         return g
@@ -270,6 +287,8 @@ class Grants:
                 cols[key] = json.dumps(check_patterns(changes[key]))
         if changes.get("albums") is not None:
             cols["albums"] = json.dumps(check_albums(changes["albums"]))
+        if changes.get("modules") is not None:
+            cols["modules"] = json.dumps(check_modules(changes["modules"]))
         if changes.get("ceiling") is not None:
             if changes["ceiling"] not in CEILINGS:
                 raise ValueError(f"ceiling must be one of {CEILINGS}")
@@ -427,6 +446,8 @@ class Grants:
             value = check_patterns([value])[0]
         elif kind == "albums":
             value = check_albums([value])[0]
+        elif kind == "modules":
+            value = check_modules([value])[0]
         elif kind == "ceiling" and value not in CEILINGS:
             raise ValueError(f"ceiling must be one of {CEILINGS}")
         elif kind == "write" and value not in WRITE_MODES:
@@ -442,6 +463,7 @@ class Grants:
                        "delete": {"deletes": g.deletes + ([value] if value not in g.deletes else [])},
                        "albums": {"albums": g.albums + ([value] if value not in g.albums else [])},
                        "ceiling": {"ceiling": value}, "write": {"write": value}, "system": {"system": True},
+                       "modules": {"modules": g.modules + ([value] if value not in g.modules else [])},
                        "grade": {"grade": value}}[kind]
             self.update(owner, grant_id, **changes)
             return
@@ -468,7 +490,7 @@ class Grants:
         for e in self.elevations(g.id):
             if e["kind"] == "allow" and e["value"] not in g.allow:
                 g.allow = g.allow + [e["value"]]
-            elif e["kind"] in ("files", "files_write", "files_delete", "repos", "albums") and e["value"] not in getattr(g, e["kind"]):
+            elif e["kind"] in ("files", "files_write", "files_delete", "repos", "albums", "modules") and e["value"] not in getattr(g, e["kind"]):
                 setattr(g, e["kind"], getattr(g, e["kind"]) + [e["value"]])
             elif e["kind"] == "ceiling":
                 g.ceiling = "private"

@@ -41,6 +41,7 @@ function what(p) {
     files_delete: t(`Delete Store files and folders in ${value}`, `Borrar archivos y carpetas de Store en ${value}`),
     repos: t(`Read the repo ${value}`, `Leer el repo ${value}`),
     albums: t(`Put recent photos in the album ${value}`, `Meter fotos recientes en el álbum ${value}`),
+    modules: t(`Use the module ${value}, changes included`, `Usar el módulo ${value}, también para cambiar cosas`),
     delete: t(`Delete notes in ${value}`, `Borrar notas de ${value}`),
     grade: value === 'write'
       ? t('Read and edit Grade (grades, exam dates and classes)', 'Leer y editar Grade (notas, fechas de exámenes y clases)')
