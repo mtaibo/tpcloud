@@ -204,8 +204,9 @@ def _newer(a: str, b: str) -> bool:
 
 
 def _module_updates(latest: dict) -> list[dict]:
-    """The external modules with a newer release, as the host last saw them. What it saw before one
-    was updated or removed is history: only those still on that version count."""
+    """The external modules with something newer (a release, or their folder's files), as the host
+    last saw them. What it saw before one was updated or removed is history: only those still on
+    that version count."""
     here = {m.get("name"): m.get("version") for m in _read_json("modules.json") or [] if isinstance(m, dict)}
     return [
         {k: m.get(k, "") for k in ("name", "title", "version", "build", "latest")}
@@ -248,7 +249,7 @@ def host(admin: User = Depends(require_admin)):
         # A local build gives way to the release with its own number (cli/src/update.rs, `wants`).
         "available": bool(latest.get("version") and version and (_newer(newest, version) or (BUILD and latest["version"] == version))),
         "build": BUILD,
-        # Its external modules with a newer release; the list being there says this host can update
+        # Its external modules with something newer; the list being there says this host can update
         # them (POST /host/update?modules=true).
         "modules": _module_updates(latest),
         "has_modules": bool(_read_json("modules.json")),

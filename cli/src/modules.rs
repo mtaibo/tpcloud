@@ -1170,7 +1170,8 @@ fn tree_id(dir: &Path) -> Result<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         for e in std::fs::read_dir(dir)? {
             let path = e?.path();
-            if path.strip_prefix(base).is_ok_and(|r| r == Path::new(".git")) {
+            // Neither git's files nor a folder's own artifacts/, which `fetch` leaves behind.
+            if path.strip_prefix(base).is_ok_and(|r| r == Path::new(".git") || r == Path::new("artifacts")) {
                 continue;
             }
             if path.symlink_metadata()?.is_dir() {
@@ -1365,19 +1366,58 @@ fn restart_and_tell(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// A module with a newer release than what's here.
+/// A module with a newer release, or other files in the folder it came from, than what's here.
 pub struct Outdated {
     pub installed: Installed,
     pub title: String,
     pub latest: String,
 }
 
-/// The installed modules whose repository has something newer (one that can't be asked is left out).
+/// The version waiting in the folder or .tar.gz this module was installed from, if its files aren't
+/// the ones here. An older version is never offered; one with the same number says which build it is.
+fn waiting_in_source(m: &Installed) -> Result<Option<String>> {
+    let path = Path::new(&m.source);
+    if !path.is_absolute() || !path.exists() {
+        bail!("{} isn't there any more", m.source);
+    }
+    if path.is_dir() {
+        return waiting_in(m, path);
+    }
+    let dir = code_root().join(format!(".look-{}-{}", m.name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let found = fetch(&Source::Local(path.to_path_buf()), &dir).and_then(|_| waiting_in(m, &dir));
+    let _ = std::fs::remove_dir_all(&dir);
+    found
+}
+
+fn waiting_in(m: &Installed, dir: &Path) -> Result<Option<String>> {
+    let manifest = Manifest::read(dir)?;
+    if manifest.name != m.name {
+        bail!("{} holds another module now ({})", m.source, manifest.name);
+    }
+    let build = tree_id(dir)?;
+    if build == m.build || crate::update::newer(&m.version, &manifest.version) {
+        return Ok(None);
+    }
+    Ok(Some(if manifest.version == m.version { crate::update::label(&manifest.version, &build) } else { manifest.version }))
+}
+
+/// The installed modules with something newer in their repository or, for one only ever installed
+/// from this machine, in the folder it came from (one that can't be looked at is left out).
 pub fn outdated() -> Vec<Outdated> {
     installed()
         .into_iter()
-        .filter(|m| !m.upstream.is_empty())
         .filter_map(|m| {
+            if m.upstream.is_empty() {
+                return match waiting_in_source(&m) {
+                    Ok(found) => found.map(|latest| Outdated { title: title_of(&m.name), latest, installed: m }),
+                    Err(err) => {
+                        eprintln!("tpcloud: module {}: {err:#}", m.name);
+                        None
+                    }
+                };
+            }
             let latest = match releases::release(&m.upstream, None) {
                 Ok(r) => r.version,
                 Err(err) => {
@@ -1394,7 +1434,7 @@ fn title_of(name: &str) -> String {
     Manifest::read(&code_dir(name)).map(|m| m.title).unwrap_or_else(|_| name.to_string())
 }
 
-/// Puts the newest release of each of these in place, without restarting: whoever calls it does,
+/// Puts the newest of each of these in place (its release, or what its folder has now), without restarting: whoever calls it does,
 /// once. One that fails stays as it was and doesn't stop the others. Says how many changed and
 /// what went wrong.
 pub fn update_these(list: &[Outdated]) -> (usize, Vec<String>) {
@@ -1402,7 +1442,12 @@ pub fn update_these(list: &[Outdated]) -> (usize, Vec<String>) {
     for m in list {
         crate::update::module_started(&m.title, &m.latest);
         let repo = &m.installed.upstream;
-        let result = install_from(&Source::Repo { repo: repo.clone(), tag: None }, repo, true);
+        let result = if repo.is_empty() {
+            let from = &m.installed.source;
+            source_of(from).and_then(|s| install_from(&s, from, true))
+        } else {
+            install_from(&Source::Repo { repo: repo.clone(), tag: None }, repo, true)
+        };
         crate::update::module_finished(&m.installed.name, &m.title, &m.latest, result.as_ref().err().map(|e| format!("{e:#}")));
         match result {
             Ok(_) => changed += 1,
@@ -1725,6 +1770,29 @@ mod tests {
         std::fs::write(dir.join("web/b"), "3").unwrap();
         assert_ne!(tree_id(&dir).unwrap(), id);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn offers_what_its_folder_has_now() {
+        let dir = std::env::temp_dir().join(format!("tpcloud-waiting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let hello = Path::new(env!("CARGO_MANIFEST_DIR")).join("../modules/hello");
+        copy_dir(&hello, &dir).unwrap();
+        let version = Manifest::read(&dir).unwrap().version;
+        let mut m = Installed { name: "hello".into(), source: dir.display().to_string(), version: version.clone(), build: tree_id(&dir).unwrap(), ..Default::default() };
+        assert_eq!(waiting_in_source(&m).unwrap(), None, "the same files");
+        std::fs::create_dir_all(dir.join("artifacts")).unwrap();
+        std::fs::write(dir.join("artifacts/x"), "1").unwrap();
+        assert_eq!(waiting_in_source(&m).unwrap(), None, "artifacts aren't installed from a folder");
+        std::fs::write(dir.join("new"), "1").unwrap();
+        let same = waiting_in_source(&m).unwrap().unwrap();
+        assert!(same.starts_with(&format!("{version} (local build ")), "{same}");
+        m.version = "0.0.1".into();
+        assert_eq!(waiting_in_source(&m).unwrap(), Some(version));
+        m.version = "99.0.0".into();
+        assert_eq!(waiting_in_source(&m).unwrap(), None, "an older one isn't offered");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(waiting_in_source(&m).is_err(), "the folder is gone");
     }
 
     #[test]
