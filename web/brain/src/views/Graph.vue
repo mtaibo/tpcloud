@@ -582,22 +582,47 @@ function drawHover(ctx, data, settings) {
   }
 }
 // Labels: a pill for folders (Crystal) or plain text (Neurons).
+// On a phone the names have little room: each one goes to the first side of its node where it
+// neither leaves the screen nor covers another, trying first where it was, so it doesn't jump.
+let labelBoxes = []
+const labelSide = new Map()
+function placeLabel(data, width, size, screen) {
+  const gap = data.size + 5
+  const sides = {
+    right: [data.x + gap, data.y],
+    left: [data.x - gap - width, data.y],
+    below: [data.x - width / 2, data.y + gap + size / 2],
+    above: [data.x - width / 2, data.y - gap - size / 2],
+  }
+  const box = ([x, y]) => ({ l: x - 6, r: x + width + 6, t: y - size / 2 - 2, b: y + size / 2 + 2 })
+  const free = s => {
+    const a = box(sides[s])
+    return a.l >= 0 && a.r <= screen && !labelBoxes.some(b => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t)
+  }
+  const last = labelSide.get(data.key)
+  const side = [last, 'right', 'left', 'below', 'above'].find(s => s && free(s)) || last || 'right'
+  labelSide.set(data.key, side)
+  labelBoxes.push(box(sides[side]))
+  return sides[side]
+}
 function drawLabel(ctx, data, settings) {
   if (!data.label) return
   const st = S()
   const size = settings.labelSize
   const folder = graph?.getNodeAttribute(data.key, 'kind') === 'folder' || graph?.getNodeAttribute(data.key, 'kind') === 'root'
   ctx.font = `${folder ? '700' : settings.labelWeight} ${folder ? size + 0.5 : size}px ${settings.labelFont}`
-  const x = data.x + data.size + 5
-  const y = data.y + size / 3
+  const width = ctx.measureText(data.label).width
+  const screen = ctx.canvas.clientWidth
+  const [x, middle] = screen < 768 ? placeLabel(data, width, size, screen) : [data.x + data.size + 5, data.y]
+  const y = middle + size / 3
   if (st.label === 'pill' && folder) {
-    const w = ctx.measureText(data.label).width
+    const w = width
     const h = size + 9
     ctx.fillStyle = palette.pill
     ctx.shadowColor = 'rgba(0,0,0,0.12)'
     ctx.shadowBlur = 6
     ctx.beginPath()
-    ctx.roundRect(x - 4, data.y - h / 2, w + 14, h, h / 2)
+    ctx.roundRect(x - 4, middle - h / 2, w + 14, h, h / 2)
     ctx.fill()
     ctx.shadowBlur = 0
     ctx.fillStyle = palette.label
@@ -853,7 +878,8 @@ onMounted(async () => {
       if (asked.includes('all')) openFolder(f)
       else if (asked.some(a => a === f || a.startsWith(`${f}/`))) openFolder(f)
     }
-    if (!asked.length) for (const f of folderSet.value) if (!f.includes('/') && !['manual', 'inbox', 'journal'].includes(f)) openFolder(f)
+    // A phone starts with the branches closed: open, their names pile up on so little screen.
+    if (!asked.length && !window.matchMedia('(max-width: 767px)').matches) for (const f of folderSet.value) if (!f.includes('/') && !['manual', 'inbox', 'journal'].includes(f)) openFolder(f)
     graph = new Graph({ type: 'undirected' })
     loading.value = false
     await new Promise(r => requestAnimationFrame(r))
@@ -891,6 +917,7 @@ onMounted(async () => {
     window.addEventListener('keydown', onKey)
     document.addEventListener('fullscreenchange', onFullscreen)
     if (import.meta.env.DEV) window.__brainGraph = { graph, renderer, enter, focus: () => focus.value, rot: () => rot, perf }
+    renderer.on('beforeRender', () => { labelBoxes = [] })
     renderer.on('rightClickNode', e => e.preventSigmaDefault?.())
 
     renderer.on('enterNode', ({ node, event }) => {
@@ -1110,11 +1137,11 @@ button.m-row:hover { background: var(--fill-3); }
   .search { grid-column: 1 / -1; grid-row: 2; width: 100%; }
 }
 @media (max-width: 767px) {
-  .graph-view { min-height: calc(100dvh - 84px); }
-  .legend { bottom: 96px; flex-wrap: nowrap; overflow-x: auto; right: 16px; }
+  .top { top: calc(14px + env(safe-area-inset-top)); }
+  .legend { bottom: calc(82px + env(safe-area-inset-bottom)); scrollbar-width: none; flex-wrap: nowrap; overflow-x: auto; right: 16px; }
   .zoom { display: none; }
   .hint { display: none; }
   .crumbs { max-width: calc(100vw - 200px); }
-  .preview { top: auto; bottom: 96px; }
+  .preview { top: auto; bottom: calc(82px + env(safe-area-inset-bottom)); max-height: 55dvh; }
 }
 </style>

@@ -56,26 +56,6 @@ const onWide = e => { desktop.value = e.matches }
 wide.addEventListener('change', onWide)
 onBeforeUnmount(() => wide.removeEventListener('change', onWide))
 
-// The dashboard doesn't scroll: it's one screen. Only a window too short to show all of it
-// (a phone on its side, a small laptop window) gets scrolling back, so nothing is cut off.
-const page = ref(null)
-let fit = null
-function lockScroll() {
-  const last = page.value?.lastElementChild
-  const fits = !last || last.getBoundingClientRect().bottom + window.scrollY + 16 <= window.innerHeight
-  document.documentElement.classList.toggle('no-scroll', fits)
-}
-onMounted(() => {
-  fit = new ResizeObserver(lockScroll)
-  fit.observe(document.body)
-  window.addEventListener('resize', lockScroll)
-})
-onBeforeUnmount(() => {
-  fit?.disconnect()
-  window.removeEventListener('resize', lockScroll)
-  document.documentElement.classList.remove('no-scroll')
-})
-
 onMounted(async () => {
   window.history.replaceState(null, '', '/')
   user.value = await api('/auth/passkey/me')
@@ -102,7 +82,7 @@ async function confirmSignOut() {
   <div v-if="!user" class="splash"><Spinner :size="26" /></div>
 
   <template v-else>
-    <main ref="page" class="page">
+    <main class="page">
       <header class="page-header">
         <p class="subheadline secondary date">{{ today }}</p>
         <h1 class="large-title">{{ greeting }}</h1>
@@ -144,10 +124,9 @@ async function confirmSignOut() {
 </template>
 
 <style>
-/* The dashboard is one screen: no bounce, no bar, and no scrolling while it all fits. */
+/* No bounce and no bar; it scrolls whenever it doesn't all fit. */
 html { overscroll-behavior: none; scrollbar-width: none; }
 html::-webkit-scrollbar { display: none; }
-html.no-scroll, html.no-scroll body { overflow: hidden; height: 100%; }
 </style>
 
 <style scoped>
@@ -175,7 +154,10 @@ html.no-scroll, html.no-scroll body { overflow: hidden; height: 100%; }
 
 /* Phone: two by two, tall tiles; an odd one out takes the whole last row sideways. */
 @media (max-width: 600px) {
-  .tile { min-height: 150px; flex-direction: column; justify-content: space-between; gap: 16px; padding: 18px; }
+  .page-header { padding-bottom: 14px; }
+  .stack, .grid { gap: 12px; }
+  .tile { min-height: 128px; flex-direction: column; justify-content: space-between; gap: 12px; padding: 16px; }
+  .tile-icon { width: 46px; height: 46px; border-radius: 13px; }
   .tile:last-child:nth-child(odd) { grid-column: span 2; min-height: 0; flex-direction: row; align-items: center; justify-content: flex-start; }
 }
 

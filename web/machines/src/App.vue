@@ -190,6 +190,7 @@ async function copy() {
 .figures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .figures > span { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 16px; background: var(--fill-4); min-width: 0; }
 .figures b { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (max-width: 360px) { .figures { gap: 6px; } .figures > span { padding: 10px 8px; } .figures .footnote { font-size: 11px; } }
 b.orange { color: var(--orange); }
 b.red { color: var(--red); }
 .trouble { display: flex; align-items: center; gap: 8px; }

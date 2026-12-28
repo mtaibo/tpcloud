@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import Icon from '@ui/Icon.vue'
 import Segmented from '@ui/Segmented.vue'
 import Spinner from '@ui/Spinner.vue'
@@ -17,6 +17,9 @@ import { go } from '../router.js'
 const d = ref(null)
 const error = ref('')
 const metric = ref('all')
+const heat = ref(null)
+// Where the year doesn't fit (a phone), it opens at today, not a year ago.
+watch(heat, el => { if (el) el.scrollLeft = el.scrollWidth })
 const tip = reactive({ show: false, x: 0, y: 0, day: '', v: null })
 
 const METRICS = computed(() => [
@@ -192,7 +195,7 @@ onMounted(async () => {
           <h2>{{ t(`${nf(totals.active)} days with something done`, `${nf(totals.active)} días con algo hecho`) }}</h2>
           <Segmented v-model="metric" :options="METRICS" class="seg" />
         </div>
-        <div class="heat-scroll">
+        <div ref="heat" class="heat-scroll">
           <div class="heat-grid" :class="metric">
             <div class="months">
               <span v-for="m in grid.months" :key="m.w" :style="{ gridColumn: m.w + 2 }">{{ m.name }}</span>

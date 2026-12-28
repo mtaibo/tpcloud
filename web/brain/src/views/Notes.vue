@@ -296,7 +296,7 @@ onMounted(async () => {
 
 <template>
   <div class="notes">
-    <aside class="browser" :class="{ hide: note || route.query.path }" :style="{ width: `${Math.min(columns.length, 3) * 250 + 1}px` }">
+    <aside class="browser" :class="{ hide: note || route.query.path }" :style="{ '--w': `${Math.min(columns.length, 3) * 250 + 1}px` }">
       <div class="b-head">
         <h1 class="title-2">{{ t('Notes', 'Notas') }}</h1>
         <span class="footnote tertiary">{{ tree.length }}</span>
@@ -360,15 +360,15 @@ onMounted(async () => {
       </div>
       <template v-else>
         <header class="doc-bar">
-          <button type="button" class="icon-btn glass back" @click="go('notes')"><Icon name="chevron-left" :size="18" :weight="2.4" /></button>
+          <button type="button" class="icon-btn glass back" :aria-label="t('Back', 'Atrás')" @click="upTo(trail.length - 1)"><Icon name="chevron-left" :size="18" :weight="2.4" /></button>
           <nav class="crumbs">
             <button type="button" @click="go('notes')">{{ t('Notes', 'Notas') }}</button>
             <template v-for="c in crumbs" :key="c.path"><Icon name="chevron-right" :size="10" :weight="2.6" class="tertiary" /><button type="button" @click="openFolder(c.path)">{{ c.title }}</button></template>
           </nav>
           <div class="doc-actions">
             <template v-if="mode === 'read'">
-              <button type="button" class="btn btn-glass small" @click="showHistory"><Icon name="history" :size="15" />{{ t('History', 'Historial') }}</button>
-              <button type="button" class="btn btn-glass small" @click="edit"><Icon name="pencil" :size="15" />{{ t('Edit', 'Editar') }}</button>
+              <button type="button" class="btn btn-glass small compact" :aria-label="t('History', 'Historial')" @click="showHistory"><Icon name="history" :size="16" /><span>{{ t('History', 'Historial') }}</span></button>
+              <button type="button" class="btn btn-glass small compact" :aria-label="t('Edit', 'Editar')" @click="edit"><Icon name="pencil" :size="16" /><span>{{ t('Edit', 'Editar') }}</span></button>
               <button type="button" class="icon-btn glass" :title="t('Delete', 'Eliminar')" @click="remove"><Icon name="trash" :size="16" /></button>
             </template>
             <template v-else-if="mode === 'edit'">
@@ -456,7 +456,7 @@ onMounted(async () => {
 
 <style scoped>
 .notes { display: flex; height: 100%; min-height: 100dvh; }
-.browser { flex: 0 0 auto; min-width: 280px; max-width: 62%; display: flex; flex-direction: column; border-right: 0.5px solid var(--separator); overflow: hidden; background: color-mix(in srgb, var(--bg-elevated) 45%, var(--bg)); }
+.browser { flex: 0 0 auto; width: var(--w); min-width: 280px; max-width: min(62%, 100% - 420px); display: flex; flex-direction: column; border-right: 0.5px solid var(--separator); overflow: hidden; background: color-mix(in srgb, var(--bg-elevated) 45%, var(--bg)); }
 .browser:not(.hide) ~ .doc { flex: 1; }
 .b-head { display: flex; align-items: center; gap: 8px; padding: 22px 16px 10px 20px; }
 .b-head h1 { flex: none; }
@@ -556,16 +556,41 @@ onMounted(async () => {
 .markdown :deep(hr) { border: 0; border-top: 0.5px solid var(--separator); margin: 22px 0; }
 
 @media (max-width: 820px) {
-  .browser { width: 100%; max-width: none; border-right: 0; }
+  .browser { width: 100%; max-width: none; border-right: 0; background: none; }
+  .b-head { padding: calc(20px + env(safe-area-inset-top)) 20px 12px; }
+  .b-head h1 { font-size: 34px; line-height: 41px; }
+  .b-head .icon-btn { width: 40px; height: 40px; }
+  .filter { height: 40px; margin: 0 16px 12px; border-radius: 12px; }
+  .cols, .results { border-top: 0; }
+  .item { min-height: 50px; gap: 12px; padding: 7px 12px; border-radius: 12px; }
+  .i-title { flex: none; max-width: 100%; font-size: 17px; line-height: 22px; font-weight: 400; }
+  /* The lock stays in sight when the title doesn't fit. */
+  .i-title:has(.lock-i) { position: relative; align-self: flex-start; padding-right: 18px; }
+  .lock-i { position: absolute; right: 0; top: 5px; }
+  .item.folder .i-title, .item.about .i-title { flex: 1; font-weight: 500; }
+  .i-path { font-size: 14px; line-height: 18px; }
+  .count { font-size: 15px; }
+  .item + .item { box-shadow: 0 -0.5px 0 var(--separator); border-radius: 0; }
   .browser.hide { display: none; }
   .doc { display: none; min-width: 0; }
   .browser.hide + .doc { display: flex; }
   .back { display: grid; }
   .cols { overflow: hidden; }
-  .col { width: 100%; display: none; border-right: 0; padding-bottom: 100px; }
+  .col { width: 100%; display: none; border-right: 0; padding: 4px 8px calc(100px + env(safe-area-inset-bottom)); }
+  .results { padding-bottom: calc(100px + env(safe-area-inset-bottom)); }
   .col:last-child { display: block; }
   .col-back, .col-title, .item.about { display: flex; }
-  .doc-body { padding: 18px 18px 100px; }
+  .col-back { min-height: 44px; font-size: 17px; }
+  .doc-bar { padding: calc(10px + env(safe-area-inset-top)) 16px 10px; }
+  .doc-bar .icon-btn { width: 40px; height: 40px; }
+  .crumbs button:first-child, .crumbs button:not(:last-child), .crumbs :deep(.icon) { display: none; }
+  .crumbs button:last-child { overflow: hidden; text-overflow: ellipsis; font-size: 16px; }
+  .btn.compact { width: 40px; height: 40px; min-height: 0; padding: 0; }
+  .btn.compact span { display: none; }
+  .doc-body { padding: 18px 20px calc(110px + env(safe-area-inset-bottom)); }
+  .editor { padding-bottom: calc(100px + env(safe-area-inset-bottom)); }
+  .history { padding-bottom: calc(100px + env(safe-area-inset-bottom)); grid-template-rows: auto 1fr; }
+  .lock { width: 40px; height: 40px; }
   .history { grid-template-columns: 1fr; }
   .revs { border-right: 0; border-bottom: 0.5px solid var(--separator); max-height: 40vh; }
 }

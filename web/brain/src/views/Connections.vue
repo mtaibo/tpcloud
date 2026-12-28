@@ -223,7 +223,11 @@ onMounted(async () => {
 
     <ListSection v-if="active.length" :header="t('Connected', 'Conectadas')" icons>
       <ListRow v-for="g in active" :key="g.id" :icon="KIND_ICON[g.kind] || 'app'" :tint="KIND_TINT[g.kind] || 'purple'"
-        :title="g.name" :subtitle="summary(g)" :value="lastUse(g)" small-subtitle clickable chevron @click="open(g)" />
+        :value="lastUse(g)" class="grant" clickable chevron @click="open(g)">
+        <span class="row-title">{{ g.name }}</span>
+        <span class="row-subtitle small what">{{ summary(g) }}</span>
+        <span class="row-subtitle small when">{{ t('Last used', 'Último uso') }}: {{ lastUse(g) }}</span>
+      </ListRow>
     </ListSection>
     <ListSection v-else-if="!loading" :footer="t('Nothing connected yet. Connect Claude Code or another tool with a token, or add the MCP address as a connector in claude.ai, ChatGPT or Gemini.', 'Aún no hay nada conectado. Conecta Claude Code u otra herramienta con un token, o añade la dirección MCP como conector en claude.ai, ChatGPT o Gemini.')">
       <ListRow icon="link" tint="purple" :title="t('Connect an AI', 'Conectar una IA')" clickable chevron @click="startCreate" />
@@ -319,6 +323,7 @@ onMounted(async () => {
 .head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .head .btn { gap: 6px; height: 40px; padding: 0 18px; font-size: 15px; }
 .pad { padding: 0 4px 12px; }
+div.pad { padding: 14px 20px; }
 .field { display: flex; flex-direction: column; gap: 7px; margin: 0 0 16px; }
 .field > span { font-size: 13px; font-weight: 600; color: var(--label-2); padding: 0 4px; }
 .field input, .field textarea, .field select { width: 100%; padding: 10px 13px; border: 0; border-radius: 12px; background: var(--cell); font: inherit; font-size: 15px; color: var(--label); outline: none; box-shadow: 0 0 0 0.5px var(--separator); }
@@ -337,4 +342,13 @@ onMounted(async () => {
 .grade-meta { margin: 0 0 16px; padding: 12px 14px; border-radius: 14px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); display: flex; flex-direction: column; gap: 6px; }
 .grade-meta p { margin: 0; }
 .grade-actions { display: flex; gap: 8px; margin-top: 4px; }
+.when { display: none; }
+@media (max-width: 767px) {
+  /* The last use goes under the name: beside it, it leaves no room for what the AI sees. */
+  .grant > :deep(.row-value) { display: none; }
+  .when { display: block; color: var(--label-3); }
+  .what { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .act { grid-template-columns: 1fr auto; gap: 2px 10px; }
+  .act-detail { grid-column: 1 / -1; grid-row: 2; }
+}
 </style>

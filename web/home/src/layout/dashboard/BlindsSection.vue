@@ -137,6 +137,8 @@ const isDisabled = b => !!b.locked && !isAdmin.value
     .tile { flex-direction: column-reverse; padding: 14px; gap: 12px; }
     .tile-icon { display: none; }
     .stage { align-self: center; }
-    .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 44px; }
+    .name-row { align-items: flex-start; }
+    .lock { margin-top: 3px; }
 }
 </style>

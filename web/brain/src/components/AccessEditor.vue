@@ -308,6 +308,14 @@ const rawAllow = raw('allow'), rawDeny = raw('deny'), rawFiles = raw('files'), r
 .seg { padding: 12px 16px; border-bottom: 0.5px solid var(--separator); }
 .seg .footnote { margin-top: 8px; padding: 0 2px; }
 .store-seg :deep(button) { min-height: 26px; padding: 0 7px; font-size: 12px; }
+@media (max-width: 767px) {
+  /* The folder's name on one line and its four choices under it, wide enough to tap. */
+  .row:has(.store-seg) { flex-wrap: wrap; row-gap: 4px; padding-bottom: 12px; }
+  .store-seg { width: 100%; }
+  .store-seg :deep(button) { min-height: 32px; font-size: 14px; }
+  .expand { width: 36px; height: 36px; margin-right: 0; }
+  .sub { min-height: 46px; }
+}
 .loading { padding: 12px 16px; }
 .btn.small { height: 28px; padding: 0 10px; font-size: 13px; }
 .danger { color: var(--red); }

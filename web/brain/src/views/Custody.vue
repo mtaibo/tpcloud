@@ -69,7 +69,7 @@ async function cancel(r) {
     <template v-if="data">
       <ListSection v-if="data.items.length" :header="t('Codes', 'Códigos')" icons>
         <ListRow v-for="i in data.items" :key="i.name" :icon="STATE[i.state][2]" :tint="STATE[i.state][1]" :title="i.title"
-          :subtitle="STATE[i.state][0] + (i.last_release ? ' · ' + t('last handed over', 'última entrega') + ' ' + ago(i.last_release * 1000) : '')" small-subtitle>
+          :subtitle="STATE[i.state][0] + (i.last_release ? ' · ' + t('last handed over', 'última entrega') + ' ' + ago(i.last_release * 1000) : '')" small-subtitle class="code-row">
           <template #trailing>
             <button type="button" class="btn btn-glass small" @click="makeLink(i)">{{ i.state === 'kept' ? t('Replace', 'Cambiar') : t('Deposit link', 'Enlace de depósito') }}</button>
             <button type="button" class="icon-btn del" :title="t('Delete', 'Eliminar')" @click="remove(i)"><Icon name="trash" :size="15" /></button>
@@ -114,6 +114,14 @@ async function cancel(r) {
 .btn.small { height: 30px; padding: 0 12px; font-size: 13.5px; }
 .del { width: 30px; height: 30px; margin-left: 4px; color: var(--label-3); }
 .del:hover { color: var(--red); }
+@media (max-width: 767px) {
+  /* The buttons under the text, lined up with it: beside it they squeeze it to a column. */
+  .code-row { flex-wrap: wrap; row-gap: 6px; padding-bottom: 12px; }
+  .code-row :deep(.row-body) { flex-basis: calc(100% - 44px); }
+  .code-row > .btn { margin-left: 44px; height: 36px; }
+  .req-top { flex-wrap: wrap; }
+  .req-top > :nth-child(2) { order: 1; flex-basis: 100%; }
+}
 .link-card { display: flex; flex-direction: column; gap: 8px; margin: 0 0 24px; padding: 16px; border-radius: 20px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); }
 .link-card pre { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--fill-4); font: 12px ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; word-break: break-all; user-select: all; }
 .link-card .btn { align-self: flex-start; gap: 6px; }

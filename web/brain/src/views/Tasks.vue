@@ -219,7 +219,7 @@ onMounted(load)
               <p class="r-title">
                 <span v-if="x.state === 'doing'" class="doing">{{ t('Doing', 'En curso') }}</span>
                 <Icon v-if="x.priority === 'urgent' || x.priority === 'high'" name="flag" :size="13" :weight="2.4" :class="x.priority" />
-                {{ x.title }}
+                <span class="r-text">{{ x.title }}</span>
               </p>
               <p class="r-sub">
                 <span v-if="x.project" class="r-proj"><i :style="{ background: `var(--${tintOf(`${x.project}/x`)})` }" />{{ x.project_title || x.project.split('/').pop() }}</span>
@@ -237,7 +237,7 @@ onMounted(load)
       </div>
 
       <section v-if="done.length" class="group">
-        <button type="button" class="g-head toggle" @click="showDone = !showDone">
+        <button type="button" class="g-head fold" @click="showDone = !showDone">
           <Icon :name="showDone ? 'chevron-down' : 'chevron-right'" :size="13" :weight="2.6" />{{ t('Done lately', 'Hechas hace poco') }}<span class="g-n">{{ done.length }}</span>
         </button>
         <div v-if="showDone" class="card">
@@ -299,13 +299,13 @@ onMounted(load)
 .loading { display: grid; place-items: center; padding: 60px; }
 .group { margin-top: 22px; }
 .g-head { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--label); margin: 0 4px 8px; }
-.g-head.toggle { background: none; color: var(--label-2); }
+.g-head.fold { background: none; color: var(--label-2); }
 .g-dot { width: 8px; height: 8px; border-radius: 50%; }
 .g-n { font-weight: 500; color: var(--label-3); }
 .g-help { margin: -4px 4px 10px; }
 .card { background: var(--cell); border-radius: 18px; box-shadow: 0 0 0 0.5px var(--separator); overflow: hidden; }
 .row { display: flex; align-items: center; gap: 12px; padding: 11px 14px; cursor: default; transition: opacity 0.35s, transform 0.35s var(--ease, ease); }
-.row + .row { border-top: 0.5px solid var(--separator); }
+.row { --inset: 48px; }
 .row:hover { background: var(--fill-4); }
 .row.leaving { opacity: 0; transform: translateX(16px); }
 .check { flex-shrink: 0; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; box-shadow: inset 0 0 0 1.6px var(--label-3); color: #fff; transition: background 0.2s, box-shadow 0.2s; }
@@ -315,6 +315,11 @@ onMounted(load)
 .check.on { background: var(--accent); box-shadow: none; }
 .r-main { flex: 1; min-width: 0; }
 .r-title { font-size: 16px; color: var(--label); display: flex; align-items: center; gap: 6px; }
+/* The mark sits on the first line and keeps its size, however long the title is. */
+.r-title { align-items: flex-start; }
+.r-title :deep(.icon), .doing { flex-shrink: 0; margin-top: 3px; }
+.doing { margin-top: 1px; }
+.r-text { min-width: 0; overflow-wrap: anywhere; }
 .r-title .urgent { color: var(--red); } .r-title .high { color: var(--orange); }
 .doing { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.3px; padding: 2px 6px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .r-sub { display: flex; gap: 10px; margin-top: 2px; font-size: 13px; color: var(--label-2); }
@@ -347,6 +352,14 @@ onMounted(load)
 .danger { color: var(--red); }
 @media (max-width: 767px) {
   .tasks { padding: 20px 16px 40px; }
-  .field-row { grid-template-columns: 1fr; }
+  .field-row { grid-template-columns: minmax(0, 1fr); }
+  .chips { margin: 0 -16px 8px; padding: 0 16px 4px; }
+  .chip { height: 34px; }
+  .check { width: 26px; height: 26px; }
+  .row { --inset: 52px; }
+  .chev { opacity: 1; }
+  .field { margin: 0 0 14px; }
+  .preview { margin: -4px 0 14px; }
+  .sheet-actions { margin: 0 0 8px; }
 }
 </style>

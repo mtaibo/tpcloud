@@ -39,17 +39,18 @@ const accessScreens = computed(() => [
   { id: 'custody', icon: 'lock', name: t('Custody', 'Custodia') },
   { id: 'sources', icon: 'server', name: t('Sources', 'Fuentes') },
 ])
-const accessIds = computed(() => accessScreens.value.map(s => s.id))
 
-const mobileTabs = computed(() => [
-  ...mainScreens.value.map(s => ({ id: s.id, label: s.name, icon: s.icon })),
-  { id: 'connections', label: t('Access', 'Acceso'), icon: 'key', dot: !!state.status?.pending },
+// On a phone the bar holds the four main screens; the activity and the access go in "More".
+const asTab = s => ({ id: s.id, label: s.name, icon: s.icon })
+const mobileTabs = computed(() => mainScreens.value.slice(0, 4).map(asTab))
+const mobileMore = computed(() => [
+  { items: mainScreens.value.slice(4).map(asTab) },
+  { header: t('Access', 'Acceso'), items: accessScreens.value.map(s => ({ ...asTab(s), value: s.badge ? String(s.badge) : '', dot: Boolean(s.alert && s.badge) })) },
 ])
 
 const views = { graph: Graph, tasks: Tasks, calendar: Calendar, notes: Notes, activity: Activity, sources: Sources, shares: Shares, custody: Custody, connections: Connections, requests: Requests }
 const current = computed(() => views[route.view] || Graph)
 const activeId = computed(() => (views[route.view] ? route.view : 'graph'))
-const mobileActive = computed(() => (accessIds.value.includes(activeId.value) ? 'connections' : activeId.value))
 const fullBleed = computed(() => ['graph', 'notes'].includes(activeId.value))
 
 onMounted(async () => {
@@ -95,7 +96,7 @@ onMounted(async () => {
       >
         <Icon :name="s.icon" :size="18" :weight="1.9" class="sb-icon" />
         <span class="sb-label">{{ s.name }}</span>
-        <span v-if="s.badge" class="sb-badge" :class="{ alert: s.alert }">{{ s.badge }}</span>
+        <span v-if="s.badge" class="sb-badge" :class="{ pending: s.alert }">{{ s.badge }}</span>
       </button>
     </AppSidebar>
 
@@ -103,7 +104,7 @@ onMounted(async () => {
       <component :is="current" :key="route.view" />
     </main>
 
-    <TabBar :items="mobileTabs" :active="mobileActive" @select="go" />
+    <TabBar :items="mobileTabs" :more="mobileMore" :active="activeId" :user="state.user" :on-sign-out="signOut" @select="go" />
   </div>
   <AlertHost />
 </template>
@@ -112,7 +113,8 @@ onMounted(async () => {
 :root { --accent: var(--purple); }
 body { background: var(--bg); }
 .main > .page { padding-top: 34px; }
-.sb-badge.alert { background: var(--red); color: #fff; }
+@media (max-width: 767px) { .main > .page { padding-top: calc(20px + env(safe-area-inset-top)); } }
+.sb-badge.pending { background: var(--red); color: #fff; }
 </style>
 
 <style scoped>
@@ -121,7 +123,7 @@ body { background: var(--bg); }
 .main.bleed { overflow: hidden; }
 
 @media (max-width: 767px) {
-  .main { padding-bottom: 92px; }
+  .main { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
   .main.bleed { padding-bottom: 0; }
 }
 </style>

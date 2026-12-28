@@ -268,8 +268,8 @@ async function copy(text) {
         <button type="button" class="btn btn-glass small" @click="thisWeek">{{ t('Today', 'Hoy') }}</button>
         <button type="button" class="icon-btn glass" :title="t('Next week', 'Semana siguiente')" @click="shift(1)"><Icon name="chevron-right" :size="16" :weight="2.4" /></button>
       </div>
-      <button type="button" class="btn btn-glass small" @click="calEditing = false; managing = true"><Icon name="list" :size="15" />{{ t('Calendars', 'Calendarios') }}</button>
-      <button type="button" class="btn btn-glass small" @click="openSubscribe"><Icon name="calendar" :size="15" />{{ t('Subscribe', 'Suscribirse') }}</button>
+      <button type="button" class="btn btn-glass small" :aria-label="t('Calendars', 'Calendarios')" @click="calEditing = false; managing = true"><Icon name="list" :size="16" /><span>{{ t('Calendars', 'Calendarios') }}</span></button>
+      <button type="button" class="btn btn-glass small" :aria-label="t('Subscribe', 'Suscribirse')" @click="openSubscribe"><Icon name="calendar" :size="16" /><span>{{ t('Subscribe', 'Suscribirse') }}</span></button>
       <button type="button" class="icon-btn glass" :title="t('New event', 'Nuevo evento')" :disabled="!writable.length" @click="startNew(today, 10)"><Icon name="plus" :size="18" :weight="2.2" /></button>
     </header>
     <div v-if="calendars.length" class="legend">
@@ -515,9 +515,28 @@ async function copy(text) {
 .block { display: block; margin-top: 2px; font-weight: 400; }
 
 @media (max-width: 820px) {
-  .cal { padding: 14px 16px 100px; }
+  .cal { padding: 0 16px calc(100px + env(safe-area-inset-bottom)); }
+  /* The title and the week stay on top while the agenda scrolls. */
+  .cal-head {
+    position: sticky; top: 0; z-index: 4;
+    display: grid; grid-template-columns: 1fr auto auto auto; gap: 10px 8px;
+    margin: 0 -16px; padding: calc(16px + env(safe-area-inset-top)) 16px 10px;
+    background: color-mix(in srgb, var(--bg) 86%, transparent);
+    -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+  }
+  .cal-head h1 { order: 1; font-size: 28px; line-height: 36px; }
+  .cal-head > .btn { order: 1; width: 38px; height: 38px; min-height: 0; padding: 0; }
+  .cal-head > .btn span { display: none; }
+  .cal-head > .icon-btn { order: 1; width: 38px; height: 38px; }
+  .week-label { order: 2; align-self: center; }
+  .nav { order: 2; grid-column: 2 / -1; justify-self: end; }
+  .legend { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; margin: 0 -16px; padding: 2px 16px; scrollbar-width: none; }
+  .legend::-webkit-scrollbar { display: none; }
+  .ag-day { scroll-margin-top: calc(118px + env(safe-area-inset-top)); }
+  .ag-ev { padding: 11px 12px; }
+  .days { justify-content: space-between; }
+  .days button { width: 40px; height: 40px; }
   .week { display: none; }
   .agenda { display: flex; }
-  .nav { margin-left: 0; }
 }
 </style>

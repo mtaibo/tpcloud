@@ -171,4 +171,13 @@ onMounted(load)
 .log li { padding: 3px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .log .mono { color: var(--accent); font-size: 12px; }
 .log em { font-style: normal; color: var(--label-3); font-size: 12px; }
+
+@media (max-width: 767px) {
+  .section-title { white-space: nowrap; }
+  .repo-head { margin-top: 0; }
+  .actions .icon-btn { width: 38px; height: 38px; }
+  .entries { columns: 1; }
+  .entries button { min-height: 44px; font-size: 16px; }
+}
+@media (max-width: 360px) { .repo-head { flex-wrap: wrap; } .section-title { flex-basis: 100%; } }
 </style>

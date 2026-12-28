@@ -699,8 +699,11 @@ onUnmounted(() => {
   .head { padding: calc(10px + env(safe-area-inset-top)) 16px 22px 20px; }
   .back { display: inline-flex; align-self: flex-start; align-items: center; gap: 2px; margin-left: -6px; font-size: 17px; color: var(--accent); }
   .head-title { font-size: 34px; }
+  @media (max-width: 360px) { .head-title { font-size: 27px; } }
   .zoom-slider { display: none; }
   .zoom-btn { width: 34px; height: 34px; }
+  /* A pinch does it on a touch screen, and the title needs the room. */
+  @media (pointer: coarse) { .zoom { display: none; } }
   .select-btn { height: 42px; }
   .select-bar { bottom: calc(14px + env(safe-area-inset-bottom)); gap: 8px; }
   .bar-count { padding: 0 14px; }

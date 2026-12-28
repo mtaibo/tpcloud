@@ -484,4 +484,14 @@ async function deleteEditingScene() {
     font-weight: 600;
 }
 .add-pill:hover { background: var(--fill-2); }
+
+@media (max-width: 767px) {
+    .run-btn { width: 40px; height: 40px; padding: 0; justify-content: center; }
+    .run-btn > span:not(.spinner) { display: none; }
+    .icon-picker { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+    .icon-chip { width: auto; height: 42px; }
+    .remove-btn { width: 36px; height: 36px; }
+    .add-pill { height: 38px; }
+}
+@media (max-width: 360px) { .new-btn span { display: none; } }
 </style>
