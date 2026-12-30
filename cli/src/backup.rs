@@ -411,7 +411,8 @@ pub fn snapshot_databases(pairs: &[(PathBuf, PathBuf)]) -> Result<()> {
         return Ok(());
     }
     let mut cmd = Command::new(python);
-    cmd.arg("-c").arg(script).env_clear().env("PYTHONDONTWRITEBYTECODE", "1");
+    // -I: nothing from the current folder or the environment (root may run this from a checkout).
+    cmd.args(["-I", "-c"]).arg(script).env_clear().env("PYTHONDONTWRITEBYTECODE", "1");
     for (s, d) in pairs {
         cmd.arg(s).arg(d);
     }
