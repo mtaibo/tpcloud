@@ -403,7 +403,7 @@ pub fn apply(a: &Answers, p: &mut dyn Progress) -> Result<Outcome> {
             std::fs::create_dir_all(home_env.parent().unwrap())?;
             std::fs::write(&home_env, crate::setup::default_home_env())?;
         }
-        install::restrict(&home_env)?;
+        install::restrict_secret(&home_env)?;
     }
     install::sync_links()?;
     install::write_unit()?;

@@ -125,7 +125,7 @@ fn install_this(adopt: Option<PathBuf>, start: bool, local: Option<&str>) -> Res
     restrict(&paths::env_file())?;
     if home_enabled() && !paths::home_env_file().exists() {
         std::fs::write(paths::home_env_file(), setup::default_home_env())?;
-        restrict(&paths::home_env_file())?;
+        restrict_secret(&paths::home_env_file())?;
     }
     sync_links()?;
     write_unit()?;
@@ -283,6 +283,14 @@ fn copy_dir_contents(from: &Path, to: &Path) -> Result<()> {
 
 /// Settings readable by root and the `tpcloud` group (who use `tpcloud status`, `tphome`…), nobody
 /// else: they hold the tunnel's token.
+/// A settings file with passwords in it (home.env): root's alone.
+pub fn restrict_secret(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    let _ = std::os::unix::fs::chown(path, Some(0), Some(0));
+    Ok(())
+}
+
 pub fn restrict(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o640))?;
@@ -350,7 +358,7 @@ pub fn set_module(module: &str, on: bool) -> Result<()> {
     }
     if module == "home" && on && !paths::home_env_file().exists() {
         std::fs::write(paths::home_env_file(), setup::default_home_env())?;
-        restrict(&paths::home_env_file())?;
+        restrict_secret(&paths::home_env_file())?;
     }
     sync_links()?;
     platform::service::restart()?;

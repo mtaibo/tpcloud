@@ -301,7 +301,11 @@ pub fn chown_tree(path: &Path, owner: (u32, u32)) {
 
 /// Owners and permissions of the state folder and the files disk's top folders.
 pub fn secure_state() {
-    let state = paths::state_dir();
+    secure_state_at(&paths::state_dir());
+}
+
+fn secure_state_at(state: &Path) {
+    let state = state.to_path_buf();
     let root = (0, 0);
     let group = (0, group_gid().unwrap_or(0));
     let svc = service_ids().unwrap_or(root);
@@ -355,7 +359,8 @@ pub fn secure_state() {
     set(&state.join("data/machines"), 0o700, machines);
     chown_tree(&state.join("data/machines"), machines);
     set(&state.join("home"), 0o711, root);
-    set(&state.join("home/home.env"), 0o640, group);
+    // The Wi-Fi's and the broker's passwords: root's alone (it hands them to tphome's service).
+    set(&state.join("home/home.env"), 0o600, root);
     set(&state.join("home/db"), 0o700, home);
     chown_tree(&state.join("home/db"), home);
     set(&state.join("home/mosquitto"), 0o700, NOBODY);
@@ -530,6 +535,23 @@ mod tests {
             .collect();
         threads.into_iter().for_each(|t| t.join().unwrap());
         assert_eq!(super::ids_of("root"), None, "root is never a service user");
+    }
+
+    #[test]
+    fn only_root_reads_the_home_settings() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("tpcloud-secure-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("home")).unwrap();
+        for f in ["tpcloud.env", "home/home.env"] {
+            std::fs::write(base.join(f), "X=1\n").unwrap();
+            std::fs::set_permissions(base.join(f), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        super::secure_state_at(&base);
+        let mode = |f: &str| std::fs::metadata(base.join(f)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode("home/home.env"), 0o600, "WIFI_PASS and MQTT_PASS");
+        assert_eq!(mode("tpcloud.env"), 0o640, "the group still reads the rest");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
