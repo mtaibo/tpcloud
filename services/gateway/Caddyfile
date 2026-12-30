@@ -31,7 +31,9 @@
 
 (protected) {
 	forward_auth {$TPCLOUD_AUTH_UPSTREAM:auth:8000} {
-		uri /auth/passkey/validate
+		# With no query of its own ("?"): Caddy would pass on the request's, and auth's log would keep
+		# what it carries (the *arr apps' access_token, share tokens). Auth reads X-Forwarded-Uri.
+		uri /auth/passkey/validate?
 		# Who's asking, for external modules (stripped from what clients send, see (tpcloud)).
 		copy_headers Set-Cookie X-TPCloud-User X-TPCloud-User-Id X-TPCloud-Admin
 		# The check itself is a plain GET: passing on a WebSocket's Upgrade made auth refuse it
