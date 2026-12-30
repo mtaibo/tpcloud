@@ -45,7 +45,9 @@ pub struct Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        Settings { cloud: read_all(&paths::env_file()), home: read_all(&paths::home_env_file()) }
+        let mut cloud = read_all(&paths::env_file());
+        secrets_into(&mut cloud);
+        Settings { cloud, home: read_all(&paths::home_env_file()) }
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -77,6 +79,51 @@ impl Settings {
         }
         self.get("TUNNEL_TOKEN").map(|t| Tunnel::Token(t.to_string()))
     }
+}
+
+/// The tunnel's token: out of tpcloud.env, which the `tpcloud` group (people on this machine) reads,
+/// and in a file only root reads (backed up with the other keys, beside the copies).
+pub fn tunnel_token_file() -> PathBuf {
+    paths::state_dir().join("keys/tunnel/token")
+}
+
+/// Puts the secrets the settings hold in their place: a token still in tpcloud.env (written by
+/// hand, or by a version before this one) moves to its file the first time root reads them.
+fn secrets_into(cloud: &mut BTreeMap<String, String>) {
+    secrets_at(cloud, &paths::env_file(), &tunnel_token_file(), unsafe { libc::geteuid() } == 0);
+}
+
+fn secrets_at(cloud: &mut BTreeMap<String, String>, env: &Path, token_file: &Path, root: bool) {
+    if root {
+        if let Some(token) = cloud.get("TUNNEL_TOKEN").filter(|t| !t.trim().is_empty()).cloned() {
+            match save_secret(token_file, token.trim()).and_then(|_| crate::envfile::set(env, "TUNNEL_TOKEN", "")) {
+                Ok(()) => println!("tpcloud: the tunnel's token is now only root's ({})", token_file.display()),
+                Err(err) => eprintln!("tpcloud: couldn't move the tunnel's token out of tpcloud.env: {err:#}"),
+            }
+        }
+    }
+    match std::fs::read_to_string(token_file) {
+        Ok(token) if !token.trim().is_empty() => {
+            cloud.insert("TUNNEL_TOKEN".into(), token.trim().to_string());
+        }
+        _ => {}
+    }
+}
+
+/// `value` in `path`, root's alone (its folder 700, the file 600), replaced whole.
+pub fn save_secret(path: &Path, value: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    let dir = path.parent().ok_or_else(|| anyhow::anyhow!("{} has no folder", path.display()))?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    let tmp = dir.join(format!(".{}.tmp", path.file_name().unwrap_or_default().to_string_lossy()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
+    f.write_all(value.as_bytes())?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 fn read_all(path: &Path) -> BTreeMap<String, String> {
@@ -422,6 +469,39 @@ pub fn mosquitto_conf() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tunnels_token_leaves_the_settings_file() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("tpcloud-secrets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (env, token) = (dir.join("tpcloud.env"), dir.join("keys/tunnel/token"));
+        std::fs::write(&env, "TPCLOUD_URL=https://x\nTUNNEL_TOKEN=eyJsecret\nCOMPOSE_PROFILES=tunnel\n").unwrap();
+        std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o640)).unwrap();
+        // Someone who isn't root reads the settings: nothing moves, and there's no token to read.
+        let mut cloud = read_all(&env);
+        secrets_at(&mut cloud, &env, &token, false);
+        assert!(!token.exists() && std::fs::read_to_string(&env).unwrap().contains("eyJsecret"));
+        // Root: it moves, and still reads as the setting it was.
+        let mut cloud = read_all(&env);
+        secrets_at(&mut cloud, &env, &token, true);
+        assert_eq!(cloud.get("TUNNEL_TOKEN").map(String::as_str), Some("eyJsecret"));
+        let text = std::fs::read_to_string(&env).unwrap();
+        assert!(!text.contains("eyJsecret") && text.contains("TUNNEL_TOKEN=\n") && text.contains("COMPOSE_PROFILES=tunnel"), "{text}");
+        assert_eq!(std::fs::metadata(&token).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(token.parent().unwrap()).unwrap().mode() & 0o777, 0o700);
+        // Read again later, from the file only.
+        let mut again = read_all(&env);
+        secrets_at(&mut again, &env, &token, true);
+        assert_eq!(again.get("TUNNEL_TOKEN").map(String::as_str), Some("eyJsecret"));
+        // Never written through a link left where the copy is made.
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("keys/tunnel/.token.tmp")).unwrap();
+        save_secret(&token, "new").unwrap();
+        assert!(!dir.join("elsewhere").exists());
+        assert_eq!(std::fs::read_to_string(&token).unwrap(), "new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn settings(pairs: &[(&str, &str)]) -> Settings {
         Settings { cloud: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), home: BTreeMap::new() }

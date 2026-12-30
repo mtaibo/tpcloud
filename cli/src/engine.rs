@@ -70,7 +70,7 @@ pub fn facts() -> Facts {
         disks: crate::platform::storage::disks().unwrap_or_default(),
         pool: storage::status_line(&env).map(|(l, _)| l),
         tailscale: tailscale_name().ok(),
-        has_token: envfile::get(&env, "TUNNEL_TOKEN").is_some_and(|t| !t.is_empty()),
+        has_token: envfile::get(&env, "TUNNEL_TOKEN").is_some_and(|t| !t.is_empty()) || std::fs::metadata(crate::services::tunnel_token_file()).is_ok_and(|m| m.len() > 0),
         needs_owner: accounts == 0,
         accounts,
     }
