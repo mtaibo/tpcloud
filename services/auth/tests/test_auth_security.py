@@ -193,6 +193,20 @@ def test_own_origins_and_native_clients_may_write(owner):
         assert c.post("/auth/account/failures/reviewed", headers=headers).status_code == 200, headers
 
 
+
+def test_a_modules_own_origin_only_uses_the_passkeys(owner):
+    """TPDot's page at https://cloud.local:8444 may ask the browser for the network's passkeys, but
+    is none of auth's own origins: no change to an account from there."""
+    import config
+
+    assert "https://cloud.local:8444" in client().get("/auth/webauthn").json()["origins"]
+    assert "https://cloud.local:8444" not in config.ORIGINS
+    user, secret = owner
+    c = sign_in(user.email, secret)
+    r = c.post("/auth/account/failures/reviewed", headers={"Origin": "https://cloud.local:8444"})
+    assert r.status_code == 403
+
+
 # ── M3: a home-route token only reads ──
 
 def test_home_token_reads_files_only(owner):

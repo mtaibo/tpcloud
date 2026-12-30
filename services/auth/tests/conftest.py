@@ -9,6 +9,7 @@ from pathlib import Path
 _tmp = tempfile.mkdtemp(prefix="tpcloud-auth-tests-")
 os.environ["TPCLOUD_URL"] = "https://cloud.test"
 os.environ["TPCLOUD_ADDRESSES"] = "https://cloud.local"
+os.environ["TPCLOUD_MODULE_ORIGINS"] = "https://cloud.local:8444"
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/tpauth.db"
 os.environ["TPCLOUD_TOTP_KEY_FILE"] = f"{_tmp}/keys/totp.key"
 os.environ.pop("TPCLOUD_GEOIP", None)

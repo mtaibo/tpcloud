@@ -122,6 +122,36 @@ pub fn addresses(s: &Settings) -> Vec<String> {
     list
 }
 
+/// Where a module at an origin of its own answers (modules::origin_sites), by how each name gets
+/// its certificate: every name of the network but the tunnel's own way in.
+#[derive(Debug, Default)]
+pub struct OwnHosts {
+    /// The local names: the host's own authority.
+    pub local: Vec<String>,
+    /// Tailscale's name: Tailscale's certificate.
+    pub tailscale: Option<String>,
+    /// The tunnel's name, for the tailnet's devices whose DNS points it here: Let's Encrypt's.
+    pub public: Option<String>,
+}
+
+impl OwnHosts {
+    pub fn all(&self) -> Vec<String> {
+        self.local.iter().chain(&self.tailscale).chain(&self.public).cloned().collect()
+    }
+
+    pub fn origins(&self, port: u16) -> Vec<String> {
+        self.all().into_iter().map(|h| format!("https://{h}:{port}")).collect()
+    }
+}
+
+pub fn own_origin_hosts(s: &Settings) -> OwnHosts {
+    let plain = |h: &String| !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    let tailscale = s.get(TAILSCALE).map(str::to_lowercase).filter(plain);
+    let public = host_of(s.get(TUNNEL_HOSTNAME).or(s.get("TPCLOUD_URL")).unwrap_or("")).to_lowercase();
+    let public = (tailscale.is_some() && s.tunnel().is_some() && public.contains('.') && !public.ends_with(".local")).then_some(public).filter(plain);
+    OwnHosts { local: local_names(s).into_iter().filter(plain).collect(), tailscale, public }
+}
+
 /// Caddy sites for the addresses beyond the main one (TPCLOUD_SITE), all serving the same
 /// TPCloud: the local names with the host's own authority, Tailscale's name with Tailscale's
 /// certificate, and the tunnel's name for the tailnet's devices (see below). Written to run/caddy-sites/ before the gateway starts.

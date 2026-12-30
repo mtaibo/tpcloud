@@ -145,7 +145,16 @@ pub struct Manifest {
     pub mcp: Option<Mcp>,
     /// Folders of its data left out of the nightly backup (caches, transcodes).
     pub backup_exclude: Vec<String>,
+    /// Served at an origin of its own, this port on the network's addresses (never through the
+    /// tunnel), instead of /<name>/ on TPCloud's: what a page there does (a passkey's signature
+    /// for one of the owner's computers) names that origin, so a script on TPCloud's origin (any
+    /// other module's page) can't do it in its place.
+    pub origin_port: Option<u16>,
 }
+
+/// The ports a module's own origin may take: none of TPCloud's (80, 443, 8080, 8081, 84xx) or the
+/// modules' services (PORTS).
+pub const ORIGIN_PORTS: std::ops::RangeInclusive<u16> = 8440..=8499;
 
 fn is_name(s: &str) -> bool {
     (2..=24).contains(&s.len())
@@ -391,6 +400,17 @@ impl Manifest {
             bail!("backup exclude {bad:?} must be a plain relative path inside the module's data");
         }
 
+        let origin_port = match v.get("origin_port") {
+            None | Some(Value::Null) => None,
+            Some(p) => match p.as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| ORIGIN_PORTS.contains(p)) {
+                Some(p) => Some(p),
+                None => bail!("origin_port is a port from {} to {}, not {p}", ORIGIN_PORTS.start(), ORIGIN_PORTS.end()),
+            },
+        };
+        if origin_port.is_some() && routes.iter().any(|r| r.lan) {
+            bail!("a module at an origin of its own has no routes for the network with no sign-in");
+        }
+
         let repo = opt_text(&v, "repo");
         if let Some(r) = &repo {
             let ok = |s: &str| !s.is_empty() && !s.starts_with(['.', '-']) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
@@ -417,6 +437,7 @@ impl Manifest {
             setup,
             mcp,
             backup_exclude,
+            origin_port,
         })
     }
 
@@ -773,6 +794,9 @@ pub fn prepare(settings: &Settings) -> Result<()> {
     let mut keys = Map::new();
     let mut mcp = Map::new();
     let tunnel_host = tunnel_host(settings);
+    let own = crate::network::own_origin_hosts(settings);
+    let mut origin_ports = std::collections::BTreeSet::new();
+    let mut sites = String::from("# Modules at origins of their own (written by the supervisor on every start)\n");
     for m in loaded() {
         let name = m.installed.name.clone();
         let user = user_of(&name);
@@ -820,7 +844,18 @@ pub fn prepare(settings: &Settings) -> Result<()> {
                 }
             }
         }
-        std::fs::write(routes_dir.join(format!("{name}.caddy")), caddy_routes(&m, tunnel_host.as_deref()))?;
+        let routes = match m.manifest.origin_port {
+            Some(port) if origin_ports.insert(port) => {
+                sites.push_str(&origin_sites(&m, port, &own));
+                to_own_origin(&m, port, &own, tunnel_host.as_deref())
+            }
+            Some(port) => {
+                eprintln!("tpcloud: module {name}: port {port} is another module's origin already, so it isn't served");
+                format!("# Module {name}: port {port} is another module's origin\nhandle /{name}/* {{\n\trespond 404\n}}\n")
+            }
+            None => caddy_routes(&m, tunnel_host.as_deref()),
+        };
+        std::fs::write(routes_dir.join(format!("{name}.caddy")), routes)?;
         if let Some(lan) = lan_routes(&m) {
             std::fs::write(lan_dir.join(format!("{name}.caddy")), lan)?;
         }
@@ -858,6 +893,7 @@ pub fn prepare(settings: &Settings) -> Result<()> {
     let _ = std::os::unix::fs::chown(&mcp_file, Some(0), Some(brain_gid));
     set_mode(&mcp_file, 0o640);
     std::fs::write(&mcp_file, Value::Object(mcp).to_string())?;
+    std::fs::write(crate::network::caddy_sites_dir().join("modules.caddy"), sites)?;
     guard_loopback(&loaded());
     Ok(())
 }
@@ -1088,6 +1124,57 @@ fn tunnel_host(settings: &Settings) -> Option<String> {
         .map(str::to_string)
         .or_else(|| settings.get("TPCLOUD_URL").and_then(|u| u.split_once("://")).map(|(_, rest)| rest.split(['/', ':']).next().unwrap_or("").to_string()))?;
     (!host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')).then_some(host)
+}
+
+/// The origins of the modules served at one of their own, for WebAuthn's related origins (their
+/// pages use the network's passkeys).
+pub fn own_origins(settings: &Settings) -> Vec<String> {
+    let own = crate::network::own_origin_hosts(settings);
+    let mut ports: Vec<u16> = loaded().iter().filter_map(|m| m.manifest.origin_port).collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports.into_iter().flat_map(|p| own.origins(p)).collect()
+}
+
+/// On TPCloud's own addresses, a module at an origin of its own is only a way there: the same
+/// path at that port, on the same name (its cookie goes there too: cookies don't mind ports).
+pub fn to_own_origin(m: &Loaded, port: u16, own: &crate::network::OwnHosts, tunnel_host: Option<&str>) -> String {
+    let name = &m.installed.name;
+    let id = name.replace('-', "_");
+    let mut out = format!("# Module {name} {}: at its own origin, port {port} (written by the supervisor on every start)\n", m.installed.version);
+    out.push_str(&format!("redir /{name} /{name}/ 308\nhandle /{name}/* {{\n\troute {{\n"));
+    if let Some(host) = tunnel_host {
+        out.push_str(&format!("\t\t@m_{id}_tunnel {{\n\t\t\thost {host}\n\t\t\tnot remote_ip {NEARBY}\n\t\t}}\n\t\trespond @m_{id}_tunnel 404\n"));
+    }
+    let hosts = own.all();
+    if !hosts.is_empty() {
+        out.push_str(&format!("\t\t@m_{id}_own host {}\n\t\tredir @m_{id}_own https://{{host}}:{port}{{uri}} 302\n", hosts.join(" ")));
+    }
+    out.push_str(&format!("\t\trespond \"{} opens at its own address, on the home network or Tailscale\" 404\n\t}}\n}}\n", m.manifest.title.replace(['"', '\\', '{', '}', '\n'], "")));
+    out
+}
+
+/// The gateway's sites for a module's own origin: the module's routes and page (as on TPCloud's
+/// origin) and what its page reads of the account; anything else goes back to TPCloud's origin.
+/// Never the tunnel's: cloudflared only delivers to the plain-HTTP site.
+pub fn origin_sites(m: &Loaded, port: u16, own: &crate::network::OwnHosts) -> String {
+    let routes = caddy_routes(m, None);
+    let block = |hosts: &[String], tls: &str| {
+        let list: Vec<String> = hosts.iter().map(|h| format!("https://{h}:{port}")).collect();
+        let body: String = routes.lines().map(|l| format!("\t{l}\n")).collect();
+        format!("\n{} {{\n\tbind 0.0.0.0\n{tls}\timport module_origin\n{body}}}\n", list.join(", "))
+    };
+    let mut out = String::new();
+    if !own.local.is_empty() {
+        out.push_str(&block(&own.local, "\ttls internal\n"));
+    }
+    if let Some(host) = &own.tailscale {
+        out.push_str(&block(std::slice::from_ref(host), ""));
+    }
+    if let Some(host) = &own.public {
+        out.push_str(&block(std::slice::from_ref(host), "\ttls {\n\t\tissuer acme {\n\t\t\tdisable_tlsalpn_challenge\n\t\t}\n\t}\n"));
+    }
+    out
 }
 
 /// The gateway's routes for a module, imported inside `(tpcloud)` so every address has them.
@@ -2081,6 +2168,35 @@ mod tests {
         // The web page last, behind the session.
         let web = &text[text.rfind("\thandle {").unwrap()..];
         assert!(web.contains("import protected") && web.contains("try_files {path} {path}/ /index.html"));
+    }
+
+    #[test]
+    fn a_module_at_its_own_origin_is_never_served_on_tpclouds() {
+        let asks = HELLO.replace("\"web\": \"web\",", "\"web\": \"web\", \"origin_port\": 8444,");
+        let m = Loaded { manifest: Manifest::parse(&asks).unwrap(), ..loaded_hello() };
+        assert_eq!(m.manifest.origin_port, Some(8444));
+        for bad in ["443", "8080", "8500", "70000", "\"8444\""] {
+            assert!(Manifest::parse(&HELLO.replace("\"web\": \"web\",", &format!("\"web\": \"web\", \"origin_port\": {bad},"))).is_err(), "{bad}");
+        }
+        let own = crate::network::OwnHosts { local: vec!["cloud.local".into(), "tpcloud.local".into()], tailscale: Some("box.tail1.ts.net".into()), public: Some("cloud.example.com".into()) };
+        // On TPCloud's origin: only the way there, and nothing through the tunnel.
+        let main = to_own_origin(&m, 8444, &own, Some("cloud.example.com"));
+        assert!(!main.contains("reverse_proxy") && !main.contains("file_server"), "{main}");
+        assert!(main.contains("host cloud.local tpcloud.local box.tail1.ts.net cloud.example.com\n"));
+        assert!(main.contains("redir @m_hello_own https://{host}:8444{uri} 302"));
+        let tunnel = main.find("respond @m_hello_tunnel 404").unwrap();
+        assert!(tunnel < main.find("redir @m_hello_own").unwrap(), "the tunnel's 404 first");
+        // Its own origin: each kind of name with its certificate, the module's routes as before.
+        let sites = origin_sites(&m, 8444, &own);
+        assert!(sites.contains("https://cloud.local:8444, https://tpcloud.local:8444 {\n\tbind 0.0.0.0\n\ttls internal\n\timport module_origin\n"));
+        assert!(sites.contains("https://box.tail1.ts.net:8444 {\n\tbind 0.0.0.0\n\timport module_origin\n"));
+        assert!(sites.contains("https://cloud.example.com:8444 {\n\tbind 0.0.0.0\n\ttls {\n\t\tissuer acme"));
+        assert_eq!(sites.matches("reverse_proxy 127.0.0.1:8500").count(), 6, "two api routes on three sites");
+        assert!(!sites.contains("_tunnel"), "never the tunnel's site");
+        assert!(sites.contains("request_header -X-TP-Session"), "the module still never hears a credential");
+        assert_eq!(own.origins(8444)[0], "https://cloud.local:8444");
+        // Its routes for the network with no sign-in would be another way in.
+        assert!(Manifest::parse(&asks.replace("\"strip\": false", "\"strip\": false, \"lan\": true")).is_err());
     }
 
     #[test]

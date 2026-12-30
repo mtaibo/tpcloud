@@ -243,6 +243,8 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
     env.insert("TPCLOUD_ADDRESSES".into(), crate::network::addresses(settings).join(","));
     let local: Vec<String> = crate::network::local_names(settings).iter().map(|n| format!("https://{n}")).collect();
     env.insert("TPCLOUD_LOCAL_ADDRESSES".into(), local.join(","));
+    // Modules' own origins, which use the network's passkeys too (WebAuthn's related origins).
+    env.insert("TPCLOUD_MODULE_ORIGINS".into(), crate::modules::own_origins(settings).join(","));
     // Only a site served with the host's own authority has a certificate for apps to pin.
     if settings.get("TPCLOUD_TLS") == Some("internal") || !crate::network::local_names(settings).is_empty() {
         env.insert("TPCLOUD_CA_CERT".into(), crate::network::published_ca().display().to_string());

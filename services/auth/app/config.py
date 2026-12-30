@@ -65,6 +65,10 @@ CA_CERT = os.environ.get("TPCLOUD_CA_CERT", "")
 # decides which origin may ask; auth accepts any of the network's own.
 ORIGINS = list(dict.fromkeys([ORIGIN] + [f"{urlsplit(a).scheme}://{urlsplit(a).netloc}" for a in ADDRESSES[1:]]))
 
+# Modules served at an origin of their own (TPDot), which ask for the network's passkeys there:
+# only for the browser's list. Auth's own sign-ins never happen at them.
+MODULE_ORIGINS = [o.strip().rstrip("/") for o in os.environ.get("TPCLOUD_MODULE_ORIGINS", "").split(",") if o.strip()]
+
 # Which of them are only reachable at home (the local site's names, whatever they look like:
 # cloud.casa is as local as tphome.local), as the `tpcloud` command knows.
 LOCAL_ADDRESSES = {a.strip().rstrip("/") for a in os.environ.get("TPCLOUD_LOCAL_ADDRESSES", "").split(",") if a.strip()}

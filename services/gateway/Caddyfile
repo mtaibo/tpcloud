@@ -85,9 +85,8 @@
 	tls internal
 }
 
-# Everything TPCloud serves, the same on every address it answers on: the main site below and the
-# ones the `tpcloud` command adds (e.g. https://<host>.local at home, beside the tunnel's).
-(tpcloud) {
+# What every site of TPCloud's does before anything else: TPCloud's own and modules' own origins.
+(front) {
 	# Only TPCloud's own processes may say who they act for (Brain reading its owner's Store).
 	request_header -X-TPCloud-Internal-Key
 	request_header -X-TPCloud-Internal-User
@@ -128,6 +127,32 @@
 
 	import security_headers
 	encode zstd gzip
+}
+
+# A module served at an origin of its own (cli/src/modules.rs, `origin_port`): with its routes (the
+# supervisor's site block), what its page reads of the account, and anything else back at TPCloud's
+# origin (signing in, the dashboard).
+(module_origin) {
+	import front
+	@account_read {
+		method GET
+		path /auth/passkey/me /auth/account/profile
+	}
+	handle @account_read {
+		header Cache-Control "no-store"
+		reverse_proxy {$TPCLOUD_AUTH_UPSTREAM:auth:8000} {
+			header_up X-Real-IP {client_ip}
+		}
+	}
+	handle {
+		redir https://{host}{uri} 302
+	}
+}
+
+# Everything TPCloud serves, the same on every address it answers on: the main site below and the
+# ones the `tpcloud` command adds (e.g. https://<host>.local at home, beside the tunnel's).
+(tpcloud) {
+	import front
 
 	handle /auth/* {
 		header Cache-Control "no-store"

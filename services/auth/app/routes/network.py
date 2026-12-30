@@ -183,7 +183,8 @@ def network_profile():
 def webauthn_related_origins():
     """WebAuthn's related origins (also at /.well-known/webauthn): the network's addresses that may
     use passkeys made for RP_ID, e.g. cloud.local using cloud.example.com's. Browsers read it from
-    the RP_ID's own host, so this one counts when RP_ID is this network's main address."""
-    from config import ORIGINS
+    the RP_ID's own host, so this one counts when RP_ID is this network's main address. Modules'
+    own origins too (their pages sign with the same passkeys)."""
+    from config import MODULE_ORIGINS, ORIGINS
 
-    return {"origins": ORIGINS}
+    return {"origins": list(dict.fromkeys(ORIGINS + MODULE_ORIGINS))}
