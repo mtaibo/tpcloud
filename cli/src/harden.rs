@@ -323,6 +323,13 @@ fn secure_state_at(state: &Path) {
     set(&state.join("tpcloud.env"), 0o640, group);
     // Old addresses' redirects and the extra sites the gateway reads: no secrets in them.
     set(&state.join("gateway-extra"), 0o755, root);
+    // And what's in it: Caddy imports those files whole, so whoever could write one would run the
+    // gateway (its certificates' keys, the modules' ports past their loopback firewall, no sign-in).
+    for entry in std::fs::read_dir(state.join("gateway-extra")).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            set(&entry.path(), 0o644, root);
+        }
+    }
     set(&state.join("logs"), 0o750, group);
     // The supervisor's state: the `tpcloud` group (people running `tpcloud status`) reads it;
     // the services reach only what's theirs by name (the gateway's sites, the CA certificate,
@@ -551,6 +558,21 @@ mod tests {
         let mode = |f: &str| std::fs::metadata(base.join(f)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode("home/home.env"), 0o600, "WIFI_PASS and MQTT_PASS");
         assert_eq!(mode("tpcloud.env"), 0o640, "the group still reads the rest");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn only_root_writes_what_the_gateway_imports() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("tpcloud-gateway-extra-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("gateway-extra")).unwrap();
+        // Copied from the old install with its owner's permissions: Caddy imports it whole.
+        let extra = base.join("gateway-extra/owner.caddy");
+        std::fs::write(&extra, "# nothing\n").unwrap();
+        std::fs::set_permissions(&extra, std::fs::Permissions::from_mode(0o666)).unwrap();
+        super::secure_state_at(&base);
+        assert_eq!(std::fs::metadata(&extra).unwrap().permissions().mode() & 0o777, 0o644);
         std::fs::remove_dir_all(&base).unwrap();
     }
 
