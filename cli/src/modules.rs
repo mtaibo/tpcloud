@@ -858,7 +858,68 @@ pub fn prepare(settings: &Settings) -> Result<()> {
     let _ = std::os::unix::fs::chown(&mcp_file, Some(0), Some(brain_gid));
     set_mode(&mcp_file, 0o640);
     std::fs::write(&mcp_file, Value::Object(mcp).to_string())?;
+    guard_loopback(&loaded());
     Ok(())
+}
+
+/// Who may connect to a module's ports. They listen on 127.0.0.1, where any program of any user
+/// could reach them: apps that trust local callers (Sonarr's and qBittorrent's "no sign-in from this
+/// machine", which the gateway needs) and the modules' own APIs, which trust the gateway's
+/// X-TPCloud-User headers. Only root, the gateway, the module's own user (on its own ports) and
+/// Brain (on the port a module answers AIs at) get through; anyone else gets a reset.
+pub fn loopback_rules(modules: &[(u32, Vec<u16>, Option<u16>)], gateway: Option<u32>, brain: Option<u32>) -> String {
+    let (start, end) = (PORTS.start, PORTS.end - 1);
+    let mut out = format!(
+        "table inet {TABLE}\ndelete table inet {TABLE}\ntable inet {TABLE} {{\n\tchain output {{\n\t\ttype filter hook output priority filter; policy accept;\n\t\toifname \"lo\" tcp dport {start}-{end} ct state new jump guard\n\t}}\n\tchain guard {{\n\t\tmeta skuid 0 accept\n"
+    );
+    if let Some(uid) = gateway {
+        out.push_str(&format!("\t\tmeta skuid {uid} accept\n"));
+    }
+    let set = |ports: &[u16]| ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+    for (uid, ports, mcp) in modules {
+        if !ports.is_empty() {
+            out.push_str(&format!("\t\ttcp dport {{ {} }} meta skuid {uid} accept\n", set(ports)));
+        }
+        if let (Some(port), Some(brain)) = (mcp, brain) {
+            out.push_str(&format!("\t\ttcp dport {port} meta skuid {brain} accept\n"));
+        }
+    }
+    out.push_str("\t\treject with tcp reset\n\t}\n}\n");
+    out
+}
+
+const TABLE: &str = "tpcloud_modules";
+
+fn nft() -> Option<PathBuf> {
+    ["/usr/sbin/nft", "/sbin/nft", "/run/current-system/sw/bin/nft", "/usr/bin/nft"].iter().map(PathBuf::from).find(|p| p.exists())
+}
+
+fn guard_loopback(list: &[Loaded]) {
+    let modules: Vec<(u32, Vec<u16>, Option<u16>)> = list
+        .iter()
+        .filter_map(|m| {
+            let (uid, _) = harden::ids_of(&user_of(&m.installed.name))?;
+            let mcp = m.manifest.mcp.as_ref().and_then(|x| m.installed.ports.get(&x.service).copied());
+            Some((uid, m.installed.ports.values().copied().collect(), mcp))
+        })
+        .collect();
+    let rules = loopback_rules(&modules, harden::user_for(harden::GATEWAY).map(|i| i.0), harden::user_for(harden::BRAIN).map(|i| i.0));
+    let Some(nft) = nft() else {
+        eprintln!("tpcloud: warning: no nft here, so any program on this machine can reach the modules' ports");
+        return;
+    };
+    let file = paths::state_dir().join("run/modules.nft");
+    let done = std::fs::write(&file, &rules).map_err(anyhow::Error::from).and_then(|_| run(Command::new(&nft).arg("-f").arg(&file), "nft"));
+    if let Err(err) = done {
+        eprintln!("tpcloud: warning: the modules' loopback firewall isn't set ({err:#}): any program on this machine can reach their ports");
+    }
+}
+
+/// Takes the modules' loopback firewall away (uninstall).
+pub fn unguard_loopback() {
+    if let Some(nft) = nft() {
+        let _ = Command::new(nft).args(["delete", "table", "inet", TABLE]).stderr(std::process::Stdio::null()).status();
+    }
 }
 
 /// What Brain needs to call a module that answers AIs.
@@ -2020,6 +2081,30 @@ mod tests {
         // The web page last, behind the session.
         let web = &text[text.rfind("\thandle {").unwrap()..];
         assert!(web.contains("import protected") && web.contains("try_files {path} {path}/ /index.html"));
+    }
+
+    #[test]
+    fn only_the_gateway_the_module_and_brain_reach_its_ports() {
+        let rules = loopback_rules(&[(990, vec![8500, 8501], None), (991, vec![8506], Some(8506))], Some(997), Some(993));
+        assert!(rules.starts_with("table inet tpcloud_modules\ndelete table inet tpcloud_modules\n"), "replaced whole, in one go");
+        assert!(rules.contains("oifname \"lo\" tcp dport 8500-8999 ct state new jump guard"));
+        let guard = &rules[rules.find("chain guard").unwrap()..];
+        let lines: Vec<&str> = guard.lines().map(str::trim).collect();
+        assert_eq!(
+            &lines[1..8],
+            [
+                "meta skuid 0 accept",
+                "meta skuid 997 accept",
+                "tcp dport { 8500, 8501 } meta skuid 990 accept",
+                "tcp dport { 8506 } meta skuid 991 accept",
+                "tcp dport 8506 meta skuid 993 accept",
+                "reject with tcp reset",
+                "}",
+            ]
+        );
+        // Without a gateway user (it fell back to root) or modules, still root only.
+        let bare = loopback_rules(&[], None, None);
+        assert!(bare.contains("meta skuid 0 accept\n\t\treject with tcp reset"));
     }
 
     #[test]

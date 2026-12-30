@@ -193,6 +193,7 @@ pub fn run() -> Result<()> {
         let _ = std::fs::remove_dir(dir);
     }
     client::forget_signins();
+    crate::modules::unguard_loopback();
     platform::accounts::remove_group_and_user(crate::harden::USER);
     for user in crate::harden::SERVICE_USERS {
         platform::accounts::remove_group_and_user(user);
