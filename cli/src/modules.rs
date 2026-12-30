@@ -1264,7 +1264,7 @@ pub fn lan_routes(m: &Loaded) -> Option<String> {
 fn no_credentials(out: &mut String, tabs: &str, id: &str) {
     out.push_str(&format!("{tabs}request_header -Set-Cookie\n{tabs}request_header -X-TP-Session\n"));
     out.push_str(&format!("{tabs}request_header Cookie \"(^|;\\s*)(__Host-)?tpcloud_[a-z_]+=[^;]*\" \"\"\n"));
-    out.push_str(&format!("{tabs}@{id}_bearer header Authorization \"Bearer *\"\n{tabs}request_header @{id}_bearer -Authorization\n"));
+    out.push_str(&format!("{tabs}@{id}_bearer header_regexp Authorization \"(?i)^\\s*bearer(\\s|$)\"\n{tabs}request_header @{id}_bearer -Authorization\n"));
 }
 
 fn guard(out: &mut String, auth: &Auth, id: &str) {
@@ -2244,7 +2244,8 @@ mod tests {
             assert!(tail.contains("request_header -Set-Cookie\n"), "{tail}");
             assert!(tail.contains("request_header -X-TP-Session\n"), "{tail}");
             assert!(tail.contains("request_header Cookie \"(^|;\\s*)(__Host-)?tpcloud_[a-z_]+=[^;]*\" \"\"\n"), "{tail}");
-            assert!(tail.contains("_bearer header Authorization \"Bearer *\"\n") && tail.contains("_bearer -Authorization\n"), "{tail}");
+            // Auth takes the scheme in any case ("bearer", "BEARER"), so the gateway strips it so too.
+            assert!(tail.contains("_bearer header_regexp Authorization \"(?i)^\\s*bearer(\\s|$)\"\n") && tail.contains("_bearer -Authorization\n"), "{tail}");
             // After the session check, which needs them.
             if let Some(at) = tail.find("import protected") {
                 assert!(at < tail.find("request_header -Set-Cookie").unwrap());
