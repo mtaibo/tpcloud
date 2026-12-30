@@ -1047,6 +1047,7 @@ pub fn caddy_routes(m: &Loaded, tunnel_host: Option<&str>) -> String {
             out.push_str(&format!("\t\t\t@m_{id}_{i}_tunnel {{\n\t\t\t\thost {host}\n\t\t\t\tnot remote_ip {NEARBY}\n\t\t\t}}\n\t\t\trespond @m_{id}_{i}_tunnel 404\n"));
         }
         guard(&mut out, &r.auth, &format!("m_{id}_{i}"));
+        no_credentials(&mut out, "\t\t\t", &format!("m_{id}_{i}"));
         if let Some(csp) = &r.csp {
             out.push_str(&format!("\t\t\theader Content-Security-Policy \"{csp}\"\n"));
         }
@@ -1097,6 +1098,7 @@ pub fn lan_routes(m: &Loaded) -> Option<String> {
         for header in ["User", "User-Id", "Admin", "Module-Key", "Internal-Key", "Internal-User"] {
             out.push_str(&format!("\t\trequest_header -X-TPCloud-{header}\n"));
         }
+        no_credentials(&mut out, "\t\t", &id);
         if let Some(csp) = r.lan_csp.as_ref().or(r.csp.as_ref()) {
             out.push_str(&format!("\t\theader Content-Security-Policy \"{csp}\"\n"));
         }
@@ -1105,6 +1107,16 @@ pub fn lan_routes(m: &Loaded) -> Option<String> {
         out.push_str(&format!("\t\treverse_proxy 127.0.0.1:{port}\n\t}}\n}}\n"));
     }
     (!out.is_empty()).then(|| format!("# Module {name} {} (written by the supervisor on every start)\n{out}", m.installed.version))
+}
+
+/// What proves who someone is to TPCloud never reaches a module (an app like Jellyfin or qBittorrent
+/// would get every user's session): the session cookie (its own cookies stay), a native client's
+/// bearer token, and the renewed cookie `forward_auth` copies onto the request. The module hears who
+/// it is from the X-TPCloud-User headers instead.
+fn no_credentials(out: &mut String, tabs: &str, id: &str) {
+    out.push_str(&format!("{tabs}request_header -Set-Cookie\n{tabs}request_header -X-TP-Session\n"));
+    out.push_str(&format!("{tabs}request_header Cookie \"(^|;\\s*)(__Host-)?tpcloud_[a-z_]+=[^;]*\" \"\"\n"));
+    out.push_str(&format!("{tabs}@{id}_bearer header Authorization \"Bearer *\"\n{tabs}request_header @{id}_bearer -Authorization\n"));
 }
 
 fn guard(out: &mut String, auth: &Auth, id: &str) {
@@ -2008,6 +2020,36 @@ mod tests {
         // The web page last, behind the session.
         let web = &text[text.rfind("\thandle {").unwrap()..];
         assert!(web.contains("import protected") && web.contains("try_files {path} {path}/ /index.html"));
+    }
+
+    #[test]
+    fn no_module_hears_a_tpcloud_credential() {
+        let m = loaded_hello();
+        let text = caddy_routes(&m, Some("cloud.example.com"));
+        let mut lan = loaded_hello();
+        lan.manifest.routes[1].lan = true;
+        let lan_text = lan_routes(&lan).unwrap();
+        // Every route that reaches a module's process, whatever its sign-in: the session cookie, a
+        // bearer token and the renewed cookie are gone before it (checked against a real Caddy in the
+        // audit's log: `SID=` and Jellyfin's `MediaBrowser` Authorization stay).
+        let before_proxy = |t: &'static str| -> Vec<&'static str> {
+            let parts: Vec<&str> = t.split("reverse_proxy 127.0.0.1:").collect();
+            parts[..parts.len() - 1].to_vec()
+        };
+        let (text, lan_text): (&'static str, &'static str) = (Box::leak(text.into_boxed_str()), Box::leak(lan_text.into_boxed_str()));
+        let blocks: Vec<&str> = before_proxy(text).into_iter().chain(before_proxy(lan_text)).collect();
+        for block in &blocks {
+            let tail = &block[block.rfind("route {").unwrap()..];
+            assert!(tail.contains("request_header -Set-Cookie\n"), "{tail}");
+            assert!(tail.contains("request_header -X-TP-Session\n"), "{tail}");
+            assert!(tail.contains("request_header Cookie \"(^|;\\s*)(__Host-)?tpcloud_[a-z_]+=[^;]*\" \"\"\n"), "{tail}");
+            assert!(tail.contains("_bearer header Authorization \"Bearer *\"\n") && tail.contains("_bearer -Authorization\n"), "{tail}");
+            // After the session check, which needs them.
+            if let Some(at) = tail.find("import protected") {
+                assert!(at < tail.find("request_header -Set-Cookie").unwrap());
+            }
+        }
+        assert_eq!(blocks.len(), 4, "three routes and the network one");
     }
 
     #[test]
