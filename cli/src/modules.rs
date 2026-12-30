@@ -26,7 +26,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -162,6 +162,23 @@ fn is_rel_path(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./ ".contains(c))
 }
 
+/// Store's own folders on the files disk: everyone's files, shared ones and photos.
+const STORE_ROOTS: [&str; 3] = ["users", "shared", "photos"];
+
+/// `{files}/media`, `{data}/files` or `/srv/media`: a plain path, never onto Store's folders or out
+/// of where it says (root gives that folder to the module's user on every start).
+fn storage_default_ok(d: &str) -> bool {
+    if let Some(rest) = d.strip_prefix("{files}/") {
+        is_rel_path(rest) && rest.split('/').next().is_some_and(|top| !STORE_ROOTS.contains(&top) && !top.starts_with('.'))
+    } else if let Some(rest) = d.strip_prefix("{data}/") {
+        is_rel_path(rest)
+    } else if let Some(rest) = d.strip_prefix('/') {
+        is_rel_path(rest)
+    } else {
+        false
+    }
+}
+
 fn is_route_path(s: &str) -> bool {
     s.starts_with('/') && s.len() > 1 && !s.ends_with('/') && s[1..].split('/').all(|p| !p.is_empty() && p != "." && p != "..") && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
 }
@@ -281,8 +298,11 @@ impl Manifest {
             if let Some(bad) = st.dirs.iter().find(|d| !is_rel_path(d)) {
                 bail!("storage {}: folder {bad:?} must be a plain relative path", st.name);
             }
-            if !st.default.starts_with("{files}/") && !st.default.starts_with("{data}/") && !st.default.starts_with('/') {
-                bail!("storage {}: default starts with {{files}}/, {{data}}/ or /", st.name);
+            if !storage_default_ok(&st.default) {
+                bail!(
+                    "storage {}: default is {{files}}/<folder> (not Store's users, shared or photos), {{data}}/<folder> or an absolute path, with no . or ..",
+                    st.name
+                );
             }
             storage.push(st);
         }
@@ -765,10 +785,19 @@ pub fn prepare(settings: &Settings) -> Result<()> {
         std::fs::create_dir_all(&data)?;
         set_mode(&data, 0o700);
         harden::chown_tree(&data, ids);
+        let places = Places::here(settings.get("EXTERNAL_DISK_PATH").map(str::to_string), &name);
         for st in &m.manifest.storage {
             let Some(path) = m.installed.storage.get(&st.name).map(PathBuf::from) else { continue };
-            if !harden::dedicated(&path) {
-                eprintln!("tpcloud: module {name}: storage {} is {}, not a folder of its own; left alone", st.name, path.display());
+            // What it says and where that really is (a link on the way could lead anywhere).
+            let checked = storage_allowed(&path, &name, &places)
+                .and_then(|_| resolved(&path))
+                .and_then(|real| storage_allowed(&real, &name, &places))
+                .and_then(|_| match path.symlink_metadata() {
+                    Ok(meta) if meta.file_type().is_symlink() => bail!("{} is a link", path.display()),
+                    _ => Ok(()),
+                });
+            if let Err(err) = checked {
+                eprintln!("tpcloud: module {name}: storage {} left alone: {err:#}", st.name);
                 continue;
             }
             // Backed up: readable (755, and the apps write 644/755), so a mirror of the files disk
@@ -778,17 +807,16 @@ pub fn prepare(settings: &Settings) -> Result<()> {
             let mode = if st.backup { 0o755 } else { 0o750 };
             std::fs::create_dir_all(&path)?;
             harden::chown_tree_once(&path, owner, &[]);
-            set_mode(&path, mode);
+            // On the folder itself, never through a link put there meanwhile.
+            let top = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(&path);
+            if let Err(err) = top.and_then(|f| f.set_permissions(std::fs::Permissions::from_mode(mode))) {
+                eprintln!("tpcloud: module {name}: storage {}: {err}", st.name);
+            }
             // Every folder on the way is the module's too (not their contents: a library can be
             // big, and the module owns what it writes there).
             for dir in &st.dirs {
-                let sub = path.join(dir);
-                std::fs::create_dir_all(&sub)?;
-                let mut at = sub.clone();
-                while at != path && at.starts_with(&path) {
-                    let _ = std::os::unix::fs::lchown(&at, Some(owner.0), Some(owner.1));
-                    set_mode(&at, mode);
-                    at.pop();
+                if let Err(err) = own_dirs_under(&path, dir, owner, mode) {
+                    eprintln!("tpcloud: module {name}: storage {}, folder {dir}: {err}", st.name);
                 }
             }
         }
@@ -875,6 +903,119 @@ fn set_mode(path: &Path, mode: u32) {
             eprintln!("tpcloud: couldn't set {:o} on {}: {err}", mode, path.display());
         }
     }
+}
+
+/// What a module's storage must stay clear of.
+pub struct Places {
+    pub state: PathBuf,
+    pub app: PathBuf,
+    pub files: PathBuf,
+    pub backup: Option<PathBuf>,
+    /// Other modules' storage.
+    pub others: Vec<PathBuf>,
+}
+
+impl Places {
+    fn here(settings_files: Option<String>, skip: &str) -> Places {
+        let files = settings_files.filter(|f| !f.is_empty()).unwrap_or_else(|| "/mnt/external".into());
+        Places {
+            state: paths::state_dir(),
+            app: paths::app_dir(),
+            files: PathBuf::from(files),
+            backup: crate::backup::dir(),
+            // The second copy of the backups, like the backups themselves.
+            others: installed()
+                .into_iter()
+                .filter(|i| i.name != skip)
+                .flat_map(|i| i.storage.into_values().map(PathBuf::from))
+                .chain(crate::backup::copy_dir())
+                .collect(),
+        }
+    }
+}
+
+/// Whether root may give `path` to module `name`'s user: a plain absolute folder of its own, inside
+/// its data or out of everything TPCloud keeps (its state, its program, the backups, Store's folders
+/// on the files disk, other modules' storage), and holding none of those.
+fn storage_allowed(path: &Path, name: &str, p: &Places) -> Result<()> {
+    use std::path::Component;
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        bail!("{} isn't a plain absolute path", path.display());
+    }
+    if !harden::dedicated(path) {
+        bail!("{} is a system folder", path.display());
+    }
+    let overlap = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+    if path.starts_with(p.state.join("modules").join(name)) {
+        return Ok(());
+    }
+    for (what, place) in [("TPCloud's state", Some(&p.state)), ("TPCloud's program", Some(&p.app)), ("the backups", p.backup.as_ref())] {
+        if let Some(place) = place {
+            if overlap(path, place) {
+                bail!("{} would take {what} ({})", path.display(), place.display());
+            }
+        }
+    }
+    if p.files.starts_with(path) {
+        bail!("{} would take the whole files disk", path.display());
+    }
+    if let Ok(rel) = path.strip_prefix(&p.files) {
+        let top = rel.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
+        if STORE_ROOTS.contains(&top.as_str()) || top.starts_with('.') {
+            bail!("{} is Store's", path.display());
+        }
+    }
+    if let Some(other) = p.others.iter().find(|o| overlap(path, o)) {
+        bail!("{} overlaps another module's storage ({})", path.display(), other.display());
+    }
+    Ok(())
+}
+
+/// The real place `path` stands for: its nearest existing folder with every link resolved, and
+/// the rest of it as written.
+fn resolved(path: &Path) -> Result<PathBuf> {
+    let mut existing = path.to_path_buf();
+    let mut rest = Vec::new();
+    while existing.symlink_metadata().is_err() {
+        rest.push(existing.file_name().context("no folder of it exists")?.to_owned());
+        existing.pop();
+    }
+    let mut real = std::fs::canonicalize(&existing)?;
+    real.extend(rest.iter().rev());
+    Ok(real)
+}
+
+/// `dirs` inside a storage folder, made and given to the module (owner and mode), every step opened
+/// without following links: the module owns that folder and could swap a step for a link to
+/// anywhere, which root would then chmod and chown.
+fn own_dirs_under(root: &Path, rel: &str, owner: (u32, u32), mode: u32) -> std::io::Result<()> {
+    use std::ffi::CString;
+    let c_root = CString::new(root.as_os_str().as_encoded_bytes()).map_err(|_| std::io::Error::other("NUL in path"))?;
+    let mut fd = unsafe { libc::open(c_root.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let result = (|| {
+        for step in rel.split('/') {
+            let c = CString::new(step).map_err(|_| std::io::Error::other("NUL in path"))?;
+            if unsafe { libc::mkdirat(fd, c.as_ptr(), mode as libc::mode_t) } != 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(err);
+                }
+            }
+            let next = harden::open_nofollow_under(fd, step, true)?;
+            unsafe { libc::close(fd) };
+            fd = next;
+            unsafe {
+                libc::fchown(fd, owner.0, owner.1);
+                libc::fchmod(fd, mode as libc::mode_t);
+            }
+        }
+        Ok(())
+    })();
+    unsafe { libc::close(fd) };
+    result
 }
 
 /// The address the tunnel brings requests for, when there's a tunnel: routes kept off it answer
@@ -1367,12 +1508,14 @@ fn install_staged(source: &Source, text: &str, staging: &Path, updating: bool) -
         }
     }
     let files = envfile::get(&paths::env_file(), "EXTERNAL_DISK_PATH").filter(|f| !f.is_empty()).unwrap_or_else(|| "/mnt/external".into());
+    let places = Places::here(Some(files.clone()), &name);
     for st in &manifest.storage {
         if !entry.storage.contains_key(&st.name) {
             let path = st
                 .default
                 .replace("{files}", files.trim_end_matches('/'))
                 .replace("{data}", &data_dir(&name).display().to_string());
+            storage_allowed(Path::new(&path), &name, &places).with_context(|| format!("storage {}", st.name))?;
             entry.storage.insert(st.name.clone(), path);
         }
     }
@@ -1690,6 +1833,75 @@ mod tests {
             key: "k".into(),
         };
         Loaded { installed, manifest }
+    }
+
+    #[test]
+    fn storage_stays_in_a_folder_of_its_own() {
+        let with = |d: &str| Manifest::parse(&HELLO.replace(r#""storage": [{"name": "files", "dirs": ["in", "out/done"]}]"#, &format!(r#""storage": [{{"name": "files", "default": "{d}"}}]"#)));
+        // Out of the files disk, onto Store's own folders, or anything but a plain path: root gives
+        // what's there to the module's user on every start.
+        for bad in [
+            "{files}/../../etc", "{files}/..", "{files}/media/../../etc", "{files}/users", "{files}/users/a@b.c", "{files}/shared",
+            "{files}/photos/x", "{files}/", "{files}/.trash", "{files}/a//b", "{data}/../auth", "{data}/..", "/var/lib/../../etc",
+            "/srv/./media", "/srv/media/..", "/", "relative/path", "{files}/a\nb",
+        ] {
+            assert!(with(bad).is_err(), "{bad:?} was accepted");
+        }
+        for good in ["{files}/media", "{files}/media-cache/x", "{data}/files", "/srv/media"] {
+            assert!(with(good).is_ok(), "{good:?} was refused");
+        }
+    }
+
+    #[test]
+    fn storage_is_checked_again_before_root_owns_it() {
+        let places = |files: &str, backup: Option<&str>, others: &[&str]| Places {
+            state: "/var/lib/tpcloud".into(),
+            app: "/opt/tpcloud".into(),
+            files: files.into(),
+            backup: backup.map(PathBuf::from),
+            others: others.iter().map(PathBuf::from).collect(),
+        };
+        let here = places("/mnt/files", None, &["/mnt/files/media"]);
+        let ok = |p: &str| storage_allowed(Path::new(p), "hello", &here).is_ok();
+        // What an old registry, or a manifest from before the check, could still hold.
+        for bad in [
+            "/etc", "/", "/mnt", "/mnt/files", "/mnt/files/users", "/mnt/files/users/a@b.c", "/mnt/files/shared/x", "/mnt/files/photos",
+            "/mnt/files/../../etc", "/mnt/files/media", "/mnt/files/media/movies", "/var/lib/tpcloud", "/var/lib/tpcloud/data/auth",
+            "/var/lib/tpcloud/modules/other/files", "/opt/tpcloud/runtime", "/var", "relative",
+        ] {
+            assert!(!ok(bad), "{bad} was accepted");
+        }
+        // A folder that holds the files disk, or TPCloud's own, would take them along.
+        assert!(storage_allowed(Path::new("/srv"), "hello", &places("/srv/files", None, &[])).is_err());
+        assert!(storage_allowed(Path::new("/srv/backups/x"), "hello", &places("/mnt/files", Some("/srv/backups"), &[])).is_err());
+        assert!(storage_allowed(Path::new("/srv"), "hello", &places("/mnt/files", Some("/srv/backups"), &[])).is_err());
+        for good in ["/mnt/files/hello", "/mnt/files/media-cache", "/srv/hello", "/var/lib/tpcloud/modules/hello/files"] {
+            assert!(ok(good), "{good} was refused");
+        }
+    }
+
+    #[test]
+    fn storage_folders_never_follow_a_link() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = std::env::temp_dir().join(format!("tpcloud-own-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (root, outside) = (tmp.join("storage"), tmp.join("outside"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let me = (unsafe { libc::getuid() }, unsafe { libc::getgid() });
+        own_dirs_under(&root, "library/movies", me, 0o755).unwrap();
+        assert!(root.join("library/movies").is_dir());
+        assert_eq!(std::fs::metadata(root.join("library/movies")).unwrap().mode() & 0o777, 0o755);
+        // The module swaps a step for a link to somewhere else: nothing is made, owned or opened there.
+        std::os::unix::fs::symlink(&outside, root.join("downloads")).unwrap();
+        assert!(own_dirs_under(&root, "downloads/incomplete", me, 0o755).is_err());
+        assert!(!outside.join("incomplete").exists());
+        assert_eq!(std::fs::metadata(&outside).unwrap().mode() & 0o777, 0o700);
+        std::os::unix::fs::symlink(&outside, root.join("library/series")).unwrap();
+        assert!(own_dirs_under(&root, "library/series", me, 0o755).is_err());
+        assert_eq!(std::fs::metadata(&outside).unwrap().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]
