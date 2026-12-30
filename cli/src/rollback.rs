@@ -295,16 +295,8 @@ impl Kept {
         let state = paths::state_dir();
         let pairs: Vec<(PathBuf, PathBuf)> = list.iter().map(|rel| (self.dir.join("databases").join(rel), state.join(rel))).collect();
         for (from, to) in changed_databases(&pairs)? {
-            let parent = to.parent().context("a database without a folder")?;
-            // Its folder is a service's: never through a link it may have left there.
-            if parent.exists() && parent.canonicalize()? != parent {
-                bail!("{} isn't where it was", parent.display());
-            }
-            std::fs::create_dir_all(parent)?;
-            for side in ["-wal", "-shm", "-journal"] {
-                let _ = std::fs::remove_file(format!("{}{side}", to.display()));
-            }
-            replace(&from, &to)?;
+            let rel = to.strip_prefix(&state).context("a database out of the state")?;
+            replace_under(&state, rel, &from)?;
             println!("  {} {}", ui::dim("back"), to.display());
         }
         Ok(())
@@ -395,7 +387,58 @@ print(json.dumps(out))
     Ok(list.as_array().into_iter().flatten().filter_map(|i| pairs.get(i.as_u64()? as usize).cloned()).collect())
 }
 
-/// `to` replaced whole by a copy of `from`, with its permissions and owner.
+/// `base/rel` replaced whole by a copy of `from`, keeping the owner and mode of the one it replaces.
+/// Its folders are a service's, which could have put a link to anywhere in them (and root would
+/// write there, e.g. a database with a line of its choosing in /etc/cron.d): each step is opened
+/// without following links, and the copy is made beside it with O_EXCL.
+fn replace_under(base: &Path, rel: &Path, from: &Path) -> Result<()> {
+    use std::ffi::{CString, OsStr};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let c = |s: &OsStr| CString::new(s.as_bytes()).context("a NUL in a path");
+    let fail = |what: &str| -> anyhow::Error { anyhow::Error::new(std::io::Error::last_os_error()).context(format!("{what} {}", rel.display())) };
+    let name = rel.file_name().context("a database without a name")?;
+    let top = unsafe { libc::open(c(base.as_os_str())?.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if top < 0 {
+        return Err(fail("opening the state for"));
+    }
+    let mut dir = unsafe { OwnedFd::from_raw_fd(top) };
+    for step in rel.parent().map(Path::components).into_iter().flatten() {
+        let step = step.as_os_str();
+        unsafe { libc::mkdirat(dir.as_raw_fd(), c(step)?.as_ptr(), 0o700) };
+        let next = crate::harden::open_nofollow_under(dir.as_raw_fd(), step.to_str().context("a strange folder name")?, true)
+            .with_context(|| format!("{} isn't where it was", rel.display()))?;
+        dir = unsafe { OwnedFd::from_raw_fd(next) };
+    }
+    let mut side_name = name.to_os_string();
+    for side in ["-wal", "-shm", "-journal"] {
+        side_name.push(side);
+        unsafe { libc::unlinkat(dir.as_raw_fd(), c(&side_name)?.as_ptr(), 0) };
+        side_name = name.to_os_string();
+    }
+    let tmp = c(OsStr::new(&format!(".{}.back", name.to_string_lossy())))?;
+    unsafe { libc::unlinkat(dir.as_raw_fd(), tmp.as_ptr(), 0) };
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), tmp.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600) };
+    if fd < 0 {
+        return Err(fail("putting back"));
+    }
+    let mut out = unsafe { std::fs::File::from_raw_fd(fd) };
+    std::io::copy(&mut std::fs::File::open(from)?, &mut out).with_context(|| format!("putting {} back", rel.display()))?;
+    let mut old: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatat(dir.as_raw_fd(), c(name)?.as_ptr(), &mut old, libc::AT_SYMLINK_NOFOLLOW) } == 0 && (old.st_mode & libc::S_IFMT) == libc::S_IFREG {
+        unsafe {
+            libc::fchown(out.as_raw_fd(), old.st_uid, old.st_gid);
+            libc::fchmod(out.as_raw_fd(), old.st_mode & 0o7777);
+        }
+    }
+    out.sync_all()?;
+    if unsafe { libc::renameat(dir.as_raw_fd(), tmp.as_ptr(), dir.as_raw_fd(), c(name)?.as_ptr()) } != 0 {
+        return Err(fail("putting back"));
+    }
+    Ok(())
+}
+
+/// `to` replaced whole by a copy of `from`, with its permissions and owner (only in root's folders).
 fn replace(from: &Path, to: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     let tmp = to.with_file_name(format!(".{}.back", to.file_name().unwrap_or_default().to_string_lossy()));
@@ -442,6 +485,42 @@ mod tests {
         assert_eq!(fallen(&well, &after(995, true), 1000), ["auth"], "just started again: not steady yet");
         assert_eq!(fallen(&well, &after(900, false), 1000), ["auth"]);
         assert_eq!(fallen(&well, &now(false, vec![]), 1000), ["tpcloud"], "it didn't start at all");
+    }
+
+    #[test]
+    fn a_database_goes_back_only_where_it_was() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("tpcloud-back-under-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (state, outside) = (dir.join("state"), dir.join("outside"));
+        std::fs::create_dir_all(state.join("modules/media/sonarr")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(dir.join("kept"), "old").unwrap();
+        let db = state.join("modules/media/sonarr/sonarr.db");
+        std::fs::write(&db, "new, longer").unwrap();
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::fs::write(state.join("modules/media/sonarr/sonarr.db-wal"), "wal").unwrap();
+        replace_under(&state, Path::new("modules/media/sonarr/sonarr.db"), &dir.join("kept")).unwrap();
+        assert_eq!(std::fs::read_to_string(&db).unwrap(), "old");
+        assert_eq!(std::fs::metadata(&db).unwrap().mode() & 0o777, 0o640, "its mode stays");
+        assert!(!state.join("modules/media/sonarr/sonarr.db-wal").exists());
+        assert_eq!(std::fs::read_dir(state.join("modules/media/sonarr")).unwrap().count(), 1, "nothing left over");
+
+        // The module swapped its folder for a link (to /etc/cron.d, say): nothing is written there.
+        std::fs::rename(state.join("modules/media/sonarr"), state.join("modules/media/away")).unwrap();
+        std::os::unix::fs::symlink(&outside, state.join("modules/media/sonarr")).unwrap();
+        assert!(replace_under(&state, Path::new("modules/media/sonarr/sonarr.db"), &dir.join("kept")).is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        // A link where the copy is made, or as the database itself, is replaced, never written through.
+        std::fs::remove_file(state.join("modules/media/sonarr")).unwrap();
+        std::fs::rename(state.join("modules/media/away"), state.join("modules/media/sonarr")).unwrap();
+        std::os::unix::fs::symlink(outside.join("x"), state.join("modules/media/sonarr/.sonarr.db.back")).unwrap();
+        std::fs::remove_file(&db).unwrap();
+        std::os::unix::fs::symlink(outside.join("y"), &db).unwrap();
+        replace_under(&state, Path::new("modules/media/sonarr/sonarr.db"), &dir.join("kept")).unwrap();
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        assert!(!std::fs::symlink_metadata(&db).unwrap().file_type().is_symlink());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
