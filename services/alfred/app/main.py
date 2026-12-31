@@ -3,16 +3,21 @@
 Only the owner's Telegram account is answered; anything else is dropped without a reply. Until the
 owner's id is set (ALFRED_OWNER_ID), the bot answers nobody and only logs who wrote, so the owner
 can read their own id from the log. Messages are handled one at a time, in order; the photos of one
-album arrive as several messages and are handled together."""
+album arrive as several messages and are handled together. Scheduled jobs (scheduler.py) wait in
+the same line as messages, so Claude never writes two things at once."""
 
 import asyncio
 import logging
 import signal
 import time
 from collections import deque
+from datetime import datetime
+from logging.handlers import RotatingFileHandler
 
-from . import config, media
+from . import config, media, scheduler
 from .agent import Agent
+from .brain import Brain, BrainError
+from .persona import TZ
 from .telegram import MAX_DOWNLOAD, Telegram, TelegramError
 
 log = logging.getLogger("alfred")
@@ -20,6 +25,8 @@ log = logging.getLogger("alfred")
 TYPING_EVERY = 4.5
 ALBUM_WAIT = 1.5  # an album's photos arrive as separate messages within a moment
 LONG_AUDIO = 45  # seconds; whisper on the Pi takes about twice as long as the audio
+TICK = 30  # seconds between looks at the schedule
+EVENTS_EVERY = 5 * 60  # seconds between reads of today's calendar
 HELP = (
     "Soy Alfred. Escríbeme lo que necesites: texto, fotos, PDFs, documentos o audios.\n\n"
     "/nueva empieza una conversación nueva\n"
@@ -44,10 +51,17 @@ def owner_message(update: dict, owner_id: int | None) -> dict | None:
 
 
 class Alfred:
-    def __init__(self, cfg: config.Config, telegram: Telegram, agent: Agent):
+    def __init__(self, cfg: config.Config, telegram: Telegram, agent: Agent, brain: Brain | None = None,
+                 jobs: list[scheduler.Job] | None = None):
         self.cfg = cfg
         self.tg = telegram
         self.agent = agent
+        self.brain = brain
+        self.jobs = scheduler.JOBS if jobs is None else jobs
+        self.state = scheduler.State(cfg.data_dir)
+        self.queued: set[str] = set()
+        self.events: list = []
+        self.events_read = (None, 0.0)  # (day, when)
         self.inbox: asyncio.Queue[dict] = asyncio.Queue()
         self.later: deque[dict] = deque()
         self.started = time.time()
@@ -81,11 +95,66 @@ class Alfred:
     async def work(self) -> None:
         while True:
             batch = await self.next_batch()
+            if "job" in batch[0]:
+                await self.run_job(batch[0]["job"])
+                continue
             try:
                 await self.handle(batch)
             except Exception:
                 log.exception("couldn't handle a message")
                 await self._say(batch[0]["chat"]["id"], "Algo se ha roto por dentro y no he podido responderte. Prueba otra vez en un momento.")
+
+    # What Alfred says without being asked
+
+    async def schedule(self) -> None:
+        if self.cfg.owner_id is None:
+            log.warning("no scheduled messages: ALFRED_OWNER_ID isn't set")
+            return
+        while True:
+            try:
+                await self.tick(datetime.now(TZ))
+            except Exception:
+                log.exception("the scheduler's tick failed")
+            await asyncio.sleep(TICK)
+
+    async def tick(self, now: datetime) -> None:
+        for job in scheduler.due_jobs(self.jobs, self.state, now):
+            if job.name not in self.queued:
+                self.queued.add(job.name)
+                log.info("scheduled job due: %s", job.name)
+                await self.inbox.put({"job": job})
+        for event in scheduler.due_reminders(await self._today(now), self.state, now):
+            log.info("reminder: %s", event.id)
+            self.state.remind(scheduler.reminder_key(event), now.date())
+            await self._say(self.cfg.owner_id, scheduler.reminder_text(event, now))
+
+    async def _today(self, now: datetime) -> list:
+        """Today's events from the brain, read again every few minutes."""
+        day, read = self.events_read
+        if self.brain and (day != now.date() or time.time() - read >= EVENTS_EVERY):
+            try:
+                self.events = await self.brain.calendar(now.date())
+            except BrainError as e:
+                log.warning("couldn't read the calendar: %s", e)
+            self.events_read = (now.date(), time.time())  # on failure too: try again in a while
+        return self.events
+
+    async def run_job(self, job: scheduler.Job) -> None:
+        self.queued.discard(job.name)
+        day = datetime.now(TZ).date()
+        chat = self.cfg.owner_id
+        try:
+            answer = await self._with_typing(chat, self.agent.ask(scheduler.job_prompt(job), kind=f"job:{job.name}"))
+        except Exception:
+            log.exception("scheduled job failed: %s", job.name)
+            self.state.tried(job.name, day, done=False)
+            return
+        text = answer.text.strip()
+        if text and text.strip(" .*`") != scheduler.NOTHING:
+            await self._say(chat, text)
+        else:
+            log.info("scheduled job %s: nothing to send", job.name)
+        self.state.tried(job.name, day, done=True)
 
     async def handle(self, batch: list[dict] | dict) -> None:
         batch = batch if isinstance(batch, list) else [batch]
@@ -157,9 +226,11 @@ async def run() -> None:
     cfg = config.load()
     if not (cfg.brain_url and cfg.brain_token):
         log.warning("BRAIN_MCP_URL or BRAIN_TOKEN missing: Alfred runs without the brain")
+    log_to_file(cfg)
     tg = Telegram(cfg.telegram_token)
     agent = Agent(cfg)
-    alfred = Alfred(cfg, tg, agent)
+    brain = Brain(cfg.brain_url, cfg.brain_token) if cfg.brain_url and cfg.brain_token else None
+    alfred = Alfred(cfg, tg, agent, brain)
     me = await tg.call("getMe")
     log.info("Alfred is up as @%s (owner %s)", me.get("username"), cfg.owner_id or "not set")
 
@@ -167,12 +238,22 @@ async def run() -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    tasks = [asyncio.create_task(alfred.poll()), asyncio.create_task(alfred.work())]
+    tasks = [asyncio.create_task(alfred.poll()), asyncio.create_task(alfred.work()), asyncio.create_task(alfred.schedule())]
     await stop.wait()
     for t in tasks:
         t.cancel()
     await agent.close()
     await tg.close()
+    if brain:
+        await brain.close()
+
+
+def log_to_file(cfg: config.Config) -> None:
+    """Also into the data folder: the owner's account may not be able to read the system journal."""
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(cfg.data_dir / "alfred.log", maxBytes=1_000_000, backupCount=3)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.getLogger().addHandler(handler)
 
 
 def main() -> None:

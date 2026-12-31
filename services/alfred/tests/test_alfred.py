@@ -259,3 +259,115 @@ def test_an_album_is_one_message(tmp_path):
 
     album, other = asyncio.run(go())
     assert [m["i"] for m in album] == [0, 1, 2] and other == [{"text": "otro"}]
+
+
+# Scheduled messages
+
+from app import brain, scheduler  # noqa: E402
+
+CALENDAR = """# Calendar 2027-01-04
+Calendars: Personal (`me/calendars/personal.md`), Rutina (`me/calendars/rutina.md`)
+
+## Mon 2027-01-04
+- all day · **Cumple de Ana** · social · Personal · `e_a1@2027-01-04`
+- 10:00–12:00 · **Gimnasio · Push** · gym · Rutina · checkpoint · repeats · `e_gym@2027-01-04`
+- 17:00–17:30 · **Dentista** · medical · Personal · at Clínica Sol · `e_dent`
+- 18:00–19:00 · **Llamar al banco** · reminder · Personal · `e_bank`
+- Due: Something (`tasks/x.md`)
+"""
+
+
+def at(h, m, day=4):
+    return datetime(2027, 1, day, h, m, tzinfo=persona.TZ)
+
+
+def test_the_calendar_text_becomes_events():
+    events = brain.parse_calendar(CALENDAR)
+    assert [e.id for e in events] == ["e_a1@2027-01-04", "e_gym@2027-01-04", "e_dent", "e_bank"]
+    allday, gym, dent, bank = events
+    assert allday.start is None and gym.checkpoint and gym.calendar == "Rutina"
+    assert dent.location == "Clínica Sol" and dent.kind == "medical" and str(dent.start) == "17:00:00"
+    assert bank.title == "Llamar al banco" and not bank.checkpoint
+
+
+def test_jobs_run_at_their_time_late_within_grace_and_once(tmp_path):
+    state = scheduler.State(tmp_path)
+    job = scheduler.Job("morning summary", "07:30", "x", grace=180)
+    assert scheduler.due_jobs([job], state, at(7, 29)) == []
+    assert scheduler.due_jobs([job], state, at(9, 0)) == [job]  # the Pi was off at 07:30
+    assert scheduler.due_jobs([job], state, at(10, 31)) == []  # too late to make sense
+    state.tried(job.name, at(9, 0).date(), done=True)
+    assert scheduler.due_jobs([job], scheduler.State(tmp_path), at(9, 1)) == []  # survives a restart
+    assert scheduler.due_jobs([job], state, at(7, 31, day=5)) == [job]
+
+
+def test_a_failed_job_is_retried_a_few_times(tmp_path):
+    state = scheduler.State(tmp_path)
+    day = at(7, 30).date()
+    for n in range(scheduler.TRIES):
+        assert state.should_run("j", day, now=1000 + n * 400)
+        state.tried("j", day, done=False, now=1000 + n * 400)
+        assert not state.should_run("j", day, now=1000 + n * 400 + 10)  # waits before trying again
+    assert not state.should_run("j", day, now=99999)
+
+
+def test_jobs_keep_to_their_days(tmp_path):
+    job = scheduler.Job("j", "09:55", "x", days=frozenset({5}))  # Saturdays
+    assert job.due(at(9, 56)) is None  # Monday
+    assert job.due(at(9, 56, day=9)) is not None
+
+
+def test_reminders_come_with_their_warning_and_only_once(tmp_path):
+    state = scheduler.State(tmp_path)
+    events = brain.parse_calendar(CALENDAR)
+    assert scheduler.due_reminders(events, state, at(10, 0)) == []  # the routine isn't a reminder
+    dent = scheduler.due_reminders(events, state, at(16, 16))
+    assert [e.id for e in dent] == ["e_dent"]  # medical: 45 minutes before
+    assert "Dentista" in scheduler.reminder_text(dent[0], at(16, 16)) and "44 min" in scheduler.reminder_text(dent[0], at(16, 16))
+    state.remind(scheduler.reminder_key(dent[0]), at(16, 16).date())
+    assert scheduler.due_reminders(events, scheduler.State(tmp_path), at(16, 20)) == []
+    assert [e.id for e in scheduler.due_reminders(events, state, at(18, 0))] == ["e_bank"]
+    assert scheduler.reminder_text(events[3], at(18, 0)).endswith("ahora.")
+    assert scheduler.due_reminders(events, state, at(18, 30)) == []  # found too late: dropped
+
+
+class FakeBrain:
+    def __init__(self):
+        self.reads = 0
+
+    async def calendar(self, day, days=1):
+        self.reads += 1
+        return brain.parse_calendar(CALENDAR)
+
+
+class Silent(FakeAgent):
+    async def ask(self, text, kind="chat"):
+        self.asked.append(text)
+        return agent.Answer(text="NADA")
+
+
+def test_a_due_job_goes_through_claude_and_out(tmp_path):
+    tg, ag, br = FakeTelegram(), FakeAgent(tmp_path), FakeBrain()
+    job = scheduler.Job("morning summary", "07:30", "Write the summary.")
+    a = Alfred(cfg(tmp_path), tg, ag, br, jobs=[job])
+    asyncio.run(a.tick(at(7, 30)))
+    asyncio.run(a.tick(at(7, 31)))  # still waiting in line: not queued twice
+    assert a.inbox.qsize() == 1
+    asyncio.run(a.run_job(a.inbox.get_nowait()["job"]))
+    assert ag.asked[0].startswith("[Scheduled message: morning summary.") and "Write the summary." in ag.asked[0]
+    assert tg.sent == ["Buenas, Miguel."]
+    assert br.reads == 1  # the calendar isn't read on every tick
+
+
+def test_a_job_with_nothing_to_say_sends_nothing(tmp_path):
+    tg = FakeTelegram()
+    a = Alfred(cfg(tmp_path), tg, Silent(tmp_path), FakeBrain(), jobs=[])
+    asyncio.run(a.run_job(scheduler.Job("deadline warning", "19:46", "x")))
+    assert tg.sent == []
+
+
+def test_reminders_are_sent_without_claude(tmp_path):
+    tg, ag = FakeTelegram(), FakeAgent(tmp_path)
+    a = Alfred(cfg(tmp_path), tg, ag, FakeBrain(), jobs=[])
+    asyncio.run(a.tick(at(18, 1)))
+    assert ag.asked == [] and len(tg.sent) == 1 and "Llamar al banco" in tg.sent[0]
