@@ -279,7 +279,7 @@ def host_check(admin: User = Depends(require_admin)):
 
 
 @router.post("/host/update")
-def host_update(request: Request, modules: bool = False, admin: User = Depends(require_admin)):
+def host_update(request: Request, modules: bool = False, admin: User = Depends(require_recent_admin)):
     """Update the host to the newest TPCloud: it downloads it, checks it against GitHub's checksum
     and installs it, restarting in a few seconds. With `modules`, its external modules too: only
     the installed ones, each from the repository the host has for it (nothing is named here)."""
@@ -358,8 +358,9 @@ def host_settings_progress(admin: User = Depends(require_admin)):
 
 
 @router.post("/host/backup")
-def host_backup(admin: User = Depends(require_admin)):
-    """A backup of TPCloud's own data now (into the backups folder)."""
+def host_backup(admin: User = Depends(require_recent_admin)):
+    """A backup of TPCloud's own data now (into the backups folder). Like an update, it changes the
+    host (a full disk, a restart): only for whoever proved who they are a moment ago."""
     return _control("backup")
 
 

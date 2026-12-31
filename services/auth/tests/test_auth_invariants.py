@@ -141,13 +141,13 @@ ROUTE_POLICY: dict[tuple[str, str], str] = {
     ("DELETE", "/auth/admin/sessions/{session_row_id}"): "recent_admin",
     ("GET", "/auth/admin/host"): "admin",
     ("POST", "/auth/admin/host/check"): "admin",
-    ("POST", "/auth/admin/host/update"): "admin",
+    ("POST", "/auth/admin/host/update"): "recent_admin",
     ("GET", "/auth/admin/host/overview"): "admin",
     ("GET", "/auth/admin/host/settings"): "admin",
     ("POST", "/auth/admin/host/settings/check"): "admin",
     ("POST", "/auth/admin/host/settings/apply"): "recent_admin",
     ("GET", "/auth/admin/host/settings/progress"): "admin",
-    ("POST", "/auth/admin/host/backup"): "admin",
+    ("POST", "/auth/admin/host/backup"): "recent_admin",
     ("POST", "/auth/admin/host/renew-ca"): "recent_admin",
 }
 
