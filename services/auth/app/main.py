@@ -28,6 +28,7 @@ from routes.network import router as network_router
 from routes.handoff import router as handoff_router
 from routes.reauth import router as reauth_router
 from routes.modules import router as modules_router
+import access_log
 import home_ip
 from config import LOCAL_ADDRESSES, ORIGINS
 from security import cross_site
@@ -63,6 +64,7 @@ async def lifespan(app: FastAPI):
     yield
     sweeper.cancel()
 
+access_log.install()
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(passkey_router)
 app.include_router(account_router)

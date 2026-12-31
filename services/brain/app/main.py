@@ -21,7 +21,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import branchfiles as BF, host, mcp_server, modules, orchestrator, owners
+from . import access_log, branchfiles as BF, host, mcp_server, modules, orchestrator, owners
 from . import notes as N
 from .access import Access
 from .auth import get_current_user
@@ -65,6 +65,7 @@ async def lifespan(app: FastAPI):
     tidy.cancel()
 
 
+access_log.install()
 app = FastAPI(title="Brain API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/mcp", mcp_server.RequireToken(mcp_app, brains, lambda: oauth.resource_metadata_url))
 app.add_middleware(mcp_server.ExactPath)

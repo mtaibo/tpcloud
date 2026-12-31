@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from urllib.parse import urlsplit
 
-from app import media
+from app import access_log, media
 from app.database import init_db
 from app.routes.files import keep_pending_uploads_clean, router as files_router
 from app.routes.admin import router as admin_router
@@ -56,6 +56,7 @@ async def lifespan(app: FastAPI):
     pending_cleanup.cancel()
 
 
+access_log.install()
 app = FastAPI(title="TPStore API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}

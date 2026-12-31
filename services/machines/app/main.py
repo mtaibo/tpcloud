@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from . import host
+from . import access_log, host
 from .auth import admin, recent_admin
 from .report import Bye, Report
 from .state import EVERY, LIVE_EVERY, state_of
@@ -35,6 +35,7 @@ async def lifespan(_: FastAPI):
     machines.save_all()
 
 
+access_log.install()
 app = FastAPI(title="Machines", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
