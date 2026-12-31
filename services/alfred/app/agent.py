@@ -5,16 +5,23 @@ files Miguel sends land); and Bash, only inside Claude Code's sandbox (bubblewra
 writes only to the work folder, the rest of the home folder unreadable, the Claude token hidden.
 If the sandbox can't start, Bash doesn't run at all.
 
+One reader takes everything Claude Code sends, so no answer is ever left waiting in the stream: an
+answer to a message goes back to whoever asked, and a turn nobody asked for (Claude Code starting
+one on its own) goes to `unsolicited`, to be sent to Miguel, instead of being taken later as the
+answer to his next message. Background shell tasks, which started such turns, are turned off.
+
 One continuing conversation, kept across restarts: its id is saved after every answer and resumed
 at the next start. Claude runs isolated from whoever's account runs the service: no settings,
 CLAUDE.md, hooks or MCP servers are read from disk, and its own sessions live in Alfred's data
 folder. It signs in with the owner's Claude subscription (CLAUDE_CODE_OAUTH_TOKEN, from
 `claude setup-token`)."""
 
+import asyncio
 import json
 import logging
 import os
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -127,7 +134,9 @@ def options(cfg: Config, resume: str | None) -> ClaudeAgentOptions:
     if cfg.brain_url and cfg.brain_token:
         servers[BRAIN] = {"type": "http", "url": cfg.brain_url, "headers": {"Authorization": f"Bearer {cfg.brain_token}"}}
     # The sandbox hides the home folder, so the shell must live outside it.
-    env = {"CLAUDE_CONFIG_DIR": str(cfg.claude_dir), "SHELL": "/bin/bash"}
+    # No background shell tasks: their output starts a turn of its own after the answer is sent, and
+    # a reminder belongs in the calendar anyway, where it survives a restart.
+    env = {"CLAUDE_CONFIG_DIR": str(cfg.claude_dir), "SHELL": "/bin/bash", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
     token = os.getenv("CLAUDE_CODE_OAUTH_TOKEN_FILE")
     if token:
         env["CLAUDE_CODE_OAUTH_TOKEN"] = Path(token).read_text().strip()
@@ -149,10 +158,19 @@ def options(cfg: Config, resume: str | None) -> ClaudeAgentOptions:
 
 
 class Agent:
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, unsolicited: Callable[[Answer], Awaitable[None]] | None = None):
         self.cfg = cfg
         self.sessions = Sessions(cfg.data_dir)
+        self.unsolicited = unsolicited
         self._client: ClaudeSDKClient | None = None
+        self._reader: asyncio.Task | None = None
+        self._waiting: asyncio.Future | None = None  # the answer someone is waiting for
+        self._waiting_kind = "chat"
+        self._turn: Answer | None = None  # the turn being read
+        self._turn_asked = False
+        self._turn_started = 0.0
+        self._last: list[str] = []
+        self._cost_total = 0.0  # Claude Code reports the process's running total
         self._usage = cfg.data_dir / "usage.jsonl"
         for d in (cfg.data_dir, cfg.work_dir, cfg.work_dir / "outbox", cfg.claude_dir):
             d.mkdir(parents=True, exist_ok=True)
@@ -173,6 +191,9 @@ class Agent:
                 log.warning("couldn't resume session %s, starting a new one", resume, exc_info=True)
                 self.sessions.forget()
                 self._client = await self._connect(None)
+            self._cost_total = 0.0
+            self._turn = None
+            self._reader = asyncio.create_task(self._read(self._client))
         return self._client
 
     async def reset(self) -> None:
@@ -182,32 +203,70 @@ class Agent:
 
     async def ask(self, text: str, kind: str = "chat") -> Answer:
         client = await self._ensure()
-        started = time.time()
-        last: list[str] = []
-        answer = Answer(text="")
+        loop = asyncio.get_running_loop()
+        self._waiting = loop.create_future()
+        self._waiting_kind = kind
         try:
             await client.query(persona.stamp(text))
-            async for msg in client.receive_response():
-                if isinstance(msg, AssistantMessage):
-                    texts = [b.text.strip() for b in msg.content if isinstance(b, TextBlock) and b.text.strip()]
-                    answer.tools += [b.name for b in msg.content if isinstance(b, ToolUseBlock)]
-                    if texts:
-                        last = texts
-                elif isinstance(msg, ResultMessage):
-                    answer.session_id = msg.session_id
-                    answer.turns = msg.num_turns
-                    answer.cost_usd = msg.total_cost_usd
-                    answer.error = msg.is_error
+            return await self._waiting
         except Exception:
             # The CLI died or the connection broke: start clean next time, resuming the same session.
             await self.close()
             raise
-        if answer.session_id:
-            self.sessions.save(answer.session_id)
+        finally:
+            self._waiting = None
+
+    async def _read(self, client: ClaudeSDKClient) -> None:
+        try:
+            async for msg in client.receive_messages():
+                if self._turn is None:
+                    # A turn starts. It answers the message being waited for, unless it began before
+                    # that message was sent: Claude Code runs its turns one after another.
+                    self._turn = Answer(text="")
+                    self._turn_asked = self._waiting is not None and not self._waiting.done()
+                    self._turn_started = time.time()
+                    self._last = []
+                await self._take(msg)
+            raise ConnectionError("Claude Code stopped")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.warning("reading from Claude Code ended: %s", e)
+            if self._waiting is not None and not self._waiting.done():
+                self._waiting.set_exception(e)
+            self._client = None
+
+    async def _take(self, msg) -> None:
+        turn = self._turn
+        if isinstance(msg, AssistantMessage):
+            texts = [b.text.strip() for b in msg.content if isinstance(b, TextBlock) and b.text.strip()]
+            turn.tools += [b.name for b in msg.content if isinstance(b, ToolUseBlock)]
+            if texts:
+                self._last = texts
+            return
+        if not isinstance(msg, ResultMessage):
+            return
+        turn.session_id = msg.session_id
+        turn.turns = msg.num_turns
+        turn.error = msg.is_error
+        if msg.total_cost_usd is not None:
+            turn.cost_usd = round(max(msg.total_cost_usd - self._cost_total, 0), 4)
+            self._cost_total = msg.total_cost_usd
         # The answer is the last message with text; earlier ones are notes between tool calls.
-        answer.text = "\n\n".join(last)
-        self._record(kind, answer, time.time() - started)
-        return answer
+        turn.text = "\n\n".join(self._last)
+        self._turn = None
+        if turn.session_id:
+            self.sessions.save(turn.session_id)
+        asked = self._turn_asked and self._waiting is not None and not self._waiting.done()
+        self._record(self._waiting_kind if asked else "unsolicited", turn, time.time() - self._turn_started)
+        if asked:
+            self._waiting.set_result(turn)
+        elif turn.text and self.unsolicited:
+            log.info("Claude Code answered without being asked: passing it on")
+            try:
+                await self.unsolicited(turn)
+            except Exception:
+                log.exception("couldn't pass on an unsolicited answer")
 
     def _record(self, kind: str, a: Answer, seconds: float) -> None:
         """What each exchange cost, for the AI usage analysis (no message content)."""
@@ -220,6 +279,9 @@ class Agent:
             log.warning("couldn't write the usage log", exc_info=True)
 
     async def close(self) -> None:
+        if self._reader is not None:
+            self._reader.cancel()
+            self._reader = None
         if self._client is not None:
             try:
                 await self._client.disconnect()

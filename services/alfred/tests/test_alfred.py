@@ -375,3 +375,54 @@ def test_reminders_are_sent_without_claude(tmp_path):
     a = Alfred(cfg(tmp_path), tg, ag, FakeBrain(), jobs=[])
     asyncio.run(a.tick(at(18, 1)))
     assert ag.asked == [] and len(tg.sent) == 1 and "Llamar al banco" in tg.sent[0]
+
+
+# Reading Claude's stream
+
+class Stream:
+    """Stands in for ClaudeSDKClient: each query gets its answer, and a turn can come on its own."""
+
+    def __init__(self):
+        self.queue: asyncio.Queue = asyncio.Queue()
+
+    async def query(self, prompt):
+        await self.queue.put(("asked", prompt))
+
+    async def receive_messages(self):
+        while True:
+            kind, text = await self.queue.get()
+            yield agent.AssistantMessage(content=[agent.TextBlock(text=f"{kind}: {text.splitlines()[-1]}")], model="m")
+            yield agent.ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+                                      num_turns=1, session_id="s1", total_cost_usd=0.5)
+
+    async def disconnect(self):
+        pass
+
+
+def test_a_turn_nobody_asked_for_goes_to_miguel_and_never_answers_the_next_message(tmp_path):
+    async def go():
+        passed = []
+
+        async def on_its_own(answer):
+            passed.append(answer.text)
+
+        ag = agent.Agent(cfg(tmp_path), unsolicited=on_its_own)
+        stream = Stream()
+
+        async def connect(resume):
+            return stream
+        ag._connect = connect
+        first = await ag.ask("hola")
+        await stream.queue.put(("timer", "the timer went off"))  # Claude Code starts a turn by itself
+        await asyncio.sleep(0.05)
+        second = await ag.ask("¿qué tal?")
+        await ag.close()
+        return first.text, second.text, passed
+    first, second, passed = asyncio.run(go())
+    assert first == "asked: hola"
+    assert passed == ["timer: the timer went off"]
+    assert second == "asked: ¿qué tal?"
+
+
+def test_background_shell_tasks_are_off(tmp_path):
+    assert agent.options(cfg(tmp_path), None).env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"

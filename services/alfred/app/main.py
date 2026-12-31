@@ -139,6 +139,11 @@ class Alfred:
             self.events_read = (now.date(), time.time())  # on failure too: try again in a while
         return self.events
 
+    async def pass_on(self, answer) -> None:
+        """A turn Claude Code ran on its own: its words go to Miguel instead of waiting in the stream."""
+        if self.cfg.owner_id is not None and answer.text.strip(" .*`") != scheduler.NOTHING:
+            await self._say(self.cfg.owner_id, answer.text)
+
     async def run_job(self, job: scheduler.Job) -> None:
         self.queued.discard(job.name)
         day = datetime.now(TZ).date()
@@ -231,6 +236,7 @@ async def run() -> None:
     agent = Agent(cfg)
     brain = Brain(cfg.brain_url, cfg.brain_token) if cfg.brain_url and cfg.brain_token else None
     alfred = Alfred(cfg, tg, agent, brain)
+    agent.unsolicited = alfred.pass_on
     me = await tg.call("getMe")
     log.info("Alfred is up as @%s (owner %s)", me.get("username"), cfg.owner_id or "not set")
 
