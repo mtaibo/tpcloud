@@ -241,6 +241,23 @@ def create_share_file_token(
         request.headers.get("X-Share-Session")
         or request.query_params.get("session")
     )
+    # The same file asked again (the viewer opens it on every visit) gets the token it was given an
+    # hour ago at most, and tokens past their day are dropped: a link with no password can't be used
+    # to fill the database with them.
+    now = datetime.now(timezone.utc)
+    for old in db.exec(select(ShareFileToken).where(ShareFileToken.share_token == token)
+                       .where(ShareFileToken.created_at < now - timedelta(hours=24))).all():
+        db.delete(old)
+    recent = db.exec(
+        select(ShareFileToken)
+        .where(ShareFileToken.share_token == token)
+        .where(ShareFileToken.path == body.path)
+        .where(ShareFileToken.session_token == session_tok)
+        .where(ShareFileToken.created_at > now - timedelta(hours=1))
+    ).first()
+    if recent:
+        db.commit()
+        return {"token": recent.token}
     while True:
         file_token = secrets.token_urlsafe(8)
         if not db.exec(select(ShareFileToken).where(ShareFileToken.token == file_token)).first():

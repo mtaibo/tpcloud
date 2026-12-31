@@ -194,3 +194,15 @@ def test_creating_or_widening_share_requires_recent_auth(client):
     assert client.patch(f"/api/shares/{token}", json={"editable": False}, headers=stale).status_code == 200
     assert client.delete(f"/api/shares/{token}", headers=stale).status_code == 200
 
+
+
+# ── A5: a link with no password can't be made to mint file tokens without end ──
+
+def test_opening_the_same_file_again_reuses_its_token(client):
+    me = "minter@example.com"
+    (FILES / "users" / me / "Open").mkdir(parents=True, exist_ok=True)
+    (FILES / "users" / me / "Open" / "a.txt").write_text("a")
+    token = client.post("/api/shares", json={"location": "external", "path": f"users/{me}/Open"}, headers=as_user(me)).json()["token"]
+    got = {client.post(f"/api/share/{token}/files/token", json={"path": "a.txt"}).json()["token"] for _ in range(20)}
+    assert len(got) == 1
+    assert client.get(f"/api/open/{got.pop()}").status_code == 200
