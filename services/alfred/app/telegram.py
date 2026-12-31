@@ -2,6 +2,7 @@
 messages, so no port is open and nothing depends on the tunnel."""
 
 import logging
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -11,6 +12,8 @@ from . import formatting
 log = logging.getLogger("alfred.telegram")
 
 POLL_SECONDS = 50
+MAX_DOWNLOAD = 20 * 1024 * 1024  # the Bot API serves files up to 20 MB
+MAX_UPLOAD = 50 * 1024 * 1024
 
 
 class TelegramError(Exception):
@@ -20,11 +23,16 @@ class TelegramError(Exception):
 class Telegram:
     def __init__(self, token: str, client: httpx.AsyncClient | None = None):
         self._base = f"https://api.telegram.org/bot{token}"
+        self._files = f"https://api.telegram.org/file/bot{token}"
         self._http = client or httpx.AsyncClient(timeout=httpx.Timeout(POLL_SECONDS + 15))
 
-    async def call(self, method: str, **params: Any) -> Any:
+    async def call(self, method: str, *, files: dict | None = None, **params: Any) -> Any:
         try:
-            r = await self._http.post(f"{self._base}/{method}", json=params)
+            if files:
+                data = {k: str(v) for k, v in params.items()}
+                r = await self._http.post(f"{self._base}/{method}", data=data, files=files)
+            else:
+                r = await self._http.post(f"{self._base}/{method}", json=params)
         except httpx.HTTPError as e:
             # The URL carries the token: never let it reach a log.
             raise TelegramError(f"{method}: {type(e).__name__}") from None
@@ -57,6 +65,28 @@ class Telegram:
                 log.warning("formatted message refused (%s), sending it plain", e)
                 await self.call("sendMessage", chat_id=chat_id, text=piece[: formatting.LIMIT],
                                 disable_notification=silent)
+
+    async def download(self, file_id: str, dest: Path) -> Path:
+        """Saves a file someone sent (photo, document, voice note…) to dest."""
+        info = await self.call("getFile", file_id=file_id)
+        try:
+            async with self._http.stream("GET", f"{self._files}/{info['file_path']}") as r:
+                if r.status_code != 200:
+                    raise TelegramError(f"download: {r.status_code}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with dest.open("wb") as f:
+                    async for chunk in r.aiter_bytes():
+                        f.write(chunk)
+        except httpx.HTTPError as e:
+            raise TelegramError(f"download: {type(e).__name__}") from None
+        return dest
+
+    async def send_file(self, chat_id: int, path: Path, caption: str = "") -> None:
+        """Sends a file as a document, so it arrives untouched (no photo recompression)."""
+        if path.stat().st_size > MAX_UPLOAD:
+            raise TelegramError(f"{path.name} is over 50 MB")
+        with path.open("rb") as f:
+            await self.call("sendDocument", chat_id=chat_id, caption=caption[:1024], files={"document": (path.name, f)})
 
     async def close(self) -> None:
         await self._http.aclose()

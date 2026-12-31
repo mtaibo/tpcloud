@@ -1,4 +1,9 @@
-"""Alfred's Claude session: Claude Code through the Agent SDK, with the brain as its only tool.
+"""Alfred's Claude session: Claude Code through the Agent SDK, with the brain and a work folder.
+
+Tools: the brain (MCP); Read, Write, Edit, Glob and Grep, only inside the work folder (where the
+files Miguel sends land); and Bash, only inside Claude Code's sandbox (bubblewrap): no network,
+writes only to the work folder, the rest of the home folder unreadable, the Claude token hidden.
+If the sandbox can't start, Bash doesn't run at all.
 
 One continuing conversation, kept across restarts: its id is saved after every answer and resumed
 at the next start. Claude runs isolated from whoever's account runs the service: no settings,
@@ -17,8 +22,11 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    PermissionResultAllow,
+    PermissionResultDeny,
     ResultMessage,
     TextBlock,
+    ToolPermissionContext,
     ToolUseBlock,
 )
 
@@ -28,6 +36,8 @@ from .config import Config
 log = logging.getLogger("alfred.agent")
 
 BRAIN = "brain"
+FILE_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")
+TOOLS = [*FILE_TOOLS, "Bash"]
 
 
 @dataclass
@@ -61,21 +71,68 @@ class Sessions:
         self._file.unlink(missing_ok=True)
 
 
+def inside(path: str, folder: Path) -> bool:
+    """Whether a path a tool asked for (relative paths are the work folder's) stays in folder."""
+    p = Path(path).expanduser()
+    if not p.is_absolute():
+        p = folder / p
+    try:
+        p.resolve().relative_to(folder.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def file_guard(work: Path):
+    """Claude Code asks this for any tool call not allowed beforehand: file tools only inside the
+    work folder, and nothing else."""
+
+    async def check(tool: str, args: dict, _: ToolPermissionContext):
+        if tool == "Bash":
+            # Sandboxed commands usually pass without asking; one that wants out of the sandbox doesn't.
+            if args.get("dangerouslyDisableSandbox"):
+                return PermissionResultDeny(message="Commands only run inside the sandbox.")
+            return PermissionResultAllow()
+        if tool in FILE_TOOLS:
+            paths = [args[k] for k in ("file_path", "path", "notebook_path") if isinstance(args.get(k), str)]
+            if all(inside(p, work) for p in paths):
+                return PermissionResultAllow()
+            return PermissionResultDeny(message="Only files inside the work folder can be used.")
+        return PermissionResultDeny(message=f"{tool} isn't available to Alfred.")
+
+    return check
+
+
+def sandbox(cfg: Config) -> dict:
+    home = str(Path.home())
+    return {
+        "enabled": True,
+        "failIfUnavailable": True,
+        "autoAllowBashIfSandboxed": True,
+        "allowUnsandboxedCommands": False,
+        "network": {"allowedDomains": [], "strictAllowlist": True},
+        "filesystem": {"denyRead": [home], "allowRead": [str(cfg.work_dir), *cfg.readable], "allowWrite": [str(cfg.work_dir)]},
+        "credentials": {"envVars": [{"name": "CLAUDE_CODE_OAUTH_TOKEN", "mode": "deny"}]},
+    }
+
+
 def options(cfg: Config, resume: str | None) -> ClaudeAgentOptions:
     servers = {}
     if cfg.brain_url and cfg.brain_token:
         servers[BRAIN] = {"type": "http", "url": cfg.brain_url, "headers": {"Authorization": f"Bearer {cfg.brain_token}"}}
-    env = {"CLAUDE_CONFIG_DIR": str(cfg.claude_dir)}
+    # The sandbox hides the home folder, so the shell must live outside it.
+    env = {"CLAUDE_CONFIG_DIR": str(cfg.claude_dir), "SHELL": "/bin/bash"}
     token = os.getenv("CLAUDE_CODE_OAUTH_TOKEN_FILE")
     if token:
         env["CLAUDE_CODE_OAUTH_TOKEN"] = Path(token).read_text().strip()
     return ClaudeAgentOptions(
         system_prompt=persona.SYSTEM_PROMPT,
-        tools=[],  # no built-in tools: no shell, no files, no web
+        tools=TOOLS,  # no web, no subagents
         mcp_servers=servers,
         strict_mcp_config=True,
         allowed_tools=[f"mcp__{BRAIN}"],
-        permission_mode="dontAsk",  # anything not allowed above is refused, never asked
+        can_use_tool=file_guard(cfg.work_dir),  # everything else is decided there
+        sandbox=sandbox(cfg),
         setting_sources=[],
         cwd=str(cfg.work_dir),
         env=env,
@@ -91,7 +148,7 @@ class Agent:
         self.sessions = Sessions(cfg.data_dir)
         self._client: ClaudeSDKClient | None = None
         self._usage = cfg.data_dir / "usage.jsonl"
-        for d in (cfg.data_dir, cfg.work_dir, cfg.claude_dir):
+        for d in (cfg.data_dir, cfg.work_dir, cfg.work_dir / "outbox", cfg.claude_dir):
             d.mkdir(parents=True, exist_ok=True)
 
     async def _connect(self, resume: str | None) -> ClaudeSDKClient:

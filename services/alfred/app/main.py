@@ -2,22 +2,26 @@
 
 Only the owner's Telegram account is answered; anything else is dropped without a reply. Until the
 owner's id is set (ALFRED_OWNER_ID), the bot answers nobody and only logs who wrote, so the owner
-can read their own id from the log. Messages are handled one at a time, in order."""
+can read their own id from the log. Messages are handled one at a time, in order; the photos of one
+album arrive as several messages and are handled together."""
 
 import asyncio
 import logging
 import signal
 import time
+from collections import deque
 
-from . import config
+from . import config, media
 from .agent import Agent
-from .telegram import Telegram, TelegramError
+from .telegram import MAX_DOWNLOAD, Telegram, TelegramError
 
 log = logging.getLogger("alfred")
 
 TYPING_EVERY = 4.5
+ALBUM_WAIT = 1.5  # an album's photos arrive as separate messages within a moment
+LONG_AUDIO = 45  # seconds; whisper on the Pi takes about twice as long as the audio
 HELP = (
-    "Soy Alfred. Escríbeme lo que necesites.\n\n"
+    "Soy Alfred. Escríbeme lo que necesites: texto, fotos, PDFs, documentos o audios.\n\n"
     "/nueva empieza una conversación nueva\n"
     "/estado cómo estoy"
 )
@@ -45,7 +49,9 @@ class Alfred:
         self.tg = telegram
         self.agent = agent
         self.inbox: asyncio.Queue[dict] = asyncio.Queue()
+        self.later: deque[dict] = deque()
         self.started = time.time()
+        self.transcribe = media.Transcriber(cfg.whisper_bin, cfg.whisper_model)
 
     async def poll(self) -> None:
         offset = None
@@ -60,19 +66,34 @@ class Alfred:
                 log.warning("polling failed: %s", e)
                 await asyncio.sleep(5)
 
+    async def next_batch(self) -> list[dict]:
+        msg = self.later.popleft() if self.later else await self.inbox.get()
+        group = msg.get("media_group_id")
+        if not group:
+            return [msg]
+        await asyncio.sleep(ALBUM_WAIT)
+        batch = [msg]
+        while not self.inbox.empty():
+            m = self.inbox.get_nowait()
+            (batch if m.get("media_group_id") == group else self.later).append(m)
+        return batch
+
     async def work(self) -> None:
         while True:
-            msg = await self.inbox.get()
+            batch = await self.next_batch()
             try:
-                await self.handle(msg)
+                await self.handle(batch)
             except Exception:
                 log.exception("couldn't handle a message")
-                await self._say(msg["chat"]["id"], "Algo se ha roto por dentro y no he podido responderte. Prueba otra vez en un momento.")
+                await self._say(batch[0]["chat"]["id"], "Algo se ha roto por dentro y no he podido responderte. Prueba otra vez en un momento.")
 
-    async def handle(self, msg: dict) -> None:
+    async def handle(self, batch: list[dict] | dict) -> None:
+        batch = batch if isinstance(batch, list) else [batch]
+        msg = batch[0]
         chat = msg["chat"]["id"]
-        text = (msg.get("text") or msg.get("caption") or "").strip()
-        command = text.split()[0].split("@")[0].lower() if text.startswith("/") else None
+        text = next((t for m in batch if (t := (m.get("text") or m.get("caption") or "").strip())), "")
+        items = [a for m in batch for a in media.attachments(m)]
+        command = text.split()[0].split("@")[0].lower() if text.startswith("/") and not items else None
         if command in ("/start", "/ayuda", "/help"):
             await self._say(chat, HELP)
         elif command == "/nueva":
@@ -82,11 +103,41 @@ class Alfred:
             hours = (time.time() - self.started) / 3600
             session = self.agent.sessions.current()
             await self._say(chat, f"Despierto desde hace {hours:.1f} h. Conversación: `{session[:8] if session else 'nueva'}`.")
-        elif not text:
-            await self._say(chat, "De momento solo entiendo texto. Fotos, PDFs y audios llegan pronto.")
+        elif not text and not items:
+            await self._say(chat, "Eso todavía no lo entiendo. Mándame texto, fotos, documentos o audios.")
         else:
-            answer = await self._with_typing(chat, self.agent.ask(text))
-            await self._say(chat, answer.text or "No he sabido qué responder a eso. ¿Me lo dices de otra forma?")
+            answer = await self._with_typing(chat, self._ask(text, items, chat))
+            if answer.text:
+                await self._say(chat, answer.text)
+            files = media.take_outbox(self.cfg.work_dir)
+            for f in files:
+                try:
+                    await self.tg.send_file(chat, f)
+                except TelegramError as e:
+                    log.error("couldn't send %s: %s", f.name, e)
+                    await self._say(chat, f"No he podido enviarte `{f.name}`: {e}")
+            if not answer.text and not files:
+                await self._say(chat, "No he sabido qué responder a eso. ¿Me lo dices de otra forma?")
+
+    async def _ask(self, text: str, items: list[media.Attachment], chat: int | None = None):
+        """Saves what came with the message, transcribes what can be heard, then asks Claude."""
+        work = self.cfg.work_dir
+        sound = sum(a.duration for a in items if a.is_sound)
+        if chat is not None and sound > LONG_AUDIO and self.transcribe.ready:
+            length = f"{sound // 60} min {sound % 60:02d} s" if sound >= 60 else f"{sound} s"
+            await self._say(chat, f"Lo escucho y te digo: son {length}, dame un momento.")
+        for a in items:
+            if a.size and a.size > MAX_DOWNLOAD:
+                continue
+            a.path = await self.tg.download(a.file_id, media.inbox_path(work, a.name))
+            if a.is_sound and self.transcribe.ready:
+                try:
+                    a.transcript = await self.transcribe(a.path)
+                except Exception as e:
+                    log.warning("couldn't transcribe %s: %s", a.path.name, e)
+        media.outbox(work)
+        prompt = media.describe(items, work, text) if items else text
+        return await self.agent.ask(prompt, kind="files" if items else "chat")
 
     async def _with_typing(self, chat: int, job):
         task = asyncio.ensure_future(job)

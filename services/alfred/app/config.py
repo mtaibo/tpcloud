@@ -24,6 +24,9 @@ class Config:
     data_dir: Path
     model: str | None
     max_turns: int
+    whisper_bin: str | None = None
+    whisper_model: str | None = None
+    readable: tuple[str, ...] = ()
 
     @property
     def work_dir(self) -> Path:
@@ -47,4 +50,8 @@ def load() -> Config:
         data_dir=Path(os.getenv("DATA_DIR", "/app/data")),
         model=os.getenv("ALFRED_MODEL", "").strip() or None,
         max_turns=int(os.getenv("ALFRED_MAX_TURNS", "40")),
+        whisper_bin=os.getenv("WHISPER_BIN", "").strip() or None,
+        whisper_model=os.getenv("WHISPER_MODEL", "").strip() or None,
+        # Folders sandboxed commands may still read inside the home folder (its Python, its tools).
+        readable=tuple(p for p in os.getenv("ALFRED_READABLE", "").split(":") if p),
     )

@@ -3,3 +3,4 @@
 # fails the tests, and with them the release. Take a line out once its fix is in requirements.txt.
 
 store CVE-2026-137940 Pillow 13.0.0, no fix out (2026-12-25): crashes ImageMath divisions, which TPCloud never uses
+alfred CVE-2026-137940 Pillow 13.0.0, no fix out (2026-12-25): crashes ImageMath divisions; Pillow is only there for commands Claude runs in Alfred's sandbox
