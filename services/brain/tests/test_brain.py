@@ -3754,3 +3754,18 @@ def test_the_audit_keeps_the_address_the_gateway_saw(client):
     ips = {a["ip"] for a in main.brains.grants.activity(OWNER) if a["action"] == "read"}
     assert ips == {"203.0.113.7"}, ips
     assert main.client_ip(type("R", (), {"headers": {"x-forwarded-for": "6.6.6.6"}})()) is None
+
+
+def test_public_routes_refuse_big_bodies(client):
+    # Anyone on the Internet reaches these before any check: a body is read whole, so it's capped.
+    big = b"code=" + b"1" * 200_000
+    for path in ("/escrow/d/nope", "/oauth/token", "/oauth/revoke", "/oauth/register"):
+        r = client.post(path, content=big, headers={"content-type": "application/x-www-form-urlencoded"})
+        assert r.status_code == 413, (path, r.status_code)
+
+        def chunks():
+            for _ in range(50):
+                yield b"1" * 10_000
+        r = client.post(path, content=chunks(), headers={"content-type": "application/x-www-form-urlencoded"})
+        assert r.status_code == 413, (path, "chunked", r.status_code)
+    assert client.post("/oauth/revoke", data={"token": "nope"}).status_code == 200

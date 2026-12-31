@@ -21,7 +21,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-from . import access_log, branchfiles as BF, host, mcp_server, modules, orchestrator, owners
+from . import access_log, body_limit, branchfiles as BF, host, mcp_server, modules, orchestrator, owners
 from . import notes as N
 from .access import Access
 from .auth import client_ip, get_current_user
@@ -69,6 +69,12 @@ access_log.install()
 app = FastAPI(title="Brain API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/mcp", mcp_server.RequireToken(mcp_app, brains, lambda: oauth.resource_metadata_url))
 app.add_middleware(mcp_server.ExactPath)
+
+
+# The routes anyone on the Internet reaches before any check (OAuth's token, registration and
+# revocation, custody deposits) read their body whole: 64 KB at most.
+_PUBLIC_POSTS = ("/oauth/token", "/oauth/register", "/oauth/revoke", "/escrow/")
+app.add_middleware(body_limit.BodyLimit, limit=64 * 1024, applies=lambda scope: scope["path"].startswith(_PUBLIC_POSTS))
 
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 _CSRF_COOKIE_PREFIXES = ("/api/", "/oauth/authorize")
