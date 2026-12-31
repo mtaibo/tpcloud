@@ -363,8 +363,11 @@ impl Manifest {
                 bail!("route {}: one for admins can't be on the network with no sign-in", route.path);
             }
             for csp in route.csp.iter().chain(&route.lan_csp) {
-                if csp.contains('"') || csp.contains('\n') || csp.contains('}') {
-                    bail!("route {}: csp can't have quotes, braces or new lines", route.path);
+                // Inside a quoted Caddyfile value: a quote ends it, a backslash escapes the closing
+                // one (the policy would swallow the lines after it), `}` ends a block or completes a
+                // placeholder (`{env.…}`), and control characters have no place in a header.
+                if csp.chars().any(|c| matches!(c, '"' | '\\' | '}') || c.is_control()) {
+                    bail!("route {}: csp can't have quotes, backslashes, braces or control characters", route.path);
                 }
             }
             routes.push(route);
@@ -1207,7 +1210,8 @@ pub fn caddy_routes(m: &Loaded, tunnel_host: Option<&str>) -> String {
         Some(web) => {
             guard(&mut out, &m.manifest.web_auth, &format!("m_{id}_web"));
             out.push_str(&format!("\t\t\turi strip_prefix /{name}\n"));
-            out.push_str(&format!("\t\t\troot * {}\n", code_dir(name).join(web).display()));
+            // Quoted: a folder may have a space, which would split it into two arguments.
+            out.push_str(&format!("\t\t\troot * \"{}\"\n", code_dir(name).join(web).display()));
             out.push_str("\t\t\timport caching\n\t\t\ttry_files {path} {path}/ /index.html\n\t\t\tfile_server\n");
         }
         None => out.push_str("\t\t\trespond 404\n"),
@@ -2197,6 +2201,20 @@ mod tests {
         assert_eq!(own.origins(8444)[0], "https://cloud.local:8444");
         // Its routes for the network with no sign-in would be another way in.
         assert!(Manifest::parse(&asks.replace("\"strip\": false", "\"strip\": false, \"lan\": true")).is_err());
+    }
+
+    #[test]
+    fn a_manifest_never_reshapes_the_gateways_config() {
+        // A backslash before the closing quote escapes it in a Caddyfile: the policy would run on
+        // and swallow the lines after it (another module's site in modules.caddy), or stop the gateway.
+        for csp in ["default-src 'self' \\\\", "a\\\\b", "a\\rb", "a\\tb", "a\u{7f}b"] {
+            let text = HELLO.replace("\"auth\": \"public\", \"tunnel\": false", &format!("\"auth\": \"public\", \"tunnel\": false, \"csp\": \"{csp}\""));
+            assert!(Manifest::parse(&text).is_err(), "{csp:?} was accepted");
+        }
+        // A folder with a space stays one argument of `root`.
+        let spaced = Loaded { manifest: Manifest::parse(&HELLO.replace("\"web\": \"web\",", "\"web\": \"my web\",")).unwrap(), ..loaded_hello() };
+        let routes = caddy_routes(&spaced, None);
+        assert!(routes.contains("\t\t\troot * \"") && routes.contains("/my web\"\n"), "{routes}");
     }
 
     #[test]
