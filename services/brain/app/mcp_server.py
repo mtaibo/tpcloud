@@ -273,7 +273,7 @@ def build(brains: Brains, public_url: str = "http://localhost") -> MCPServer:
         grant = _grant(ctx)
         if grant is None:
             raise BrainError("Not authorised: this brain needs a valid access token.")
-        ip = (headers or {}).get("x-forwarded-for", "").split(",")[0].strip() or None
+        ip = ((headers or {}).get("x-real-ip") or "").strip() or None  # set by the gateway (see auth.client_ip)
         return Access(owner=grant.owner, grant=grant, ip=ip), brains.get(grant.owner)
 
     def _record(ctx: Context | None, tool_name: str, chars_in: int, res: Any, t0: float, ok: bool) -> None:

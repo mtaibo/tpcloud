@@ -14,6 +14,13 @@ _CACHE_TTL = 5.0
 _in_flight: dict[str, asyncio.Future] = {}
 
 
+def client_ip(request) -> str | None:
+    """The caller's address as the gateway saw it: X-Real-IP, which it sets itself from the
+    addresses it trusts. The first X-Forwarded-For entry is whatever the client wrote there (the
+    tunnel appends to it), so it never names who asked."""
+    return (request.headers.get("x-real-ip") or "").strip() or None
+
+
 def _credentials(request: Request) -> tuple[str, str]:
     """What proves who's asking: the session cookie (browsers) or a bearer token (the apps)."""
     session_cookie = ""

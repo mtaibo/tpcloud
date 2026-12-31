@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 from . import access_log, branchfiles as BF, host, mcp_server, modules, orchestrator, owners
 from . import notes as N
 from .access import Access
-from .auth import get_current_user
+from .auth import client_ip, get_current_user
 from .brain import Brains, BrainError, Conflict, Denied, NotFound, _is_task_inbox, _is_task_row, _UNSET
 from .grade import GRADE_CAL_ID, GradeError
 from .oauth import OAuth, OAuthError
@@ -144,8 +144,7 @@ async def owner(request: Request) -> Access:
     # A home-route token stands in for a session only to fetch photos and files at home: never the brain.
     if user.get("home"):
         raise HTTPException(401, "Not authenticated")
-    ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or None
-    return Access(owner=user["email"], ip=ip)
+    return Access(owner=user["email"], ip=client_ip(request))
 
 
 async def recent_owner(request: Request) -> Access:
@@ -160,8 +159,7 @@ async def recent_owner(request: Request) -> Access:
         raise HTTPException(401, "Not authenticated")
     if not user.get("recent_auth"):
         raise HTTPException(403, "reauth_required")
-    ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or None
-    return Access(owner=user["email"], ip=ip)
+    return Access(owner=user["email"], ip=client_ip(request))
 
 
 def brain_of(access: Access):
@@ -542,8 +540,6 @@ async def register(request: Request):
                         headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"})
 
 
-def client_ip(request: Request) -> str | None:
-    return request.headers.get("x-real-ip") or request.headers.get("x-forwarded-for", "").split(",")[0].strip() or None
 
 
 @app.get("/oauth/authorize")

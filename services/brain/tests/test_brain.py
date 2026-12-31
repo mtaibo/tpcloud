@@ -3734,3 +3734,21 @@ def test_external_modules_answer_ais(client, monkeypatch, tmp_path):
     # Taken away, it stops at once.
     client.patch(f"/api/grants/{g['id']}", headers=owner, json={"modules": []})
     assert call("module", {"name": "cram"})[0]
+
+
+def test_the_audit_keeps_the_address_the_gateway_saw(client):
+    # The gateway sets X-Real-IP from the address it trusts; the first X-Forwarded-For entry is
+    # whatever the client sent before the tunnel appended to it.
+    import app.main as main
+    owner = {"cookie": "session=ok"}
+    client.put("/api/note", headers=owner, json={"path": "projects/ip/ip.md", "content": "---\ntitle: IP\n---\n\nx\n"})
+    token = client.post("/api/grants", headers=owner, json={"name": "IP", "allow": ["projects/**"]}).json()["token"]
+    r = client.post("/mcp", headers={"authorization": f"Bearer {token}", "accept": "application/json, text/event-stream",
+                                     "content-type": "application/json", "x-real-ip": "203.0.113.7",
+                                     "x-forwarded-for": "6.6.6.6, 203.0.113.7"},
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": "open", "arguments": {"path": "projects/ip/ip.md"}}})
+    assert r.status_code == 200, r.text
+    ips = {a["ip"] for a in main.brains.grants.activity(OWNER) if a["action"] == "read"}
+    assert ips == {"203.0.113.7"}, ips
+    assert main.client_ip(type("R", (), {"headers": {"x-forwarded-for": "6.6.6.6"}})()) is None
