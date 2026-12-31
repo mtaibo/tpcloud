@@ -11,8 +11,10 @@ pub const HOME_PORT: u16 = 8403;
 pub const BRAIN_PORT: u16 = 8404;
 pub const MACHINES_PORT: u16 = 8405;
 
-/// A key made once per start of the supervisor, given only to store-api and brain-api, so Brain
-/// can read its owner's files through Store as that owner (see store's `auth.py`).
+/// A key made once per start of the supervisor, given only to auth, store-api and brain-api: Brain
+/// reads its owner's files through Store as that owner with it (see store's `auth.py`), and asks
+/// auth who has an account (auth's `require_internal_service`), which no other program on the
+/// machine may.
 fn internal_key() -> &'static str {
     static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     KEY.get_or_init(|| {
@@ -252,6 +254,7 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
     // External modules: their cards for the dashboard and their keys for the list of accounts.
     env.insert("TPCLOUD_EXTERNAL_MODULES_FILE".into(), crate::modules::cards_file().display().to_string());
     env.insert("TPCLOUD_MODULE_KEYS_FILE".into(), crate::modules::keys_file().display().to_string());
+    env.insert("TPCLOUD_INTERNAL_KEY".into(), internal_key().to_string());
     services.push(Service {
         name: "auth".into(),
         program: python.clone(),
@@ -340,9 +343,9 @@ pub fn plan(settings: &Settings) -> Vec<Service> {
         env.insert("TPCLOUD_STATE_DIR".into(), state.display().to_string());
         env.insert("AUTH_SERVICE_URL".into(), format!("http://127.0.0.1:{AUTH_PORT}"));
         env.insert("DATA_DIR".into(), state.join("data/brain").display().to_string());
+        env.insert("TPCLOUD_INTERNAL_KEY".into(), internal_key().to_string());
         if settings.has_module("store") {
             env.insert("STORE_SERVICE_URL".into(), format!("http://127.0.0.1:{STORE_PORT}"));
-            env.insert("TPCLOUD_INTERNAL_KEY".into(), internal_key().to_string());
         }
         if settings.has_module("home") {
             env.insert("HOME_SERVICE_URL".into(), format!("http://127.0.0.1:{HOME_PORT}"));

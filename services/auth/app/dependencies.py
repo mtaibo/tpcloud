@@ -12,12 +12,16 @@ tier):
      current_recent_session  credential, factor, QR-approve, and lasting-session mutations
   5. require_admin         — tier 3 + `user.is_admin`
   6. require_recent_admin  — tier 4 + `user.is_admin`
-  7. require_internal_loopback — loopback only, never through a proxy (`/internal/*`)
+  7. require_internal_loopback — loopback only, never through a proxy
+  8. require_internal_service  — tier 7 + the key the supervisor gives only TPCloud's own services
+                                 (`/internal/*`): modules and shells on the machine are loopback too
 
 Home-route tokens (`home_...`) are intentionally rejected by every dependency here: they are only
 accepted inside `routes/passkey.py` (`/validate` for GET/HEAD and `/me` with `recent_auth=False`).
 """
 
+import hmac
+import os
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, HTTPException, Request
@@ -28,6 +32,8 @@ from models import Session as SessionModel, User
 from security import session_token
 from sessions import find_session
 from utils import as_utc
+
+INTERNAL_KEY = os.getenv("TPCLOUD_INTERNAL_KEY", "")
 
 # How recently its owner must have proved who they are (a passkey, the password with its code, or a
 # step-up at /auth/reauth) for a session to make a sensitive change: passkeys, password, two-step
@@ -143,4 +149,13 @@ def require_internal_loopback(request: Request) -> None:
         or request.headers.get("x-forwarded-for")
         or request.headers.get("x-real-ip")
     ):
+        raise HTTPException(status_code=404)
+
+
+def require_internal_service(request: Request) -> None:
+    """`require_internal_loopback`, and the caller holds the key the supervisor gives only to
+    TPCloud's own services (Brain): every module and shell on this machine is loopback too."""
+    require_internal_loopback(request)
+    key = request.headers.get("x-tpcloud-internal-key") or ""
+    if not INTERNAL_KEY or not hmac.compare_digest(key.encode(), INTERNAL_KEY.encode()):
         raise HTTPException(status_code=404)

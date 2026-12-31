@@ -3669,6 +3669,8 @@ def test_external_modules_answer_ais(client, monkeypatch, tmp_path):
 
     def answer(request):
         if "/internal/accounts/" in str(request.url):
+            # Auth tells only TPCloud's own services, by the key the supervisor gives them.
+            assert request.headers.get("x-tpcloud-internal-key") == owners.INTERNAL["X-TPCloud-Internal-Key"]
             return httpx.Response(200, json={"exists": True, "id": 7, **admin})
         seen.append(request)
         if request.method == "GET":

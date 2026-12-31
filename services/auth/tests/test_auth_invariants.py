@@ -74,7 +74,7 @@ def _add_dummy_passkey(user_id: int, rp_id: str | None = None) -> PasskeyCredent
 ROUTE_POLICY: dict[tuple[str, str], str] = {
     # Health & internal
     ("GET", "/health"): "public",
-    ("GET", "/internal/accounts/{email}"): "internal",
+    ("GET", "/internal/accounts/{email}"): "internal_service",
     ("GET", "/auth/modules/users"): "internal",
     # Public network metadata & local CA
     ("GET", "/auth/network"): "public",
@@ -159,6 +159,7 @@ TIER_DEPENDENCIES = {
     "admin": {dependencies.require_admin},
     "recent_admin": {dependencies.require_recent_admin},
     "internal": {dependencies.require_internal_loopback},
+    "internal_service": {dependencies.require_internal_service},
 }
 
 

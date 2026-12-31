@@ -10,6 +10,9 @@ import urllib.parse
 import httpx
 
 AUTH_SERVICE_URL = os.getenv("AUTH_SERVICE_URL", "http://auth:8000")
+# What proves to auth that this is Brain and not another program on the machine (see auth's
+# require_internal_service).
+INTERNAL = {"X-TPCloud-Internal-Key": os.getenv("TPCLOUD_INTERNAL_KEY", "")}
 TTL = 300.0
 
 _client = httpx.AsyncClient(timeout=5.0)
@@ -22,7 +25,7 @@ async def exists(owner: str) -> bool:
     if hit and hit[1] > now:
         return hit[0]
     try:
-        r = await _client.get(f"{AUTH_SERVICE_URL}/internal/accounts/{urllib.parse.quote(owner)}")
+        r = await _client.get(f"{AUTH_SERVICE_URL}/internal/accounts/{urllib.parse.quote(owner)}", headers=INTERNAL)
         if r.status_code == 200:
             value = bool(r.json().get("exists"))
             _known[owner] = (value, now + TTL)

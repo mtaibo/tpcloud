@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import Session as DBSession, select
 from database import engine, init_db
-from dependencies import require_internal_loopback
+from dependencies import require_internal_service
 from models import User
 from sessions import delete_expired_sessions
 from routes.passkey import router as passkey_router
@@ -94,7 +94,7 @@ def health():
 
 
 @app.get("/internal/accounts/{email}")
-def account_exists(email: str, _internal: None = Depends(require_internal_loopback)):
+def account_exists(email: str, _internal: None = Depends(require_internal_service)):
     """For other services on this machine (Brain): whether an account still exists, so the grants
     and tokens of a deleted one stop working, and who it is for an external module it calls. Outside /auth on purpose: the gateway only forwards
     /auth/*, and anything that came through a proxy is refused."""

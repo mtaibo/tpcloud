@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 
-from .owners import AUTH_SERVICE_URL
+from .owners import AUTH_SERVICE_URL, INTERNAL
 
 MAX_ANSWER = 200_000  # characters
 
@@ -51,7 +51,7 @@ def cards() -> list[dict]:
 
 async def _account(client: httpx.AsyncClient, owner: str) -> dict:
     try:
-        r = await client.get(f"{AUTH_SERVICE_URL}/internal/accounts/{urllib.parse.quote(owner)}")
+        r = await client.get(f"{AUTH_SERVICE_URL}/internal/accounts/{urllib.parse.quote(owner)}", headers=INTERNAL)
         data = r.json() if r.status_code == 200 else {}
     except (httpx.HTTPError, ValueError):
         data = {}
