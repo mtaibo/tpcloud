@@ -214,3 +214,18 @@ def test_thumbnail_sizes_come_in_a_few_steps():
     from app.media import thumb_size
     assert {thumb_size(s) for s in range(-5, 2000)} == {80, 160, 240, 320, 400}
     assert [thumb_size(s) for s in (160, 240, 320)] == [160, 240, 320]
+
+
+# ── A10: a link's password check, reached by anyone, reads its JSON body whole: it's capped ──
+
+def test_a_big_body_is_refused_before_it_is_read(client):
+    me = _user()
+    (FILES / "users" / me / "Big").mkdir()
+    token = client.post("/api/shares", json={"location": "external", "path": f"users/{me}/Big", "password": "pw"}, headers=as_user(me)).json()["token"]
+    big = b'{"password": "' + b"a" * 2_000_000 + b'"}'
+    assert client.post(f"/api/share/{token}/auth", content=big, headers={"content-type": "application/json"}).status_code == 413
+
+    def chunks():
+        for _ in range(300):
+            yield b"a" * 10_000
+    assert client.post(f"/api/share/{token}/auth", content=chunks(), headers={"content-type": "application/json"}).status_code == 413

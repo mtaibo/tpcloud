@@ -29,6 +29,7 @@ from routes.handoff import router as handoff_router
 from routes.reauth import router as reauth_router
 from routes.modules import router as modules_router
 import access_log
+import body_limit
 import home_ip
 from config import LOCAL_ADDRESSES, ORIGINS
 from security import cross_site
@@ -77,6 +78,11 @@ app.include_router(network_router)
 app.include_router(handoff_router)
 app.include_router(reauth_router)
 app.include_router(modules_router)
+
+# Sign-in is reached by anyone before any check, and every body here is a small JSON one read
+# whole: 256 KB at most (a passkey's attestation is a few KB). Inside the middleware below, so
+# the refusal reaches FastAPI as it is rather than inside another task.
+app.add_middleware(body_limit.BodyLimit, limit=256 * 1024)
 
 
 @app.middleware("http")

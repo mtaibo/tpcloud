@@ -2,11 +2,16 @@
 before any check: past the limit it's refused with 413, whether it says its length or comes in
 chunks, so nobody can fill the service's memory with one request. The same file is in each service."""
 
+from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
 
-class _TooBig(Exception):
-    pass
+class _TooBig(HTTPException):
+    """An HTTPException, so a framework reading the body (FastAPI turns other errors there into a
+    400) answers it as it is: 413."""
+
+    def __init__(self):
+        super().__init__(413, "Too big")
 
 
 class BodyLimit:

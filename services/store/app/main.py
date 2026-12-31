@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from urllib.parse import urlsplit
 
-from app import access_log, media
+from app import access_log, body_limit, media
 from app.database import init_db
 from app.routes.files import keep_pending_uploads_clean, router as files_router
 from app.routes.admin import router as admin_router
@@ -58,6 +58,13 @@ async def lifespan(app: FastAPI):
 
 access_log.install()
 app = FastAPI(title="TPStore API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+# Bodies read whole before any check (a link's password, every JSON one): 1 MB at most. Files come
+# as multipart (spooled to disk) or as upload chunks streamed once the caller is known.
+app.add_middleware(
+    body_limit.BodyLimit, limit=1024 * 1024,
+    applies=lambda scope: not scope["path"].endswith("/upload-chunk")
+    and not dict(scope.get("headers") or []).get(b"content-type", b"").lower().startswith(b"multipart/"),
+)
 
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
