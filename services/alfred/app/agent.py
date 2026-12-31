@@ -103,6 +103,12 @@ def file_guard(work: Path):
     return check
 
 
+# Outside the home folder, what the owner's account reads but a command never needs: TPCloud's
+# settings and logs (group `tpcloud`), the system's logs (group `adm`) and the disks' files. A message
+# or file from someone else can steer Claude; it mustn't be able to read those into the answer.
+PRIVATE = ("/var/lib/tpcloud", "/var/log", "/mnt", "/media", "/srv")
+
+
 def sandbox(cfg: Config) -> dict:
     home = str(Path.home())
     return {
@@ -111,7 +117,7 @@ def sandbox(cfg: Config) -> dict:
         "autoAllowBashIfSandboxed": True,
         "allowUnsandboxedCommands": False,
         "network": {"allowedDomains": [], "strictAllowlist": True},
-        "filesystem": {"denyRead": [home], "allowRead": [str(cfg.work_dir), *cfg.readable], "allowWrite": [str(cfg.work_dir)]},
+        "filesystem": {"denyRead": [home, *PRIVATE], "allowRead": [str(cfg.work_dir), *cfg.readable], "allowWrite": [str(cfg.work_dir)]},
         "credentials": {"envVars": [{"name": "CLAUDE_CODE_OAUTH_TOKEN", "mode": "deny"}]},
     }
 

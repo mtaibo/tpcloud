@@ -211,6 +211,10 @@ def test_bash_is_sandboxed_without_network_or_home(tmp_path):
     assert sb["enabled"] and sb["failIfUnavailable"] and not sb["allowUnsandboxedCommands"]
     assert sb["network"] == {"allowedDomains": [], "strictAllowlist": True}
     assert str(Path.home()) in sb["filesystem"]["denyRead"]
+    # The service runs as the owner's account, in groups `tpcloud` and `adm`: TPCloud's settings and
+    # logs, the system's logs and the files disk stay out of a command's reach too.
+    for kept in ("/var/lib/tpcloud", "/var/log", "/mnt", "/media", "/srv"):
+        assert kept in sb["filesystem"]["denyRead"], kept
     assert sb["filesystem"]["allowWrite"] == [str(tmp_path / "work")]
     assert {"name": "CLAUDE_CODE_OAUTH_TOKEN", "mode": "deny"} in sb["credentials"]["envVars"]
     assert "WebFetch" not in o.tools and "Bash" in o.tools
