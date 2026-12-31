@@ -373,7 +373,7 @@ async def share_thumbnail(
     if not media_type.startswith("image/") and not is_video:
         return inline_response(file_path, media_type)
 
-    size = max(40, min(size, 400))
+    size = media.thumb_size(size)
     _THUMB_DIR.mkdir(parents=True, exist_ok=True)
     try:
         # A video's thumbnail is cut from its poster frame, rather than the page loading the

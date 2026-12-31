@@ -748,7 +748,7 @@ async def thumbnail_file(
     if not media_type.startswith("image/") and not is_video:
         return inline_response(file_path, media_type)
 
-    size = max(40, min(size, 400))
+    size = media.thumb_size(size)
     _THUMB_DIR.mkdir(parents=True, exist_ok=True)
     try:
         # Always wait for (and serve) the actual resized thumbnail - never fall back to the full

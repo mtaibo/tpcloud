@@ -206,3 +206,11 @@ def test_opening_the_same_file_again_reuses_its_token(client):
     got = {client.post(f"/api/share/{token}/files/token", json={"path": "a.txt"}).json()["token"] for _ in range(20)}
     assert len(got) == 1
     assert client.get(f"/api/open/{got.pop()}").status_code == 200
+
+
+# ── A6: a thumbnail's size can't be varied to fill the disk with copies of the same picture ──
+
+def test_thumbnail_sizes_come_in_a_few_steps():
+    from app.media import thumb_size
+    assert {thumb_size(s) for s in range(-5, 2000)} == {80, 160, 240, 320, 400}
+    assert [thumb_size(s) for s in (160, 240, 320)] == [160, 240, 320]

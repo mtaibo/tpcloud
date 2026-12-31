@@ -97,6 +97,12 @@ def is_image(path: Path) -> bool:
     return path.suffix.lower() in IMAGE_EXTS
 
 
+def thumb_size(size: int) -> int:
+    """A thumbnail's size, rounded up to a step of 80 px between 80 and 400: each size asked is a
+    file kept on disk, so a page (or anyone with a link) can't ask for hundreds of them per picture."""
+    return min(400, max(80, -(-size // 80) * 80))
+
+
 def is_video(path: Path) -> bool:
     return path.suffix.lower() in VIDEO_EXTS
 
