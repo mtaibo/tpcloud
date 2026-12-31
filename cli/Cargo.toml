@@ -30,15 +30,15 @@ qrcode = { version = "=0.14.1", default-features = false }
 # Announces the host on the local network (Bonjour) where there's no avahi to do it.
 mdns-sd = { version = "=0.22.0", default-features = false }
 ratatui = "=0.29.0"
-serde_json = "=1.0.140"
+serde_json = "=1.0.157"
 sha2 = "=0.10.9"
-tar = "=0.4.44"
+tar = "=0.4.45"
 # The certificate checks for a network's addresses (the host's own authority, pinned).
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "=0.26.11"
 # TLS for GitHub (updates); rustls with its bundled roots, so no system certificates are needed.
 ureq = { version = "=2.12.1", default-features = false, features = ["tls"] }
-zstd = "=0.13.3"
+zstd = "=0.13.4"
 
 # Folders on demand (Linux): the files show up with their names and sizes but are fetched only
 # when opened. Pure Rust, mounting through the system's fusermount3, so the static client keeps
