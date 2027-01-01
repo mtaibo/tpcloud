@@ -229,3 +229,16 @@ def test_a_big_body_is_refused_before_it_is_read(client):
         for _ in range(300):
             yield b"a" * 10_000
     assert client.post(f"/api/share/{token}/auth", content=chunks(), headers={"content-type": "application/json"}).status_code == 413
+
+
+def test_importing_a_folder_never_follows_its_links(client):
+    me, other = _user(), _user()
+    secret = FILES / "users" / other / "private.jpg"
+    secret.write_bytes(b"\xff\xd8\xff\xe0 not mine")
+    folder = FILES / "users" / me / "trip"
+    folder.mkdir()
+    (folder / "stolen.jpg").symlink_to(secret)
+    r = client.post("/api/photos/import", json={"path": f"users/{me}/trip"}, headers=as_user(me))
+    assert r.status_code == 200, r.text
+    assert r.json()["added"] == 0
+    assert not list((FILES / "photos").glob(f"{me}/**/*.jpg"))

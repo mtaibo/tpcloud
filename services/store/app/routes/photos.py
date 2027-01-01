@@ -547,9 +547,13 @@ async def import_folder(request: Request, body: ImportBody, db: Session = Depend
     if not folder.is_dir():
         raise HTTPException(404, "Folder not found")
 
+    # A link inside the folder would copy whatever it points to (another user's files, the
+    # server's) into the gallery, so only the folder's own files are taken, as the zips do.
+    root = folder.resolve()
     files = await run_in_threadpool(lambda: sorted(
         p for p in folder.rglob("*")
-        if p.is_file() and not p.name.startswith(".") and (media.is_image(p) or media.is_video(p))
+        if not p.is_symlink() and p.is_file() and not p.name.startswith(".")
+        and p.resolve().is_relative_to(root) and (media.is_image(p) or media.is_video(p))
     ))
     added = skipped = failed = 0
     photos_base = get_base("external")
@@ -732,7 +736,7 @@ def _run_sanitize(base: Path, dry_run: bool, db: Session) -> dict:
     for root in legacy_roots + current_roots:
         owner_email = root.parent.name if root.name == "Photos" else root.name
         for file_path in sorted(root.rglob("*")):
-            if not file_path.is_file() or file_path.name.startswith("."):
+            if file_path.is_symlink() or not file_path.is_file() or file_path.name.startswith("."):
                 continue
             if file_path.resolve() in canonical_paths:
                 continue
