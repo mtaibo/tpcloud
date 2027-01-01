@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import './glass.js'
 import CommandPalette from './CommandPalette.vue'
 import Icon from './Icon.vue'
@@ -7,6 +7,7 @@ import { ownAddress, signOut as defaultSignOut } from './api.js'
 import { initials } from './format.js'
 import { t } from './i18n.js'
 import { places } from './places.js'
+import { away, go, tellAsked } from './reach.js'
 
 // The bar every app shares: TPCloud, the apps, search, and the person's menu. It shows the apps that
 // fit, the everyday ones first, and the rest are behind «More», however many get added. On a phone the
@@ -21,6 +22,7 @@ const props = defineProps({
 })
 
 const all = computed(() => places(props.user))
+watch(all, list => tellAsked(list), { immediate: true })
 const width = ref(window.innerWidth)
 const onSize = () => { width.value = window.innerWidth }
 const phone = computed(() => width.value < 768)
@@ -110,7 +112,7 @@ onBeforeUnmount(() => {
     </a>
 
     <nav class="pill apps" :aria-label="t('Apps', 'Apps')">
-      <a v-for="p in bar.shown" :key="p.id" :href="p.href" class="app-tab" :aria-label="p.name" :title="p.name" :aria-current="p.id === active ? 'page' : undefined">
+      <a v-for="p in bar.shown" :key="p.id" :href="p.href" class="app-tab" :aria-label="p.name" :title="p.name" :aria-current="p.id === active ? 'page' : undefined" @click="go(p, $event)">
         <Icon :name="p.icon" :size="19" :weight="1.9" fallback="app" /><span>{{ p.name }}</span>
       </a>
       <button v-if="bar.rest.length" ref="moreButton" type="button" class="app-tab more" :class="{ here: inRest }" aria-haspopup="menu" :aria-expanded="open === 'more'" :aria-label="t('More apps', 'Más apps')" :title="t('More apps', 'Más apps')" @click="toggle('more')"><Icon name="ellipsis" :size="19" :weight="2.2" /></button>
@@ -123,7 +125,7 @@ onBeforeUnmount(() => {
 
     <Transition name="drop">
       <div v-if="open === 'more'" ref="panel" class="menu launcher" role="menu" :style="{ '--from': `${from}px` }">
-        <a v-for="p in bar.rest" :key="p.id" :href="p.href" role="menuitem" :aria-current="p.id === active ? 'page' : undefined"><Icon :name="p.icon" :size="26" :weight="1.7" fallback="app" /><span>{{ p.name }}</span></a>
+        <a v-for="p in bar.rest" :key="p.id" :href="p.href" role="menuitem" :aria-current="p.id === active ? 'page' : undefined" @click="open = '', go(p, $event)"><Icon :name="p.icon" :size="26" :weight="1.7" fallback="app" /><span>{{ p.name }}</span></a>
       </div>
       <div v-else-if="open === 'me'" ref="panel" class="menu" role="menu">
         <p class="name">{{ user?.display_name }}</p>
@@ -137,6 +139,14 @@ onBeforeUnmount(() => {
         </template>
       </div>
     </Transition>
+    <div class="away" role="status">
+      <Transition name="drop">
+        <button v-if="away" type="button" :title="t('Close', 'Cerrar')" @click="away = ''">
+          <Icon name="network" :size="20" />
+          <span><b>{{ t(`${away} doesn’t open from here`, `${away} no se abre desde aquí`) }}</b>{{ t('Only at home or through Tailscale.', 'Solo en casa o a través de Tailscale.') }}</span>
+        </button>
+      </Transition>
+    </div>
   </header>
   <CommandPalette v-model:open="searching" :user="user" />
 </template>
@@ -190,6 +200,12 @@ onBeforeUnmount(() => {
 .drop-enter-active, .drop-leave-active { transition: opacity 0.14s, transform 0.18s var(--ease); }
 .drop-enter-from, .drop-leave-to { opacity: 0; transform: translateY(-6px); }
 
+/* Told in passing, under the apps: nobody is taken anywhere. */
+.away { position: absolute; top: calc(var(--bar) - 4px); left: 0; right: 0; display: flex; justify-content: center; padding: 0 12px; pointer-events: none; }
+.away button { display: flex; align-items: center; gap: 13px; padding: 11px 20px 11px 16px; border-radius: 20px; font-size: 15px; line-height: 1.3; text-align: left; color: var(--label-2); background: var(--float); -webkit-backdrop-filter: blur(30px); backdrop-filter: blur(30px); box-shadow: var(--sheet-shadow); pointer-events: auto; }
+.away .icon { flex-shrink: 0; color: var(--accent); }
+.away b { display: block; font-weight: 600; color: var(--label); }
+
 /* The apps that didn't fit, as big as on a phone's screen and as many as there are. */
 .app-tab.here { color: var(--accent); }
 .menu.launcher { right: auto; left: var(--from); width: min(400px, 100vw - 24px); max-height: min(460px, 100dvh - 180px); overflow-y: auto; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 10px; border-radius: 24px; transform: translateX(-50%); }
@@ -206,6 +222,7 @@ onBeforeUnmount(() => {
   .apps { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); justify-content: space-between; height: 60px; background: var(--float); box-shadow: var(--glass-shadow); }
   .app-tab { height: 50px; padding: 0 12px; }
   .menu { top: calc(64px + env(safe-area-inset-top)); }
+  .away { position: fixed; top: auto; bottom: calc(84px + env(safe-area-inset-bottom)); }
   .menu.launcher { position: fixed; left: 50%; top: auto; bottom: calc(82px + env(safe-area-inset-bottom)); }
 }
 </style>

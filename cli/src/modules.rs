@@ -1141,18 +1141,23 @@ pub fn own_origins(settings: &Settings) -> Vec<String> {
 
 /// On TPCloud's own addresses, a module at an origin of its own is only a way there: the same
 /// path at that port, on the same name (its cookie goes there too: cookies don't mind ports).
+/// From where it doesn't open, whoever visits it goes to the dashboard, which says so
+/// (web/ui/reach.js); anything else that asks gets a 404.
 pub fn to_own_origin(m: &Loaded, port: u16, own: &crate::network::OwnHosts, tunnel_host: Option<&str>) -> String {
     let name = &m.installed.name;
     let id = name.replace('-', "_");
     let mut out = format!("# Module {name} {}: at its own origin, port {port} (written by the supervisor on every start)\n", m.installed.version);
     out.push_str(&format!("redir /{name} /{name}/ 308\nhandle /{name}/* {{\n\troute {{\n"));
     if let Some(host) = tunnel_host {
-        out.push_str(&format!("\t\t@m_{id}_tunnel {{\n\t\t\thost {host}\n\t\t\tnot remote_ip {NEARBY}\n\t\t}}\n\t\trespond @m_{id}_tunnel 404\n"));
+        out.push_str(&format!("\t\t@m_{id}_tunnel {{\n\t\t\thost {host}\n\t\t\tnot remote_ip {NEARBY}\n\t\t}}\n"));
+        out.push_str(&format!("\t\t@m_{id}_visit {{\n\t\t\thost {host}\n\t\t\tnot remote_ip {NEARBY}\n\t\t\theader Sec-Fetch-Mode navigate\n\t\t}}\n\t\tredir @m_{id}_visit /?away={name} 302\n"));
+        out.push_str(&format!("\t\trespond @m_{id}_tunnel 404\n"));
     }
     let hosts = own.all();
     if !hosts.is_empty() {
         out.push_str(&format!("\t\t@m_{id}_own host {}\n\t\tredir @m_{id}_own https://{{host}}:{port}{{uri}} 302\n", hosts.join(" ")));
     }
+    out.push_str(&format!("\t\t@m_{id}_astray header Sec-Fetch-Mode navigate\n\t\tredir @m_{id}_astray /?away={name} 302\n"));
     out.push_str(&format!("\t\trespond \"{} opens at its own address, on the home network or Tailscale\" 404\n\t}}\n}}\n", m.manifest.title.replace(['"', '\\', '{', '}', '\n'], "")));
     out
 }
@@ -2190,6 +2195,9 @@ mod tests {
         assert!(main.contains("redir @m_hello_own https://{host}:8444{uri} 302"));
         let tunnel = main.find("respond @m_hello_tunnel 404").unwrap();
         assert!(tunnel < main.find("redir @m_hello_own").unwrap(), "the tunnel's 404 first");
+        // Someone visiting it from there is told on the dashboard instead, never sent to the module.
+        let visit = main.find("redir @m_hello_visit /?away=hello 302").unwrap();
+        assert!(visit < tunnel && main.contains("not remote_ip 10.0.0.0/8") && main.contains("header Sec-Fetch-Mode navigate"), "{main}");
         // Its own origin: each kind of name with its certificate, the module's routes as before.
         let sites = origin_sites(&m, 8444, &own);
         assert!(sites.contains("https://cloud.local:8444, https://tpcloud.local:8444 {\n\tbind 0.0.0.0\n\ttls internal\n\timport module_origin\n"));

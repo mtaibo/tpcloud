@@ -4,6 +4,7 @@ import Icon from './Icon.vue'
 import { ownAddress } from './api.js'
 import { t } from './i18n.js'
 import { places } from './places.js'
+import { go } from './reach.js'
 
 // Ctrl K from anywhere: go to a place, or find a file or a note by its name.
 const open = defineModel('open', { type: Boolean, default: false })
@@ -78,7 +79,11 @@ function move(step) {
 }
 function enter() {
   const hit = hits.value[chosen.value]
-  if (hit) window.location.href = hit.href
+  if (hit) pick(hit)
+}
+function pick(hit, event) {
+  if (hit.external) open.value = false // what there is to say shows under it
+  go(hit, event)
 }
 </script>
 
@@ -89,7 +94,7 @@ function enter() {
         <div class="palette" role="dialog" aria-modal="true" :aria-label="t('Search', 'Buscar')" @keydown.esc="open = false" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="enter">
           <input ref="field" v-model="query" type="text" :placeholder="t('What are you looking for?', '¿Qué buscas?')" :aria-label="t('Search', 'Buscar')" autocomplete="off" spellcheck="false" />
           <div ref="list" class="hits" role="listbox">
-            <a v-for="(h, i) in hits" :key="h.href + h.name" :href="h.href" role="option" tabindex="-1" :aria-selected="i === chosen" @pointermove="chosen = i">
+            <a v-for="(h, i) in hits" :key="h.href + h.name" :href="h.href" role="option" tabindex="-1" :aria-selected="i === chosen" @pointermove="chosen = i" @click="pick(h, $event)">
               <Icon :name="h.icon" :size="19" fallback="app" /><span>{{ h.name }}</span><small>{{ h.kind }}</small>
             </a>
             <p v-if="!hits.length">{{ t('Nothing with that name.', 'No hay nada con ese nombre.') }}</p>

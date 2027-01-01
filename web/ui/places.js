@@ -11,7 +11,7 @@ export function places(user) {
     has('store') && { id: 'photos', name: t('Photos', 'Fotos'), icon: 'photo', href: '/photos/', main: true },
     has('home') && { id: 'house', name: t('House', 'Casa'), icon: 'house', href: '/home/', main: true },
     has('brain') && { id: 'brain', name: t('Brain', 'Cerebro'), icon: 'brain', href: '/brain/', main: true },
-    ...external.map(m => ({ id: m.path, name: m.title, icon: m.icon, href: m.path })),
+    ...external.map(m => ({ id: m.path, name: m.title, icon: m.icon, href: `${m.path.replace(/\/$/, '')}/`, external: true })),
     has('machines') && user?.is_admin && { id: 'machines', name: t('Computers', 'Equipos'), icon: 'desktop', href: '/machines/' },
   ].filter(Boolean)
 }
