@@ -338,13 +338,16 @@ def rename_session(
     return {"name": db_session.name, "kind": db_session.kind}
 
 
+# Closing sessions is how the owner throws out whoever holds a stolen one, so it needs a recent proof
+# of who they are: a stolen session alone can't sign its owner out everywhere else and keep itself.
 @router.delete("/session/{session_row_id}")
 def revoke_session(
     session_row_id: int,
     request: Request,
-    user: User = Depends(require_login),
+    pair: tuple[SessionModel, User] = Depends(current_recent_session),
     session: DBSession = Depends(get_session),
 ):
+    _, user = pair
     db_session = session.exec(
         select(SessionModel).where(
             SessionModel.id == session_row_id,
@@ -364,9 +367,10 @@ def revoke_session(
 @router.delete("/sessions/others")
 def revoke_other_sessions(
     request: Request,
-    user: User = Depends(require_login),
+    pair: tuple[SessionModel, User] = Depends(current_recent_session),
     session: DBSession = Depends(get_session),
 ):
+    _, user = pair
     current = hash_token(session_token(request) or "")
     others = [
         s for s in session.exec(select(SessionModel).where(SessionModel.user_id == user.id)).all()

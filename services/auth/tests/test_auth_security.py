@@ -277,6 +277,22 @@ def test_profile_marks_the_current_session_and_revoke_others_keeps_it(owner):
     assert b.get("/auth/passkey/me").status_code == 401
 
 
+def test_a_stolen_session_cant_sign_its_owner_out_everywhere_else(owner):
+    """A17: closing other sessions is how the owner throws out a thief, so a session that hasn't
+    proved who it is lately can't do it to the owner, one by one or all at once."""
+    user, secret = owner
+    thief = sign_in(user.email, secret)
+    mine = sign_in(user.email, secret)
+    _age_reauth(thief)
+    mine_id = next(s["id"] for s in mine.get("/auth/account/profile").json()["sessions"] if s["current"])
+    assert thief.delete(f"/auth/account/session/{mine_id}").json()["detail"] == "reauth_required"
+    assert thief.delete("/auth/account/sessions/others").json()["detail"] == "reauth_required"
+    assert mine.get("/auth/passkey/me").status_code == 200
+    thief_id = next(s["id"] for s in thief.get("/auth/account/profile").json()["sessions"] if s["current"])
+    assert mine.delete(f"/auth/account/session/{thief_id}").status_code == 200
+    assert thief.get("/auth/passkey/me").status_code == 401
+
+
 def test_native_sign_in_keeps_its_token_through_totp(owner):
     """The `tpcloud` command keeps the token of its password sign-in: completing the code mustn't
     change it under it (browsers' tokens do change, see test_token_rotates_when_totp_completes)."""

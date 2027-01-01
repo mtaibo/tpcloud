@@ -125,8 +125,8 @@ ROUTE_POLICY: dict[tuple[str, str], str] = {
     ("POST", "/auth/account/passkey/add/begin"): "recent",
     ("POST", "/auth/account/passkey/add/complete"): "recent",
     ("PATCH", "/auth/account/session/{session_row_id}"): "login",
-    ("DELETE", "/auth/account/session/{session_row_id}"): "login",
-    ("DELETE", "/auth/account/sessions/others"): "login",
+    ("DELETE", "/auth/account/session/{session_row_id}"): "recent",
+    ("DELETE", "/auth/account/sessions/others"): "recent",
     # TOTP management
     ("GET", "/auth/account/totp/status"): "login",
     ("POST", "/auth/account/totp/setup/begin"): "recent",
