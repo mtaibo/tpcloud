@@ -4,7 +4,7 @@
 //! terminal. Once the answers are applied it stops, and the service starts again as TPCloud.
 //!
 //! Who may set it up: whoever types the 6-digit code shown where the install ran (and in
-//! `sudo tpcloud status`). For a machine with no screen and no SSH, for the first 15 minutes it
+//! `sudo tpcloud status`). For a machine with no screen and no SSH, for the first 5 minutes it
 //! also lets the first device on the local network in without one. Whoever's in gets a token;
 //! everyone else is locked out from then on.
 
@@ -17,7 +17,11 @@ use std::net::{IpAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const OPEN_FOR: Duration = Duration::from_secs(15 * 60);
+const OPEN_FOR: Duration = Duration::from_secs(5 * 60);
+/// Wrong codes before the page stops taking any for `LOCK_FOR` (restarting the service on the
+/// host opens it again).
+const MAX_WRONG_CODES: u32 = 3;
+const LOCK_FOR: Duration = Duration::from_secs(60 * 60);
 const MAX_BODY: usize = 1 << 20;
 
 pub fn code_file() -> std::path::PathBuf {
@@ -270,15 +274,18 @@ fn claim(stream: &mut TcpStream, req: &Request, shared: &Arc<Mutex<Shared>>) -> 
     let given = body["code"].as_str().unwrap_or("").trim().to_string();
     let mut s = shared.lock().unwrap();
     if s.locked_until.is_some_and(|t| Instant::now() < t) {
-        return send_json(stream, 429, json!({"detail": "Too many wrong codes: wait five minutes."}));
+        return send_json(stream, 429, json!({"detail": "Three wrong codes: the setup page takes none for an hour. Restart it on the server (`sudo systemctl restart tpcloud`) to try again now."}));
     }
     let open = s.token.is_none() && s.started.elapsed() < OPEN_FOR;
     let right = !given.is_empty() && constant_eq(&given, &s.code);
     if !(right || (open && given.is_empty())) {
-        s.wrong += 1;
-        if s.wrong >= 10 {
-            s.wrong = 0;
-            s.locked_until = Some(Instant::now() + Duration::from_secs(300));
+        // Only a code typed counts as a guess: going on without one once the page has closed doesn't.
+        if !given.is_empty() {
+            s.wrong += 1;
+            if s.wrong >= MAX_WRONG_CODES {
+                s.wrong = 0;
+                s.locked_until = Some(Instant::now() + LOCK_FOR);
+            }
         }
         return send_json(stream, 403, json!({"detail": if given.is_empty() { "Type the code shown where TPCloud was installed." } else { "That's not the code." }}));
     }
