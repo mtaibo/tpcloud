@@ -468,7 +468,11 @@ class Calendar:
 # ── iCalendar ──
 
 def _ics_text(s: str) -> str:
-    return (s or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r\n", "\\n").replace("\n", "\\n")
+    """A TEXT value: escaped, every kind of line break as \\n and other control characters dropped,
+    so a title can never start a line of its own (a lone CR ends a line for many readers)."""
+    s = (s or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
+    s = s.replace("\r\n", "\n").replace("\r", "\n").replace("\u2028", "\n").replace("\u2029", "\n").replace("\n", "\\n")
+    return "".join(c for c in s if c == "\t" or not (ord(c) < 32 or ord(c) == 127))
 
 
 def _fold(line: str) -> str:

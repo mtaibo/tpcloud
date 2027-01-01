@@ -3796,3 +3796,14 @@ def test_unused_oauth_registrations_dont_pile_up(client, monkeypatch):
     monkeypatch.setattr(oauth_mod, "UNUSED_CLIENTS_MAX", 2)
     assert client.post("/oauth/register", json=cb).status_code == 201
     assert client.post("/oauth/register", json=cb).status_code == 429
+
+
+def test_an_event_title_never_adds_lines_to_the_feed():
+    from app import calendar as C
+    o = {"occ": "e_9-2026-12-14", "all_day": True, "start": "2026-12-14", "end": "2026-12-14", "kind": "event",
+         "calendar_title": "Mine", "location": "", "notes": "", "title": "Lunch\rATTACH:https://evil.example/x\x0bEND:VEVENT"}
+    text = C.ics("Mine", [o])
+    lines = text.split("\r\n")
+    assert not any(l.startswith("ATTACH") for l in lines)
+    assert "\r" not in text.replace("\r\n", "") and "\x0b" not in text
+    assert [l for l in lines if l == "END:VEVENT"] == ["END:VEVENT"]
