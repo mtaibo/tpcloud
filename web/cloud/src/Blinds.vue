@@ -1,8 +1,9 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import BlindWindow from '@ui/BlindWindow.vue'
 import Icon from '@ui/Icon.vue'
 import { api } from '@ui/api.js'
+import { go, halt, motion, report } from '@ui/blindMotion.js'
 import { toast } from '@ui/dialog.js'
 import { t } from '@ui/i18n.js'
 
@@ -14,58 +15,73 @@ const props = defineProps({ user: { type: Object, required: true } })
 const PINNED = ['B0101', 'B0102', 'B0301']
 
 const all = ref([])
-const held = reactive({}) // id -> where the finger is
-const sent = reactive({}) // id -> where it was sent, until it arrives
 
 const blinds = computed(() => {
   const chosen = PINNED.map(id => all.value.find(b => b.id === id)).filter(Boolean)
   return chosen.length ? chosen : all.value.slice(0, 3)
 })
-const real = b => Math.min(100, Math.max(0, Math.round(b.state?.position ?? 0)))
+const shown = b => motion[b.id]?.shown ?? 0
+const going = b => motion[b.id]?.going ?? 0
 const usable = b => Boolean(b.connection?.online && (!b.locked || props.user.is_admin))
-const target = b => sent[b.id] ?? null
 
 function says(b) {
   if (!b.connection?.online) return t('Offline', 'Sin conexión')
-  if (held[b.id] === undefined && b.state?.motor_state) return t('Moving…', 'Moviéndose…')
-  const p = held[b.id] ?? real(b)
+  if (going(b)) return going(b) > 0 ? t('Going up…', 'Subiendo…') : t('Going down…', 'Bajando…')
+  const p = shown(b)
   return p >= 97 ? t('Open', 'Abierta') : p <= 3 ? t('Closed', 'Cerrada') : p > 60 ? t('Almost open', 'Casi abierta') : p < 30 ? t('Almost closed', 'Casi cerrada') : t('Half open', 'A medias')
 }
 
-let soon = null
 async function load() {
   if (document.hidden) return
   try {
     all.value = await api('/home/api/devices/blinds')
-    for (const b of all.value) if (sent[b.id] !== undefined && Math.abs(sent[b.id] - real(b)) < 2) delete sent[b.id]
+    for (const b of all.value) report(b.id, b.state, b.prefs, live)
   } catch {
     all.value = []
   }
 }
-async function send(b, position) {
-  delete held[b.id]
-  sent[b.id] = position
-  try {
-    await api(`/home/api/commands/${b.id}/set/${position}`, { method: 'POST' })
-  } catch {
-    delete sent[b.id]
-    toast(t(`${b.name} didn’t respond`, `${b.name} no ha respondido`), 'warning')
+
+// The house says each step of a blind as it moves; without this, it's asked every few seconds.
+let socket = null
+let live = false
+let again = null
+let gone = false
+function listen() {
+  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/home/api/ws`)
+  socket.onopen = () => { live = true }
+  socket.onmessage = e => {
+    const { event, data } = JSON.parse(e.data)
+    const b = all.value.find(b => b.id === data?.id)
+    if (!b) return
+    if (event === 'device_state') { b.state = data.state; report(b.id, b.state, b.prefs) }
+    if (event === 'device_lock') b.locked = data.locked
+    if (event === 'device_online' || event === 'device_offline') b.connection = { ...b.connection, online: event === 'device_online' }
   }
-  clearTimeout(soon)
-  soon = setTimeout(load, 1200)
+  socket.onclose = () => {
+    live = false
+    if (!gone) again = setTimeout(listen, 5000)
+  }
 }
-async function stop(b) {
-  delete sent[b.id]
+
+async function order(b, path) {
   try {
-    await api(`/home/api/commands/${b.id}/stop`, { method: 'POST' })
+    await api(`/home/api/commands/${b.id}/${path}`, { method: 'POST' })
   } catch {
+    halt(b.id)
     toast(t(`${b.name} didn’t respond`, `${b.name} no ha respondido`), 'warning')
   }
-  load()
+}
+function send(b, position) {
+  go(b.id, position)
+  order(b, `set/${position}`)
+}
+function stop(b) {
+  halt(b.id)
+  order(b, 'stop')
 }
 
 const movable = computed(() => blinds.value.filter(b => b.connection?.online && !b.locked))
-const lower = computed(() => movable.value.some(b => (sent[b.id] ?? real(b)) > 3))
+const lower = computed(() => movable.value.some(b => (motion[b.id]?.target ?? shown(b)) > 3))
 function together() {
   const to = lower.value ? 0 : 100
   movable.value.forEach(b => send(b, to))
@@ -83,14 +99,17 @@ async function lock(b) {
 }
 
 let timer = null
-onMounted(() => {
-  load()
-  timer = setInterval(load, 4000)
+onMounted(async () => {
   document.addEventListener('visibilitychange', load)
+  timer = setInterval(load, 4000)
+  await load()
+  if (all.value.length && !gone) listen()
 })
 onBeforeUnmount(() => {
   clearInterval(timer)
-  clearTimeout(soon)
+  gone = true
+  clearTimeout(again)
+  socket?.close()
   document.removeEventListener('visibilitychange', load)
 })
 </script>
@@ -104,17 +123,15 @@ onBeforeUnmount(() => {
     <div class="rooms">
       <div v-for="b in blinds" :key="b.id">
         <BlindWindow
-          :position="held[b.id] ?? real(b)"
-          :target="target(b)"
+          :position="shown(b)"
+          :target="motion[b.id]?.target ?? null"
           :label="b.name"
           :disabled="!usable(b)"
-          @drag-start="p => { held[b.id] = p }"
-          @drag-move="p => { held[b.id] = p }"
-          @drag-end="p => send(b, p)"
+          @set="p => send(b, p)"
         />
         <div class="room">
           <div><b>{{ b.name }}</b><small>{{ says(b) }}</small></div>
-          <button v-if="b.state?.motor_state" type="button" class="round" :aria-label="t(`Stop ${b.name}`, `Parar ${b.name}`)" :title="t('Stop', 'Parar')" @click="stop(b)"><Icon name="stop" :size="17" /></button>
+          <button v-if="going(b)" type="button" class="round" :aria-label="t(`Stop ${b.name}`, `Parar ${b.name}`)" :title="t('Stop', 'Parar')" @click="stop(b)"><Icon name="stop" :size="17" /></button>
           <button v-else-if="user.is_admin" type="button" class="round" :class="{ on: b.locked }" :aria-pressed="!!b.locked" :aria-label="t(`Lock ${b.name}`, `Bloquear ${b.name}`)" :title="b.locked ? t('Unlock', 'Desbloquear') : t('Lock', 'Bloquear')" @click="lock(b)"><Icon :name="b.locked ? 'lock' : 'lock-open'" :size="18" /></button>
         </div>
       </div>

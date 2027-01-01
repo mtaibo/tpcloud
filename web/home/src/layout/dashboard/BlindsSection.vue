@@ -5,8 +5,8 @@ import { Blinds, ChevronDown, ChevronUp, Lock, LockOpen, Pause } from 'lucide-vu
 import BlindWindow from '@ui/BlindWindow.vue'
 
 import { useDevices } from '@/config/devices'
-import { positions, handlePositions } from '@/config/useBlindAnimations'
-import { dragMove, dragStart, moveBlind, setBlind, stopBlind, toggleLock, blindStatus } from '@/config/blindControl'
+import { motion } from '@ui/blindMotion.js'
+import { moveBlind, shown, setBlind, stopBlind, toggleLock, blindStatus } from '@/config/blindControl'
 import { session } from '@/config/user'
 import { t } from '@ui/i18n.js'
 
@@ -15,7 +15,6 @@ const store = useDevices()
 const isAdmin = computed(() => session.user?.is_admin === true)
 const blinds = computed(() => Object.entries(store.blinds).map(([id, d]) => ({ id, ...d })))
 
-const pos = id => Math.round(positions[id] ?? store.blinds[id]?.state?.position ?? 0)
 const isDisabled = b => !b.connection?.online || (!!b.locked && !isAdmin.value)
 
 const movable = computed(() => blinds.value.filter(b => b.connection?.online && !b.locked))
@@ -42,16 +41,14 @@ const all = dir => movable.value.forEach(b => moveBlind(b.id, dir))
             <div v-else class="grid">
                 <div v-for="b in blinds" :key="b.id" class="blind" :class="{ offline: !b.connection?.online }">
                     <BlindWindow
-                        :position="positions[b.id] ?? 0"
-                        :target="handlePositions[b.id] ?? null"
+                        :position="shown(b.id)"
+                        :target="motion[b.id]?.target ?? null"
                         :label="b.name"
                         :disabled="isDisabled(b)"
-                        @drag-start="dragStart(b.id, $event)"
-                        @drag-move="dragMove(b.id, $event)"
-                        @drag-end="setBlind(b.id, $event)"
+                        @set="setBlind(b.id, $event)"
                     />
                     <div class="under">
-                        <div><b>{{ b.name }}</b><small>{{ blindStatus(b, pos(b.id)) }}</small></div>
+                        <div><b>{{ b.name }}</b><small>{{ blindStatus(b, shown(b.id), motion[b.id]?.going) }}</small></div>
                         <button v-if="isAdmin" type="button" :class="{ on: b.locked }" :aria-pressed="!!b.locked" :aria-label="t(`Lock ${b.name}`, `Bloquear ${b.name}`)" :title="b.locked ? t('Unlock', 'Desbloquear') : t('Lock', 'Bloquear')" @click="toggleLock(b.id)"><Lock v-if="b.locked" :size="18" /><LockOpen v-else :size="18" /></button>
                         <Lock v-else-if="b.locked" :size="18" class="locked" />
                     </div>

@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useDevices } from '@/config/devices'
-import { positions } from '@/config/useBlindAnimations'
+import { shown } from '@/config/blindControl'
 import { session } from '@/config/user'
 
 // The blinds on the plan: a capsule on the window's wall that fills in the label colour (black in
@@ -34,7 +34,7 @@ const blinds = computed(() => {
 
 // How much of the window it covers, 0..1 (tphome's position is how open it is), following the
 // animation while it moves.
-const cover = (id, b) => 1 - Math.min(1, Math.max(0, (positions[id] ?? b.state?.position ?? 0) / 100))
+const cover = id => 1 - Math.min(1, Math.max(0, shown(id) / 100))
 const usable = b => b.connection?.online && (!b.locked || isAdmin.value)
 
 const onClick = id => emit(props.mode === 'config' ? 'pick' : 'select', id)
@@ -54,10 +54,10 @@ const onClick = id => emit(props.mode === 'config' ? 'pick' : 'select', id)
         <rect
             v-if="mode === 'control'"
             :x="c.x" :y="c.y" :rx="THICK / 2"
-            :width="c.horizontal ? Math.max(THICK, c.len * cover(c.id, c.blind)) : c.w"
-            :height="c.horizontal ? c.h : Math.max(THICK, c.len * cover(c.id, c.blind))"
+            :width="c.horizontal ? Math.max(THICK, c.len * cover(c.id)) : c.w"
+            :height="c.horizontal ? c.h : Math.max(THICK, c.len * cover(c.id))"
             class="level"
-            :class="{ empty: cover(c.id, c.blind) === 0 }"
+            :class="{ empty: cover(c.id) === 0 }"
         />
         <g v-if="mode === 'control' && c.blind.locked" :transform="`translate(${c.x + c.w / 2}, ${c.y + c.h / 2})`" class="lock">
             <circle r="7" />
@@ -72,7 +72,7 @@ const onClick = id => emit(props.mode === 'config' ? 'pick' : 'select', id)
 <style scoped>
 .blind { cursor: pointer; pointer-events: all; }
 .track { fill: var(--plan-track); stroke: var(--plan-bg); stroke-width: 2.5; paint-order: stroke; transition: fill 0.2s; }
-.level { fill: var(--plan-blind); transition: width 0.4s var(--ease), height 0.4s var(--ease), fill 0.3s; }
+.level { fill: var(--plan-blind); transition: fill 0.3s; }
 .level.empty { fill: transparent; }
 .off .level { fill: var(--gray); }
 .lock circle { fill: var(--plan-blind); stroke: var(--plan-bg); stroke-width: 1.5; }

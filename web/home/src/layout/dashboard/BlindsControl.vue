@@ -5,8 +5,8 @@ import { ChevronDown, ChevronUp, Lock, LockOpen, Pause } from 'lucide-vue-next'
 import BlindWindow from '@ui/BlindWindow.vue'
 
 import { useDevices } from '@/config/devices'
-import { positions, handlePositions, getAnim } from '@/config/useBlindAnimations'
-import { dragMove, dragStart, moveBlind, setBlind, stopBlind, toggleLock, blindStatus } from '@/config/blindControl'
+import { motion } from '@ui/blindMotion.js'
+import { moveBlind, shown, setBlind, stopBlind, toggleLock, blindStatus } from '@/config/blindControl'
 import { t } from '@ui/i18n.js'
 import { session } from '@/config/user'
 
@@ -16,10 +16,8 @@ const props = defineProps({ id: { type: String, required: true } })
 
 const store = useDevices()
 const device = computed(() => store.blinds[props.id])
-getAnim(props.id, device.value?.state?.position ?? 0)
-
-const fill = computed(() => positions[props.id] ?? 0)
-const target = computed(() => handlePositions[props.id] ?? 0)
+const fill = computed(() => shown(props.id))
+const target = computed(() => motion[props.id]?.target ?? null)
 const isAdmin = computed(() => session.user?.is_admin === true)
 const disabled = computed(() => !device.value?.connection?.online || (!!device.value?.locked && !isAdmin.value))
 </script>
@@ -31,11 +29,9 @@ const disabled = computed(() => !device.value?.connection?.online || (!!device.v
             :target="target"
             :label="device.name"
             :disabled="disabled"
-            @drag-start="dragStart(id, $event)"
-            @drag-move="dragMove(id, $event)"
-            @drag-end="setBlind(id, $event)"
+            @set="setBlind(id, $event)"
         />
-        <p>{{ blindStatus(device, fill) }}<template v-if="device.locked">, {{ t('locked', 'bloqueada') }}</template></p>
+        <p>{{ blindStatus(device, fill, motion[id]?.going) }}<template v-if="device.locked">, {{ t('locked', 'bloqueada') }}</template></p>
         <div class="buttons">
             <button type="button" :aria-label="t('Raise', 'Subir')" :disabled="disabled" @click="moveBlind(id, 'up')"><ChevronUp :size="24" /></button>
             <button type="button" :aria-label="t('Stop', 'Parar')" :disabled="disabled" @click="stopBlind(id)"><Pause :size="20" fill="currentColor" /></button>
