@@ -3807,3 +3807,33 @@ def test_an_event_title_never_adds_lines_to_the_feed():
     assert not any(l.startswith("ATTACH") for l in lines)
     assert "\r" not in text.replace("\r\n", "") and "\x0b" not in text
     assert [l for l in lines if l == "END:VEVENT"] == ["END:VEVENT"]
+
+
+def test_an_app_that_only_calls_itself_claude_is_not_shown_as_claude(client):
+    """A18: anyone may register an app named «Claude»; unless it goes back to Claude's own address
+    (or to this computer, as CLIs do) the consent warns and its grant isn't labelled as Claude."""
+    import urllib.parse
+    owner = {"cookie": "session=ok"}
+
+    def ask(name, uri):
+        cid = client.post("/oauth/register", json={"client_name": name, "redirect_uris": [uri]}).json()["client_id"]
+        _, challenge = _pkce()
+        q = {"response_type": "code", "client_id": cid, "redirect_uri": uri,
+             "code_challenge": challenge, "code_challenge_method": "S256"}
+        r = client.get("/oauth/authorize", params=q, headers=owner, follow_redirects=False)
+        rid = urllib.parse.parse_qs(urllib.parse.urlsplit(r.headers["location"]).query)["r"][0]
+        return rid, client.get(f"/api/oauth/requests/{rid}", headers=owner).json()
+
+    rid, fake = ask("Claude", "https://claude.evil.example/api/mcp/auth_callback")
+    assert fake["kind"] == "other" and fake["claims"] == "claude"
+    client.post(f"/api/oauth/requests/{rid}/approve", headers=owner, json={"allow": ["projects/**"], "write": "none"})
+    grant = next(g for g in client.get("/api/grants", headers=owner).json() if g["client"] and g["client"]["name"] == "Claude")
+    assert grant["kind"] == "other"
+
+    for name, uri, kind in (("Claude", "https://claude.ai/api/mcp/auth_callback", "claude"),
+                            ("Claude Code", "http://localhost:43123/callback", "claude"),
+                            ("ChatGPT", "https://chatgpt.com/connector_platform_oauth_redirect", "chatgpt"),
+                            ("Cursor", "cursor://anysphere.cursor-retrieval/oauth/callback", "cursor"),
+                            ("My script", "https://example.org/cb", "other")):
+        _, real = ask(name, uri)
+        assert real["kind"] == kind and not real.get("claims"), (name, real)

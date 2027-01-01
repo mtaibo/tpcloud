@@ -20,6 +20,7 @@ const branches = ref([])
 const chosen = reactive(new Set(['projects', 'topics', 'udc']))
 const extra = ref('')
 const form = reactive({ ceiling: 'normal', write: 'append', system: false })
+const CLAIMED = { claude: 'Claude', chatgpt: 'ChatGPT', codex: 'Codex', gemini: 'Gemini', cursor: 'Cursor' }
 
 const writeOptions = computed(() => [
   { value: 'none', label: t('Read', 'Leer') },
@@ -98,6 +99,10 @@ onMounted(async () => {
         <p class="subheadline secondary">{{ t('After you allow it, you’ll go back to', 'Cuando lo permitas, volverás a') }} <b>{{ req.redirect_host }}</b>.
           {{ req.existing ? t('It was connected before: these are its current permissions.', 'Ya estaba conectada: estos son sus permisos actuales.') : '' }}</p>
 
+        <p v-if="req.claims" class="footnote note warn claims"><Icon name="warning" :size="13" /> {{ t(
+          `It calls itself ${CLAIMED[req.claims] || req.claims}, but it would send you back to ${req.redirect_host}, which isn't theirs. If you didn't start this from ${CLAIMED[req.claims] || req.claims} yourself, deny it.`,
+          `Dice ser ${CLAIMED[req.claims] || req.claims}, pero te devolvería a ${req.redirect_host}, que no es suyo. Si no lo has empezado tú desde ${CLAIMED[req.claims] || req.claims}, recházalo.`) }}</p>
+
         <h2 class="label">{{ t('What it may see', 'Qué puede ver') }}</h2>
         <div class="card list">
           <label v-for="b in branches" :key="b" class="check">
@@ -147,6 +152,7 @@ h1 { text-align: center; }
 .toggle-row { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-radius: 14px; background: var(--cell); font-size: 15px; }
 .note { padding: 0 4px; display: flex; gap: 5px; align-items: center; }
 .warn { color: var(--orange); }
+.claims { color: var(--red); align-items: flex-start; margin-bottom: 8px; }
 .buttons { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
 .buttons .btn { height: 50px; font-size: 17px; }
 .centre { display: grid; place-items: center; padding: 30px; }

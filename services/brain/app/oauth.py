@@ -147,6 +147,34 @@ def kind_of(name: str, *urls: str) -> str:
     return "other"
 
 
+# Where each known app sends the browser back after consent. An app's name is whatever whoever
+# registered it wrote, so it's only taken at its word when it goes back to one of these.
+KIND_HOSTS = {
+    "claude": ("claude.ai", "claude.com", "anthropic.com"),
+    "chatgpt": ("chatgpt.com", "openai.com"),
+    "codex": ("chatgpt.com", "openai.com"),
+    "gemini": ("google.com",),
+    "cursor": ("cursor.com", "cursor.sh"),
+}
+
+
+def client_kind(name: str, client_uri: str, redirect_uri: str) -> tuple[str, str | None]:
+    """What an app is, and what it only claims to be. An app named «Claude» that sends the code to
+    another site is shown as an unknown app that claims to be Claude. Back to this computer (a CLI
+    listening on localhost) or to a native app's own scheme, the name is trusted: only software on
+    the owner's own device receives that code."""
+    claimed = kind_of(name, client_uri, redirect_uri)
+    if claimed == "other":
+        return claimed, None
+    u = urllib.parse.urlsplit(redirect_uri)
+    if u.scheme not in ("http", "https"):
+        return claimed, None
+    host = (u.hostname or "").lower().rstrip(".")
+    if u.scheme == "http" or any(host == h or host.endswith("." + h) for h in KIND_HOSTS.get(claimed, ())):
+        return claimed, None
+    return "other", claimed
+
+
 def _public_host(host: str) -> bool:
     try:
         infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
@@ -342,8 +370,9 @@ class OAuth:
         client = self.client(r["client_id"])
         existing = self._grant_for(owner, client.client_id)
         g = self.grants.get(owner, existing) if existing else None
+        kind, claims = client_kind(client.name, client.client_uri or "", r["redirect_uri"])
         return {"id": rid, "client": client.public(), "redirect_host": urllib.parse.urlsplit(r["redirect_uri"]).netloc
-                or r["redirect_uri"].split(":", 1)[0], "kind": kind_of(client.name, client.client_uri or "", r["redirect_uri"]),
+                or r["redirect_uri"].split(":", 1)[0], "kind": kind, "claims": claims,
                 "existing": g.public() if g and g.active else None}
 
     def _grant_for(self, owner: str, client_id: str) -> str | None:
@@ -369,7 +398,7 @@ class OAuth:
         the app a code. Returns where to send the browser."""
         r = self._take_request(owner, rid)
         client = self.client(r["client_id"])
-        kind = kind_of(client.name, client.client_uri or "", r["redirect_uri"])
+        kind, _ = client_kind(client.name, client.client_uri or "", r["redirect_uri"])
         fields = {k: settings.get(k) for k in ("allow", "deny", "ceiling", "write", "system")}
         name = (settings.get("name") or client.name).strip()[:80] or client.name
         existing = self._grant_for(owner, client.client_id)
