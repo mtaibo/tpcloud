@@ -30,6 +30,7 @@ from routes.reauth import router as reauth_router
 from routes.modules import router as modules_router
 import access_log
 import body_limit
+import lockout
 import home_ip
 from config import LOCAL_ADDRESSES, ORIGINS
 from security import cross_site
@@ -67,6 +68,13 @@ async def lifespan(app: FastAPI):
 
 access_log.install()
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.exception_handler(lockout.Locked)
+async def _locked(request, exc: lockout.Locked):
+    return lockout.locked_response(exc)
+
+
 app.include_router(passkey_router)
 app.include_router(account_router)
 app.include_router(admin_router)

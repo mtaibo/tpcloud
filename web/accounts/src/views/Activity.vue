@@ -27,6 +27,7 @@ onMounted(async () => { events.value = await api('/auth/account/activity?limit=3
 const kinds = {
   signin: { icon: 'checkmark', tint: 'green' },
   failed: { icon: 'warning', tint: 'red' },
+  locked: { icon: 'lock', tint: 'red' },
   revoked: { icon: 'xmark', tint: 'orange' },
   signout: { icon: 'sign-out', tint: 'gray' },
 }
@@ -36,6 +37,8 @@ const details = {
   'Contraseña incorrecta': 'Incorrect password',
   'Código de verificación incorrecto': 'Incorrect verification code',
   'La passkey no se pudo verificar': 'The passkey couldn’t be verified',
+  'Tres contraseñas incorrectas: bloqueada un día': 'Three wrong passwords: locked for a day',
+  'Tres códigos incorrectos: bloqueada un día': 'Three wrong codes: locked for a day',
 }
 function detail(text) {
   if (!text || lang.value === 'es') return text
@@ -54,6 +57,7 @@ function title(e) {
     return method ? t(`Signed in with ${method}`, `Inicio de sesión con ${method}`) : t('Signed in', 'Inicio de sesión')
   }
   if (e.kind === 'failed') return detail(e.detail) || t('Failed attempt', 'Intento fallido')
+  if (e.kind === 'locked') return detail(e.detail) || t('Password and codes locked for a day', 'Contraseña y códigos bloqueados un día')
   if (e.kind === 'revoked') return !e.method ? detail(e.detail) || t('Sessions logged out', 'Sesiones cerradas') : e.detail ? t(`You logged out ${e.detail}`, `Cerraste la sesión de ${e.detail}`) : t('Session logged out', 'Sesión cerrada')
   return t('Logged out', 'Cierre de sesión')
 }

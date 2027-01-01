@@ -476,6 +476,9 @@ enum UsersAction {
     /// Remove an account's two-step verification: it sets it up again at its next password sign-in
     /// (a lost authenticator, or a restore without its keys). On the server only.
     ResetTotp { email: String },
+    /// Let an account's password and codes work again after three wrong tries locked them for a day.
+    /// On the server only.
+    Unlock { email: String },
 }
 
 fn main() {
@@ -579,6 +582,12 @@ fn run() -> Result<()> {
         Some(Command::Update { force, all, from }) if host_here() => update::command(force, all, from),
         Some(Command::Update { from: Some(_), .. }) => anyhow::bail!("--from is for a server: run it there"),
         Some(Command::Update { .. }) => client::self_update(),
+        // Only the server itself opens a locked account, whoever the command is signed in as.
+        #[cfg(feature = "host")]
+        Some(Command::Users { action: Some(UsersAction::Unlock { email }) }) if host_here() => {
+            install::require_root("Unlocking an account")?;
+            users::unlock(&email)
+        }
         // Accounts: over the network when signed in to one; on a server, also right here.
         Some(Command::Users { action }) if client::signed_in() || !host_here() => client::users(match action {
             None | Some(UsersAction::List) => client::UsersRemote::List,
@@ -586,6 +595,7 @@ fn run() -> Result<()> {
             Some(UsersAction::Remove { email }) => client::UsersRemote::Remove { email },
             Some(UsersAction::Admin { email }) => client::UsersRemote::Admin { email },
             Some(UsersAction::ResetTotp { .. }) => anyhow::bail!("two-step verification is reset on the server itself: `sudo tpcloud users reset-totp <email>` there"),
+            Some(UsersAction::Unlock { .. }) => anyhow::bail!("an account is unlocked on the server itself: `sudo tpcloud users unlock <email>` there"),
         }),
         #[cfg(feature = "host")]
         Some(Command::Users { action }) => match action {

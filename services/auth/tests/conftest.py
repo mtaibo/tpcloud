@@ -37,6 +37,8 @@ def _fresh_limits():
     for limiter in (security.login_failures, security.ip_failures, security.user_failures):
         limiter._failures.clear()
     security._last_totp_step.clear()
+    import lockout
+    lockout.clear_memory()
     yield
 
 

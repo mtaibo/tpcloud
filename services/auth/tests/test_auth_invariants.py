@@ -334,7 +334,10 @@ def test_overlength_passwords_never_crash_and_count_as_failures(owner):
     r = c.post("/auth/password/login", json={"email": user.email, "password": huge})
     assert r.status_code == 401
     # Failure was recorded (not skipped by a 500 crash).
-    assert f"email:{user.email}" in security.login_failures._failures
+    from database import engine
+    from sqlmodel import Session as DBSession
+    with DBSession(engine) as db:
+        assert db.get(User, user.id).password_failures == 1
 
     authed = sign_in(user.email, secret)
     assert authed.patch("/auth/account/password", json={"current_password": PASSWORD, "new_password": huge}).status_code == 400

@@ -86,7 +86,15 @@ async function post(path, body) {
     body: body ? JSON.stringify(body) : undefined,
   })
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : null
-  if (!res.ok) throw new Error(data?.detail || 'Something went wrong. Please try again.')
+  if (!res.ok) {
+    let message = data?.detail || 'Something went wrong. Please try again.'
+    // Three wrong passwords or codes: say until when, in this device's own time.
+    if (data?.locked_until) {
+      const until = new Date(data.locked_until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+      message = message.replace('locked for a day', `locked until ${until}`)
+    }
+    throw new Error(message)
+  }
   return data
 }
 

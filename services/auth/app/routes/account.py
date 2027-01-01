@@ -8,6 +8,7 @@ from sqlmodel import Session as DBSession, select
 
 from database import get_session
 from dependencies import current_recent_session, require_login, require_recent_auth
+import lockout
 from config import ORIGINS, RP_ID, RP_NAME, passkey_address_for, rp_id_for
 from models import LoginEvent, PasskeyCredential, Session as SessionModel, User
 from security import (
@@ -80,6 +81,8 @@ def get_profile(
         "has_password": user.password_hash is not None,
         "totp_enabled": user.totp_secret is not None,
         "failures_reviewed_at": iso(user.failures_reviewed_at),
+        # Three wrong passwords or codes lock them for a day (lockout.py): the pages say so.
+        "locked_until": lockout.status(user)["locked_until"],
         "language": user.language,
         # The name passkeys belong to, and the address to make and use them at when this page's
         # address can't (cloud.local on a network with a domain).
@@ -183,14 +186,15 @@ def change_password(
     new_password = validate_new_password(raw_new, user)
 
     if user.password_hash:
-        user_key = f"user:{user.id}"
-        user_failures.check(user_key)
+        lockout.begin(session, user, user.email, lockout.PASSWORD)
         raw_current = body.get("current_password")
         current_password = raw_current if isinstance(raw_current, str) else ""
         if not verify_password(current_password, user.password_hash):
-            user_failures.fail(user_key)
+            if lockout.failed(session, user, user.email, lockout.PASSWORD):
+                record_event(request, user.id, "locked", "password", "Tres contraseñas incorrectas: bloqueada un día")
+                lockout.begin(session, user, user.email, lockout.PASSWORD)  # raises Locked
             raise HTTPException(status_code=401, detail=say(user, "The current password is incorrect", "Contraseña actual incorrecta"))
-        user_failures.reset(user_key)
+        lockout.succeeded(session, user, user.email, lockout.PASSWORD)
 
     db_user = session.get(User, user.id)
     db_user.password_hash = hash_password(new_password)

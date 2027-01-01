@@ -4,12 +4,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlmodel import Session as DBSession, select
 
+import lockout
 from config import RP_NAME
 from database import get_session
 from dependencies import require_half_session
 from models import PasskeyCredential, Session as SessionModel, User
 from secrets_box import seal
-from security import ExpiringDict, ip_failures, login_failures, user_failures, verify_password, verify_totp
+from security import ExpiringDict, ip_failures, user_failures, verify_password, verify_totp
 from sessions import complete_totp, start_session
 from utils import get_client_ip, record_event
 
@@ -17,7 +18,7 @@ router = APIRouter(prefix="/auth/password")
 
 # Wrong codes a half-signed-in session may try before it's thrown away and the password has to be
 # entered again. Keyed by `db_session.id` (row id, never the raw token) with bounded TTL/size.
-_TOTP_ATTEMPTS_PER_SESSION = 5
+_TOTP_ATTEMPTS_PER_SESSION = lockout.MAX_FAILURES
 _totp_attempts = ExpiringDict(ttl=15 * 60, max_size=5000)
 
 # A secret offered to a half-signed-in session during initial enrollment, kept until its first code
@@ -61,20 +62,30 @@ def password_login(
         raise HTTPException(status_code=400, detail="Email and password are required.")
 
     ip = get_client_ip(request)
-    email_key, ip_key = f"email:{email}", f"ip:{ip}"
-    login_failures.check(email_key)
+    ip_key = f"ip:{ip}"
     ip_failures.check(ip_key)
 
     user = session.exec(select(User).where(User.email == email)).first()
+    # Three wrong passwords lock the account's password and codes for a day (lockout.py); counted
+    # as the attempt starts, so a burst sent at once gets three tries between them.
+    try:
+        lockout.begin(session, user, email, lockout.PASSWORD)
+    except lockout.Locked:
+        ip_failures.done(ip_key)
+        raise
     password_ok = verify_password(password, user.password_hash if user else None)
     if not user or not user.password_hash or not password_ok:
-        login_failures.fail(email_key)
         ip_failures.fail(ip_key)
+        just_locked = lockout.failed(session, user, email, lockout.PASSWORD)
         if user:
             record_event(request, user.id, "failed", "password", "Contraseña incorrecta")
+            if just_locked:
+                record_event(request, user.id, "locked", "password", "Tres contraseñas incorrectas: bloqueada un día")
+        if just_locked:
+            lockout.begin(session, user, email, lockout.PASSWORD)  # raises Locked, with its time
         raise HTTPException(status_code=401, detail="Incorrect email or password.")
 
-    login_failures.reset(email_key)
+    lockout.succeeded(session, user, email, lockout.PASSWORD)
     ip_failures.done(ip_key)
 
     # A password alone never signs in. If the account has no TOTP yet:
@@ -183,17 +194,19 @@ def verify_totp_code(
     if not user.totp_secret:
         raise HTTPException(status_code=400, detail="Two-step verification isn't set up.")
 
-    user_key = f"user:{user.id}"
-    user_failures.check(user_key)
-
+    lockout.begin(session, user, user.email, lockout.CODE)
     if not verify_totp(user.totp_secret, body.code, user.id):
-        user_failures.fail(user_key)
         record_event(request, user.id, "failed", "password", "Código de verificación incorrecto")
+        if lockout.failed(session, user, user.email, lockout.CODE):
+            record_event(request, user.id, "locked", "totp", "Tres códigos incorrectos: bloqueada un día")
+            session.delete(db_session)
+            session.commit()
+            lockout.begin(session, user, user.email, lockout.CODE)  # raises Locked, with its time
         _record_half_session_failure(session, db_session)
         raise HTTPException(status_code=401, detail="Incorrect code.")
 
     _totp_attempts.pop(db_session.id)
-    user_failures.reset(user_key)
+    lockout.succeeded(session, user, user.email, lockout.CODE)
 
     response = JSONResponse({"status": "ok"})
     complete_totp(session, request, response, db_session, grant_reauth=True)

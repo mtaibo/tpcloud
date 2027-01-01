@@ -17,6 +17,11 @@ class User(SQLModel, table=True):
     failures_reviewed_at: Optional[datetime] = Field(default=None)
     # "en" or "es", picked in Cuenta → Idioma; unset until then (the web follows the browser).
     language: Optional[str] = Field(default=None)
+    # Wrong passwords and wrong codes in a row, and the lock the third one sets (lockout.py).
+    password_failures: int = Field(default=0)
+    code_failures: int = Field(default=0)
+    last_failure_at: Optional[datetime] = Field(default=None)
+    locked_until: Optional[datetime] = Field(default=None)
 
 
 class PasskeyCredential(SQLModel, table=True):

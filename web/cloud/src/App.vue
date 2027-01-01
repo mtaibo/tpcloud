@@ -50,6 +50,12 @@ const today = computed(() => {
   return text.charAt(0).toUpperCase() + text.slice(1)
 })
 // Failed sign-ins this week that the owner hasn't confirmed as their own (in Cuenta → Actividad).
+const lockedUntil = computed(() => {
+  const until = profile.value?.locked_until
+  return until && new Date(until) > Date.now()
+    ? new Date(until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+    : ''
+})
 const failures = computed(() => {
   const reviewed = profile.value?.failures_reviewed_at ? new Date(profile.value.failures_reviewed_at) : 0
   return activity.value.filter(e => e.kind === 'failed' && Date.now() - new Date(e.at) < 7 * 86400000 && new Date(e.at) > reviewed).length
@@ -119,6 +125,15 @@ async function confirmSignOut() {
         <MachinesCard v-if="desktop && user.is_admin && user.modules?.includes('machines')" />
         <QuickAccess v-if="desktop" :user="user" />
       </div>
+
+      <a v-if="lockedUntil" href="/accounts/activity" class="banner">
+        <Icon name="lock" :size="22" />
+        <span class="subheadline">
+          {{ t(`After three wrong tries, your password and codes are locked until ${lockedUntil}. Your passkey still works. To unlock sooner, on the server: sudo tpcloud users unlock ${profile.email}`,
+               `Tras tres intentos fallidos, tu contraseña y tus códigos están bloqueados hasta ${lockedUntil}. Tu passkey sigue funcionando. Para desbloquearlo antes, en el servidor: sudo tpcloud users unlock ${profile.email}`) }}
+        </span>
+        <Icon name="chevron-right" :size="17" :weight="2.4" class="row-chevron" />
+      </a>
 
       <a v-if="failures" href="/accounts/activity" class="banner">
         <Icon name="warning" :size="22" />

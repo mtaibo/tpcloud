@@ -17,6 +17,7 @@ from webauthn import generate_authentication_options, verify_authentication_resp
 from webauthn.helpers import options_to_json
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
+import lockout
 from config import ORIGINS, RP_ID, rp_id_for
 from database import get_session
 from dependencies import current_session
@@ -57,6 +58,8 @@ def _methods(db: DBSession, user: User, host: str = "") -> dict:
         "passkey": passkey_here,
         "totp": totp,
         "password": not all_passkeys and not totp and user.password_hash is not None,
+        # Codes and the password refused until then (lockout.py): a passkey still works.
+        "locked_until": lockout.status(user)["locked_until"],
     }
 
 
@@ -148,13 +151,14 @@ def totp(
     user = db.get(User, db_session.user_id)
     if not user.totp_secret:
         raise HTTPException(status_code=400, detail="Two-step verification isn't set up.")
-    user_key = f"user:{user.id}"
-    user_failures.check(user_key)
+    lockout.begin(db, user, user.email, lockout.CODE)
     if not verify_totp(user.totp_secret, body.code, user.id):
-        user_failures.fail(user_key)
         record_event(request, user.id, "failed", "totp", "Código incorrecto al confirmar la identidad")
+        if lockout.failed(db, user, user.email, lockout.CODE):
+            record_event(request, user.id, "locked", "totp", "Tres códigos incorrectos: bloqueada un día")
+            lockout.begin(db, user, user.email, lockout.CODE)  # raises Locked
         raise HTTPException(status_code=401, detail="Incorrect code.")
-    user_failures.reset(user_key)
+    lockout.succeeded(db, user, user.email, lockout.CODE)
     return _done(db, request, db_session, "totp")
 
 
@@ -168,11 +172,12 @@ def password(
     user = db.get(User, db_session.user_id)
     if not _methods(db, user, request.headers.get("host", ""))["password"]:
         raise HTTPException(status_code=400, detail="Use a passkey or a code.")
-    user_key = f"user:{user.id}"
-    user_failures.check(user_key)
+    lockout.begin(db, user, user.email, lockout.PASSWORD)
     if not verify_password(body.password, user.password_hash):
-        user_failures.fail(user_key)
         record_event(request, user.id, "failed", "password", "Contraseña incorrecta al confirmar la identidad")
+        if lockout.failed(db, user, user.email, lockout.PASSWORD):
+            record_event(request, user.id, "locked", "password", "Tres contraseñas incorrectas: bloqueada un día")
+            lockout.begin(db, user, user.email, lockout.PASSWORD)  # raises Locked
         raise HTTPException(status_code=401, detail="Incorrect password.")
-    user_failures.reset(user_key)
+    lockout.succeeded(db, user, user.email, lockout.PASSWORD)
     return _done(db, request, db_session, "password")

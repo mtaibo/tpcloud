@@ -44,6 +44,10 @@ def init_db():
             "ALTER TABLE passkey_credentials ADD COLUMN sign_count INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE sessions ADD COLUMN reauth_at DATETIME",
             "ALTER TABLE sessions ADD COLUMN pending_enrollment BOOLEAN NOT NULL DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN password_failures INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN code_failures INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN last_failure_at DATETIME",
+            "ALTER TABLE users ADD COLUMN locked_until DATETIME",
         ]:
             try:
                 conn.execute(text(sql))

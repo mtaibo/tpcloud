@@ -51,6 +51,8 @@ pub struct User {
     pub email: String,
     pub admin: bool,
     pub totp: bool,
+    /// Its password and codes are locked until then (three wrong tries): an ISO time.
+    pub locked_until: Option<String>,
 }
 
 pub fn list() -> Result<Vec<User>> {
@@ -65,6 +67,7 @@ pub fn list() -> Result<Vec<User>> {
             email: u["email"].as_str().unwrap_or("").to_string(),
             admin: u["admin"].as_bool().unwrap_or(false),
             totp: u["totp"].as_bool().unwrap_or(false),
+            locked_until: u["locked_until"].as_str().map(str::to_string),
         })
         .collect())
 }
@@ -98,6 +101,15 @@ pub fn reset_totp(email: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn unlock(email: &str) -> Result<()> {
+    let out = python("manage.py", &["unlock", email], &[])?;
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    ui::done(String::from_utf8_lossy(&out.stdout).trim());
+    Ok(())
+}
+
 pub fn create_owner(email: &str, password: &str) -> Result<()> {
     let out = python("bootstrap.py", &[], &[("OWNER_EMAIL", email), ("OWNER_PASSWORD", password)])?;
     if !out.status.success() {
@@ -119,6 +131,16 @@ pub fn print_list() -> Result<()> {
             u.email,
             ui::dim(&format!("{}{}", if u.admin { "  admin" } else { "" }, if u.totp { "  2FA" } else { "" }))
         );
+        if let Some(until) = &u.locked_until {
+            println!(
+                "    {}",
+                ui::warn_text(&format!(
+                    "password and codes locked until {} UTC (three wrong tries): `sudo tpcloud users unlock {}`",
+                    until.get(..16).unwrap_or(until).replace('T', " "),
+                    u.email
+                ))
+            );
+        }
     }
     Ok(())
 }

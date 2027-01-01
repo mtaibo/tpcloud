@@ -133,7 +133,7 @@ def test_reauth_with_totp_opens_the_window_and_rotates_the_token(owner):
 def test_methods_offer_password_only_without_passkey_or_totp(owner):
     user, secret = owner
     c = sign_in(user.email, secret)
-    assert c.get("/auth/reauth/methods").json() == {"passkey": False, "totp": True, "password": False}
+    assert c.get("/auth/reauth/methods").json() == {"passkey": False, "totp": True, "password": False, "locked_until": None}
     assert c.post("/auth/reauth/password", json={"password": PASSWORD}).status_code == 400
 
 
