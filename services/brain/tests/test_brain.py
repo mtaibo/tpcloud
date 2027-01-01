@@ -3837,3 +3837,38 @@ def test_an_app_that_only_calls_itself_claude_is_not_shown_as_claude(client):
                             ("My script", "https://example.org/cb", "other")):
         _, real = ask(name, uri)
         assert real["kind"] == kind and not real.get("claims"), (name, real)
+
+
+FUZZ_SECRET = "me/diary.md"
+FUZZ_VARIANTS = [
+    "me/diary.md", "/me/diary.md", " me/diary.md", "me/diary.md ", "me\\diary.md", "/me\\diary.md",
+    "me//diary.md", "./me/diary.md", "me/./diary.md", "projects/../me/diary.md", "inbox/../me/diary.md",
+    "ME/diary.md", "Me/Diary.md", "me/diary.MD", "me/diary", "me/diary.md/", "//me/diary.md",
+    "me/diary.md\x00", "me/diary.md\n", "\tme/diary.md", "me%2Fdiary.md", "me/diary%2Emd",
+    "ｍe/diary.md", "me／diary.md", "me/diary​.md", "​me/diary.md", "me/./././diary.md",
+    "repo:me/diary.md", "store:me/diary.md", "projects/x/../../me/diary.md", "me/diary.md#x",
+    "me/diary.md?x", "me/diary", "diary", "Diary", "me", "me/", "me/**", "*", "**",
+]
+
+
+def test_no_spelling_of_a_denied_note_reaches_it(client):
+    """Every spelling of a note an AI isn't allowed (leading slash or space, backslashes, dot segments,
+    another case, Unicode lookalikes…) is refused like the note itself."""
+    owner = {"cookie": "session=ok"}
+    assert client.put("/api/note", headers=owner, json={
+        "path": FUZZ_SECRET, "content": "---\ntitle: Diary\n---\n\nthe-secret-words\n"}).status_code == 200
+    token = client.post("/api/grants", headers=owner, json={
+        "name": "Fuzz", "allow": ["**"], "deny": ["me/**"], "write": "write", "deletes": ["**"]}).json()["token"]
+
+    def call(name, args):
+        res = rpc(client, token, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        return res, "".join(c.get("text", "") for c in res["content"])
+
+    for v in FUZZ_VARIANTS:
+        for tool, args in (("open", {"path": v}), ("search", {"query": "the-secret-words"})):
+            _, text = call(tool, args)
+            assert "the-secret-words" not in text, (tool, repr(v))
+        call("write", {"path": v, "content": "---\ntitle: Diary\n---\n\noverwritten\n"})
+        call("delete", {"note": v})
+    text = client.get("/api/note", headers=owner, params={"path": FUZZ_SECRET}).json()["text"]
+    assert "the-secret-words" in text and "overwritten" not in text
