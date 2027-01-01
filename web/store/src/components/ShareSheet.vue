@@ -150,7 +150,7 @@ async function shareNative() {
 
       <label v-if="isFolder" class="opt"><span>{{ t('They can add and change things', 'Pueden añadir y cambiar cosas') }}</span><Toggle v-model="editable" :label="t('They can add and change things', 'Pueden añadir y cambiar cosas')" /></label>
       <label class="opt"><span>{{ t('Ask for a password', 'Pedir contraseña') }}</span><Toggle v-model="usePassword" :label="t('Ask for a password', 'Pedir contraseña')" /></label>
-      <PasswordInput v-if="usePassword" v-model="password" class="field" :placeholder="existing?.has_password ? t('New password (optional)', 'Contraseña nueva (opcional)') : t('Password', 'Contraseña')" autocomplete="new-password" :aria-label="t('Password', 'Contraseña')" />
+      <div v-if="usePassword" class="field slug"><PasswordInput v-model="password" :placeholder="existing?.has_password && !existing.locked ? t('New password (optional)', 'Contraseña nueva (opcional)') : t('Password', 'Contraseña')" autocomplete="new-password" :aria-label="t('Password', 'Contraseña')" /></div>
       <label class="opt"><span>{{ t('List it on the public page', 'Mostrarlo en la página pública') }}<small>{{ t('Anybody can find it there, without the link', 'Cualquiera lo encontrará allí, sin el enlace') }}</small></span><Toggle v-model="isPublic" :label="t('List it on the public page', 'Mostrarlo en la página pública')" /></label>
       <template v-if="!existing">
         <label class="opt"><span>{{ t('Choose its address', 'Elegir la dirección') }}<small>{{ t('Easier to say, and easier to guess', 'Más fácil de dictar, y de adivinar') }}</small></span><Toggle v-model="ownAddress" :label="t('Choose its address', 'Elegir la dirección')" /></label>
@@ -177,7 +177,7 @@ async function shareNative() {
 .opt small { display: block; font-size: 14px; color: var(--label-2); }
 .field { display: flex; align-items: center; width: 100%; height: 46px; margin-bottom: 12px; padding: 0 16px; border-radius: 14px; background: var(--fill-3); }
 .slug span { color: var(--label-2); }
-.slug input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; }
+.slug :deep(input) { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; }
 .stop { width: 100%; margin-top: 8px; padding: 13px; border-radius: 999px; font-weight: 500; color: var(--red); }
 .stop:hover { background: var(--fill-3); }
 </style>
