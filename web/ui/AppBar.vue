@@ -8,8 +8,9 @@ import { initials } from './format.js'
 import { t } from './i18n.js'
 import { places } from './places.js'
 
-// The bar every app shares: TPCloud, the apps, search, and the person's menu. On a phone the apps
-// go to the bottom; an app with a tab bar of its own there (`own-tabs`) hides this one.
+// The bar every app shares: TPCloud, the apps, search, and the person's menu. It shows the apps that
+// fit, the everyday ones first, and the rest are behind «More», however many get added. On a phone the
+// apps go to the bottom; an app with a tab bar of its own there (`own-tabs`) hides this one.
 const props = defineProps({
   user: { type: Object, default: null },
   active: { type: String, default: '' }, // home | store | photos | house | brain | account | the path of an external module
@@ -20,41 +21,67 @@ const props = defineProps({
 })
 
 const all = computed(() => places(props.user))
-const main = computed(() => all.value.filter(p => p.main))
-const others = computed(() => all.value.filter(p => !p.main))
+const width = ref(window.innerWidth)
+const onSize = () => { width.value = window.innerWidth }
+const phone = computed(() => width.value < 768)
+const MOST = 8 // more than this reads as a list, not as a bar
+const ICON = 50
+const wordy = p => ICON + 2 + p.name.length * 8.4 // about what it takes with its name
+const bar = computed(() => {
+  const main = all.value.filter(p => p.main)
+  const others = all.value.filter(p => !p.main)
+  if (phone.value) return { shown: main, rest: others, names: false }
+  const room = (props.wide ? width.value : Math.min(width.value, 1272)) - 330
+  const sum = list => list.reduce((w, p) => w + wordy(p), 0)
+  const names = sum(main) + (others.length ? ICON : 0) <= room
+  let shown = main
+  if (names) for (const p of others) {
+    const next = [...shown, p]
+    if (next.length > MOST || sum(next) + (next.length < all.value.length ? ICON : 0) > room) break
+    shown = next
+  }
+  return { shown, rest: all.value.filter(p => !shown.includes(p)), names }
+})
+const inRest = computed(() => bar.value.rest.some(p => p.id === props.active))
 
 const searching = ref(false)
-const open = ref(false)
+const open = ref('') // me | more
 const button = ref(null)
+const moreButton = ref(null)
+const from = ref(0) // the middle of «More», which its panel opens under
 const panel = ref(null)
 const entries = computed(() => [
   { label: t('Account and settings', 'Cuenta y ajustes'), icon: 'person', href: '/accounts' },
-  ...others.value.map(p => ({ label: p.name, icon: p.icon, href: p.href })),
   ...props.menu.filter(Boolean).map((m, i) => ({ ...m, line: i === 0 })),
   { label: t('Log out', 'Cerrar sesión'), icon: 'sign-out', danger: true, line: true, action: () => (props.onSignOut || defaultSignOut)() },
 ])
 
-async function toggle() {
-  open.value = !open.value
+async function toggle(which) {
+  if (which === 'more') {
+    const r = moreButton.value.getBoundingClientRect()
+    from.value = r.left + r.width / 2 - moreButton.value.closest('header').getBoundingClientRect().left
+  }
+  open.value = open.value === which ? '' : which
   if (!open.value) return
   await nextTick()
   panel.value?.querySelector('a, button')?.focus({ preventScroll: true })
 }
 function run(e) {
-  open.value = false
+  open.value = ''
   e.action?.()
 }
 function onDown(e) {
-  if (open.value && !panel.value?.contains(e.target) && !button.value?.contains(e.target)) open.value = false
+  if (open.value && !panel.value?.contains(e.target) && !button.value?.contains(e.target) && !moreButton.value?.contains(e.target)) open.value = ''
 }
 function onKey(e) {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault()
-    open.value = false
+    open.value = ''
     searching.value = true
   } else if (open.value && e.key === 'Escape') {
-    open.value = false
-    button.value?.focus()
+    const from = open.value === 'more' ? moreButton : button
+    open.value = ''
+    from.value?.focus()
   } else if (open.value && ['ArrowDown', 'ArrowUp'].includes(e.key)) {
     e.preventDefault()
     const items = [...panel.value.querySelectorAll('a, button')]
@@ -62,17 +89,19 @@ function onKey(e) {
   }
 }
 onMounted(() => {
+  window.addEventListener('resize', onSize)
   document.addEventListener('pointerdown', onDown, true)
   document.addEventListener('keydown', onKey)
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', onSize)
   document.removeEventListener('pointerdown', onDown, true)
   document.removeEventListener('keydown', onKey)
 })
 </script>
 
 <template>
-  <header class="bar" :class="{ wide, 'own-tabs': ownTabs }">
+  <header class="bar" :class="{ wide, 'own-tabs': ownTabs, brief: !bar.names }">
     <a href="/" class="brand" :aria-label="t('TPCloud, home', 'TPCloud, inicio')">
       <svg width="22" height="23" viewBox="200 250 624 640" fill="currentColor" aria-hidden="true">
         <rect x="224" y="272" width="576" height="128" rx="64" /><circle cx="512" cy="592" r="96" /><circle cx="512" cy="800" r="70" />
@@ -81,18 +110,22 @@ onBeforeUnmount(() => {
     </a>
 
     <nav class="pill apps" :aria-label="t('Apps', 'Apps')">
-      <a v-for="p in main" :key="p.id" :href="p.href" class="app-tab" :aria-label="p.name" :title="p.name" :aria-current="p.id === active ? 'page' : undefined">
+      <a v-for="p in bar.shown" :key="p.id" :href="p.href" class="app-tab" :aria-label="p.name" :title="p.name" :aria-current="p.id === active ? 'page' : undefined">
         <Icon :name="p.icon" :size="19" :weight="1.9" fallback="app" /><span>{{ p.name }}</span>
       </a>
+      <button v-if="bar.rest.length" ref="moreButton" type="button" class="app-tab more" :class="{ here: inRest }" aria-haspopup="menu" :aria-expanded="open === 'more'" :aria-label="t('More apps', 'Más apps')" :title="t('More apps', 'Más apps')" @click="toggle('more')"><Icon name="ellipsis" :size="19" :weight="2.2" /></button>
     </nav>
 
     <div class="pill end">
       <button type="button" class="round" :aria-label="t('Search', 'Buscar')" :title="t('Search (Ctrl K)', 'Buscar (Ctrl K)')" @click="searching = true"><Icon name="magnifyingglass" :size="19" :weight="1.9" /></button>
-      <button ref="button" type="button" class="round me" aria-haspopup="menu" :aria-expanded="open" :aria-label="t('Your account', 'Tu cuenta')" @click="toggle">{{ initials(user?.display_name || '?') }}</button>
+      <button ref="button" type="button" class="round me" aria-haspopup="menu" :aria-expanded="open === 'me'" :aria-label="t('Your account', 'Tu cuenta')" @click="toggle('me')">{{ initials(user?.display_name || '?') }}</button>
     </div>
 
     <Transition name="drop">
-      <div v-if="open" ref="panel" class="menu" role="menu">
+      <div v-if="open === 'more'" ref="panel" class="menu launcher" role="menu" :style="{ '--from': `${from}px` }">
+        <a v-for="p in bar.rest" :key="p.id" :href="p.href" role="menuitem" :aria-current="p.id === active ? 'page' : undefined"><Icon :name="p.icon" :size="26" :weight="1.7" fallback="app" /><span>{{ p.name }}</span></a>
+      </div>
+      <div v-else-if="open === 'me'" ref="panel" class="menu" role="menu">
         <p class="name">{{ user?.display_name }}</p>
         <template v-for="e in entries" :key="e.label">
           <i v-if="e.line" />
@@ -157,13 +190,22 @@ onBeforeUnmount(() => {
 .drop-enter-active, .drop-leave-active { transition: opacity 0.14s, transform 0.18s var(--ease); }
 .drop-enter-from, .drop-leave-to { opacity: 0; transform: translateY(-6px); }
 
-@media (max-width: 1080px) { .app-tab:not([aria-current]) span { display: none; } }
+/* The apps that didn't fit, as big as on a phone's screen and as many as there are. */
+.app-tab.here { color: var(--accent); }
+.menu.launcher { right: auto; left: var(--from); width: min(400px, 100vw - 24px); max-height: min(460px, 100dvh - 180px); overflow-y: auto; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 10px; border-radius: 24px; transform: translateX(-50%); }
+.menu.launcher a { flex-direction: column; justify-content: center; gap: 9px; height: 96px; padding: 8px; border-radius: 16px; font-weight: 500; text-align: center; }
+.menu.launcher a[aria-current] { background: var(--fill-3); }
+.menu.launcher a[aria-current] .icon { color: var(--accent); }
+.menu.launcher span { max-width: 100%; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.launcher.drop-enter-from, .launcher.drop-leave-to { transform: translate(-50%, -6px); }
+.brief .app-tab:not([aria-current]) span { display: none; }
 @media (max-width: 767px) {
   .bar { position: absolute; grid-template-columns: 1fr auto; padding: env(safe-area-inset-top) 14px 0; height: calc(68px + env(safe-area-inset-top)); }
   .bar.own-tabs { display: none; }
   .round { width: 40px; height: 40px; }
   .apps { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); justify-content: space-between; height: 60px; background: var(--float); box-shadow: var(--glass-shadow); }
-  .app-tab { height: 50px; padding: 0 14px; }
+  .app-tab { height: 50px; padding: 0 12px; }
   .menu { top: calc(64px + env(safe-area-inset-top)); }
+  .menu.launcher { position: fixed; left: 50%; top: auto; bottom: calc(82px + env(safe-area-inset-bottom)); }
 }
 </style>
