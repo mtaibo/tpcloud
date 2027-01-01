@@ -242,3 +242,9 @@ def test_importing_a_folder_never_follows_its_links(client):
     assert r.status_code == 200, r.text
     assert r.json()["added"] == 0
     assert not list((FILES / "photos").glob(f"{me}/**/*.jpg"))
+
+
+def test_bulk_thumbnails_answer_any_list_of_ids(client):
+    me = _user()
+    r = client.post("/api/photos/thumbnails", json={"ids": [-1, 2**40, 7]}, headers=as_user(me))
+    assert r.status_code == 200, r.text

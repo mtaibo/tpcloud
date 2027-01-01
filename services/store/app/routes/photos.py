@@ -272,7 +272,8 @@ async def bulk_thumbnails(body: ThumbnailsRequest, request: Request, db: Session
     from app.routes.files import _THUMB_DIR, _ensure_thumbnail, _thumb_cache_path
 
     user = await get_current_user(request)
-    ids = list(dict.fromkeys(body.ids))[:THUMBNAILS_PER_REQUEST]
+    # Each id goes back as 4 bytes: anything that doesn't fit is no photo of anyone's.
+    ids = [i for i in dict.fromkeys(body.ids) if 0 < i < 2**32][:THUMBNAILS_PER_REQUEST]
     rows = db.exec(select(Photo).where(Photo.id.in_(ids), Photo.owner_email == user["email"])).all()
     by_id = {p.id: p for p in rows}
     base = get_base("external")
