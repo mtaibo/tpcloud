@@ -248,3 +248,30 @@ def test_bulk_thumbnails_answer_any_list_of_ids(client):
     me = _user()
     r = client.post("/api/photos/thumbnails", json={"ids": [-1, 2**40, 7]}, headers=as_user(me))
     assert r.status_code == 200, r.text
+
+
+def test_a_burst_of_link_password_guesses_gets_no_more_tries_than_the_limit(client):
+    """A20: the limit was checked before bcrypt and the failure written after it, so guesses sent
+    all at once each saw the count from before the others."""
+    import threading
+    from app.routes import share_access
+    share_access._password_failures.clear()
+    me = _user()
+    (FILES / "users" / me / "Locked").mkdir()
+    token = client.post("/api/shares", json={"location": "external", "path": f"users/{me}/Locked", "password": "right-password"},
+                        headers=as_user(me)).json()["token"]
+    answers = []
+
+    def guess(i):
+        answers.append(client.post(f"/api/share/{token}/auth", json={"password": f"guess-{i}"},
+                                   headers={"X-Real-IP": "198.51.100.7"}).status_code)
+
+    threads = [threading.Thread(target=guess, args=(i,)) for i in range(30)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert answers.count(401) <= 10, (answers.count(401), answers.count(429))
+    # The right password still works from another address once the guesses are over.
+    ok = client.post(f"/api/share/{token}/auth", json={"password": "right-password"}, headers={"X-Real-IP": "198.51.100.8"})
+    assert ok.status_code == 200

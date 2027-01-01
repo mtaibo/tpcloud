@@ -172,6 +172,9 @@ _PASSWORD_WINDOW = 15 * 60
 _PASSWORD_LIMITS = {"ip": 10, "share": 50}
 _PASSWORD_MAX_KEYS = 10_000
 _password_failures: dict[str, list[float]] = {}
+# Guesses let through and still being checked (bcrypt takes a while): counted too, so a burst sent
+# at once can't all pass before the first of them fails.
+_password_pending: dict[str, int] = {}
 _password_lock = threading.Lock()
 
 
@@ -194,19 +197,34 @@ def authenticate_share(token: str, body: AuthBody, request: Request, db: Session
     keys = {"ip": f"ip:{ip}", "share": f"share:{token}"}
     now = time.time()
     with _password_lock:
-        if any(len(_recent_failures(k, now)) >= _PASSWORD_LIMITS[kind] for kind, k in keys.items()):
+        if any(len(_recent_failures(k, now)) + _password_pending.get(k, 0) >= _PASSWORD_LIMITS[kind]
+               for kind, k in keys.items()):
             raise HTTPException(429, "Too many wrong passwords. Try again in a few minutes.")
-    encoded = body.password.encode("utf-8")
-    ok = len(encoded) <= 72 and bcrypt.checkpw(encoded, share.password_hash.encode())
-    if not ok:
+        for k in keys.values():
+            _password_pending[k] = _password_pending.get(k, 0) + 1
+    ok = False
+    try:
+        encoded = body.password.encode("utf-8")
+        ok = len(encoded) <= 72 and bcrypt.checkpw(encoded, share.password_hash.encode())
+    finally:
+        # Done being checked and, if wrong, counted as a failure in the same step: never a moment
+        # where a guess counts as neither.
         with _password_lock:
-            if len(_password_failures) >= _PASSWORD_MAX_KEYS:
-                for existing_key in list(_password_failures):
-                    _recent_failures(existing_key, now)
-                while len(_password_failures) >= _PASSWORD_MAX_KEYS:
-                    del _password_failures[next(iter(_password_failures))]
             for k in keys.values():
-                _password_failures.setdefault(k, []).append(now)
+                left = _password_pending.get(k, 0) - 1
+                if left > 0:
+                    _password_pending[k] = left
+                else:
+                    _password_pending.pop(k, None)
+            if not ok:
+                if len(_password_failures) >= _PASSWORD_MAX_KEYS:
+                    for existing_key in list(_password_failures):
+                        _recent_failures(existing_key, now)
+                    while len(_password_failures) >= _PASSWORD_MAX_KEYS:
+                        del _password_failures[next(iter(_password_failures))]
+                for k in keys.values():
+                    _password_failures.setdefault(k, []).append(now)
+    if not ok:
         raise HTTPException(401, "Incorrect password")
 
     session_token = secrets.token_urlsafe(32)
