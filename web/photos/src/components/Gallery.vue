@@ -1,11 +1,10 @@
 <script setup>
 import { computed, markRaw, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { CheckCircle, ChevronLeft, Circle, ClipboardCopy, Download, Heart, HeartOff, Images, ListMinus, ListPlus, Minus, MoreHorizontal, Plus, Trash2 } from 'lucide-vue-next'
+import { CheckCircle, Circle, ClipboardCopy, Download, Heart, HeartOff, Images, ListMinus, ListPlus, Minus, MoreHorizontal, Plus, Trash2, X } from 'lucide-vue-next'
 import Spinner from '@ui/Spinner.vue'
-import Segmented from '@ui/Segmented.vue'
-import { menuState, openMenu } from '../menu.js'
+import { menuState, openMenu } from '@ui/menu.js'
 import { confirmDestructive, toast } from '@ui/dialog.js'
-import { albumIcon, albumMenuItems, albumName, createAlbum, newAlbumItem } from '../albums.js'
+import { albumIcon, albumMenuItems, albumName, createAlbum } from '../albums.js'
 import { vLongPress } from '../longPress.js'
 import { downloadLink, photoMediaUrls } from '../mediaUrls.js'
 import { LEVELS, PhotoGrid, maxLevelFor } from '../grid/PhotoGrid.js'
@@ -19,8 +18,8 @@ import { canCopyImages, copyImage } from '@ui/clipboard.js'
 // under it, and at 15 columns the month, at 31 and 61 the year, where each begins. The grid itself is
 // `PhotoGrid` (canvas rows and a thumbnail worker), so this only feeds it and handles the rest.
 
-// Which photos: "all", "camera", "screenshots" or "album:<id>", picked in the sidebar on a
-// computer and with the segmented control on a phone.
+// Which photos: "all", "camera", "screenshots" or "album:<id>", picked in the panel beside it
+// (a row of chips on a phone).
 const section = defineModel('section', { type: String, default: 'all' })
 const props = defineProps({ albums: { type: Array, default: () => [] }, libraryVersion: { type: Number, default: 0 } })
 const emit = defineEmits(['albums-changed'])
@@ -34,36 +33,6 @@ const title = computed(() => (album.value?.kind === 'favorites' ? t('Favourites'
 
 // Albums of your own (made here or in the iPhone app), hidden ones included, for «Añadir a».
 const userAlbums = computed(() => props.albums.filter(a => a.kind !== 'favorites'))
-
-// On a phone the last segment is «Álbumes»: a menu of every album (Favoritos, yours, then the
-// hidden ones) and «Nuevo álbum…».
-const filters = computed(() => [
-  { value: 'all', label: t('All', 'Todas') },
-  { value: 'camera', label: t('Camera', 'Cámara') },
-  { value: 'screenshots', label: t('Screenshots', 'Capturas') },
-  ...(props.albums.length ? [{ value: 'albums', label: t('Albums', 'Álbumes') }] : []),
-])
-const segment = computed({
-  get: () => (albumId.value !== null && props.albums.length ? 'albums' : section.value),
-  set: v => { if (v === 'albums') albumsMenu(); else section.value = v },
-})
-
-function albumsMenu() {
-  const pick = a => ({ label: albumName(a), icon: albumIcon(a), checked: albumId.value === a.id, action: () => { section.value = `album:${a.id}` } })
-  const hidden = props.albums.filter(a => a.hidden)
-  openMenu(filtersEl.value, [
-    ...props.albums.filter(a => !a.hidden).map(pick),
-    hidden.length && { separator: true },
-    ...hidden.map(pick),
-    { separator: true },
-    newAlbumItem(async () => {
-      const a = await createAlbum()
-      if (!a) return
-      emit('albums-changed')
-      section.value = `album:${a.id}`
-    }),
-  ], t('Albums', 'Álbumes'))
-}
 
 // The open album's own menu (rename, hide, keep out of the library, delete), over the title.
 function openAlbumMenu(e) {
@@ -92,7 +61,7 @@ const maxLevel = ref(LEVELS.length - 1) // 61 columns only on a big screen
 
 const scroller = ref(null)
 const head = ref(null)
-const filtersEl = ref(null)
+const floor = ref(null) // where the phone's bar starts
 const selectBar = ref(null)
 const gallery = ref(null)
 let grid = null
@@ -192,17 +161,14 @@ async function load() {
 }
 watch(section, () => { endSelect(); load() })
 
-// The title floats over the photos, and on a phone the filters do too: the grid leaves room for
-// them at its ends.
+// The title floats over the photos, and so do the phone's bar and the one for what's selected:
+// the grid leaves room for them at its ends.
 function measure() {
   if (!grid || !gallery.value) return
   if (scroller.value) maxLevel.value = maxLevelFor(scroller.value.clientWidth)
   const top = head.value ? head.value.offsetHeight : 0
-  let bottom = 4
-  const bar = selecting.value ? selectBar.value : filtersEl.value
-  if (bar && getComputedStyle(bar).display !== 'none') {
-    bottom = gallery.value.getBoundingClientRect().bottom - bar.getBoundingClientRect().top + 8
-  }
+  const edge = (selecting.value && selectBar.value) || floor.value
+  const bottom = edge ? gallery.value.getBoundingClientRect().bottom - edge.getBoundingClientRect().top + 8 : 8
   grid.setInsets(top, bottom)
 }
 
@@ -463,17 +429,24 @@ async function removeSelectedFromAlbum() {
   emit('albums-changed')
 }
 
-// The bar's •••: Select All / Deselect All, then the albums, as in the app's menu.
+// What the selection can go into: every album but the one on screen, and a new one.
+function addMenu(e) {
+  openMenu(e.currentTarget, [
+    ...props.albums.filter(a => a.id !== albumId.value).map(a => ({ label: albumName(a), icon: albumIcon(a), action: () => addSelectedTo(a) })),
+    { separator: true },
+    { label: t('New album…', 'Nuevo álbum…'), icon: Plus, action: newAlbumWithSelected },
+  ])
+}
+
 function selectionMenu(e) {
   const none = !selectedCount.value
   openMenu(e.currentTarget, [
-    { label: t('Select All', 'Seleccionar todo'), icon: CheckCircle, action: selectAll },
-    { label: t('Deselect All', 'Deseleccionar todo'), icon: Circle, disabled: none, action: () => setSelected(new Set()) },
+    { label: t('Select all', 'Seleccionar todo'), icon: CheckCircle, action: selectAll },
+    { label: t('Deselect all', 'Deseleccionar todo'), icon: Circle, disabled: none, action: () => setSelected(new Set()) },
     { separator: true },
-    ...props.albums.filter(a => a.id !== albumId.value).map(a => ({ label: t(`Add to “${albumName(a)}”`, `Añadir a «${albumName(a)}»`), icon: a.kind === 'favorites' || a.hidden ? albumIcon(a) : ListPlus, disabled: none, action: () => addSelectedTo(a) })),
-    { label: t('New Album…', 'Nuevo álbum…'), icon: Plus, disabled: none, action: newAlbumWithSelected },
-    album.value && { label: t('Remove from Album', 'Quitar del álbum'), icon: ListMinus, disabled: none, action: removeSelectedFromAlbum },
-  ], none ? t('Select Items', 'Seleccionar') : selectionLabel.value)
+    { label: t('See only these', 'Ver solo estas'), icon: Images, disabled: none, action: showSelected },
+    album.value && { label: t('Remove from this album', 'Quitar de este álbum'), icon: ListMinus, disabled: none, action: removeSelectedFromAlbum },
+  ])
 }
 
 const selectionLabel = computed(() => {
@@ -540,17 +513,16 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section ref="gallery" class="gallery">
+  <section ref="gallery" class="pane gallery">
     <div ref="scroller" v-long-press="onLongPress" class="content" />
 
     <!-- The title over the photos, like Photos: they blur and darken behind it. -->
     <header ref="head" class="head">
-      <a href="/" class="back"><ChevronLeft :size="20" :stroke-width="2.4" /> TPCloud</a>
       <div class="head-row">
         <h1 class="head-title">{{ title }}</h1>
-        <button v-if="items.length" type="button" class="select-btn glass" :class="{ on: selecting }" @click="selecting ? endSelect() : startSelect()">{{ selecting ? t('Cancel', 'Cancelar') : t('Select', 'Seleccionar') }}</button>
-        <button v-if="album && album.kind !== 'favorites'" type="button" class="album-more glass" :title="t('Album options', 'Opciones del álbum')" @click="openAlbumMenu"><MoreHorizontal :size="18" :stroke-width="2.2" /></button>
-        <div v-if="items.length" class="zoom glass" role="group" :aria-label="t('Zoom', 'Zoom')">
+        <button v-if="items.length" type="button" class="select-btn" :class="{ on: selecting }" @click="selecting ? endSelect() : startSelect()">{{ selecting ? t('Done', 'Listo') : t('Select', 'Seleccionar') }}</button>
+        <button v-if="album && album.kind !== 'favorites'" type="button" class="album-more" :title="t('Album options', 'Opciones del álbum')" @click="openAlbumMenu"><MoreHorizontal :size="18" :stroke-width="2.2" /></button>
+        <div v-if="items.length" class="zoom" role="group" :aria-label="t('Zoom', 'Zoom')">
           <button type="button" class="zoom-btn" :disabled="level >= maxLevel" :aria-label="t('Smaller', 'Más pequeñas')" @click="zoom(1)">
             <Minus :size="16" :stroke-width="2.4" />
           </button>
@@ -572,16 +544,16 @@ onUnmounted(() => {
       <p class="head-sub">{{ subtitle || ' ' }}</p>
     </header>
 
-    <div v-show="!selecting" ref="filtersEl" class="filters glass"><Segmented v-model="segment" :options="filters" /></div>
+    <i ref="floor" class="floor" />
 
     <Transition name="bar">
-      <div v-if="selecting" ref="selectBar" class="select-bar">
-        <button type="button" class="bar-round glass" :disabled="!selectedCount" :title="t('Download the originals', 'Descargar los originales')" @click="downloadSelected"><Download :size="19" /></button>
-        <button type="button" class="bar-count glass" :disabled="!selectedCount" @click="showSelected">
-          {{ selectedCount ? t(`Show Selected (${numberFormat.format(selectedCount)})`, `Ver seleccionadas (${numberFormat.format(selectedCount)})`) : t('Select Items', 'Selecciona fotos') }}
-        </button>
-        <button type="button" class="bar-round glass" :title="t('More', 'Más')" @click="selectionMenu"><MoreHorizontal :size="19" /></button>
-        <button type="button" class="bar-round glass danger" :disabled="!selectedCount" :title="t('Delete', 'Eliminar')" @click="deleteSelected"><Trash2 :size="18" /></button>
+      <div v-if="selecting" ref="selectBar" class="select-bar" role="toolbar" :aria-label="t('What to do with them', 'Qué hacer con ellas')">
+        <span class="chosen">{{ selectedCount ? selectionLabel : t('Pick photos', 'Elige fotos') }}</span>
+        <button type="button" class="main" :disabled="!selectedCount" :title="t('Add to an album', 'Añadir a un álbum')" @click="addMenu"><ListPlus :size="18" /><span>{{ t('Add to album', 'Añadir a álbum') }}</span></button>
+        <button type="button" :disabled="!selectedCount" :title="t('Download the originals', 'Descargar los originales')" @click="downloadSelected"><Download :size="18" /><span>{{ t('Download', 'Descargar') }}</span></button>
+        <button type="button" class="danger" :disabled="!selectedCount" :title="t('Delete', 'Eliminar')" @click="deleteSelected"><Trash2 :size="18" /><span>{{ t('Delete', 'Eliminar') }}</span></button>
+        <button type="button" :aria-label="t('More', 'Más')" @click="selectionMenu"><MoreHorizontal :size="19" /></button>
+        <button type="button" :aria-label="t('Cancel', 'Cancelar')" @click="endSelect"><X :size="18" /></button>
       </div>
     </Transition>
 
@@ -592,12 +564,12 @@ onUnmounted(() => {
     </div>
     <div v-else-if="loaded && !items.length" class="state">
       <template v-if="inFavorites">
-        <span class="empty-icon favorites"><Heart :size="34" fill="currentColor" /></span>
+        <Heart :size="40" :stroke-width="1.6" class="empty-icon" />
         <p class="headline">{{ t('No favourites yet', 'Aún no hay favoritos') }}</p>
         <p class="subheadline secondary">{{ t('Tap the heart on a photo to keep it here.', 'Toca el corazón en una foto para tenerla aquí.') }}</p>
       </template>
       <template v-else>
-        <span class="empty-icon"><Images :size="34" /></span>
+        <Images :size="40" :stroke-width="1.6" class="empty-icon" />
         <p class="headline">{{ section === 'all' ? t('No photos yet', 'Aún no hay fotos') : t('No photos here', 'No hay fotos aquí') }}</p>
         <p v-if="section === 'all'" class="subheadline secondary">{{ t('Turn on backup in the iPhone app and they’ll show up here.', 'Activa la copia de seguridad en la app del iPhone y aparecerán aquí.') }}</p>
       </template>
@@ -648,76 +620,53 @@ onUnmounted(() => {
   position: absolute;
   inset: 0 0 -18px;
   z-index: -1;
-  background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 82%, transparent), color-mix(in srgb, var(--bg) 40%, transparent));
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--under) 90%, transparent), color-mix(in srgb, var(--under) 62%, transparent));
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   mask-image: linear-gradient(to bottom, #000 55%, transparent);
   -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
 }
+:root.see-through .head::before { background: rgba(28, 26, 32, 0.6); }
+.gallery { --under: var(--cell); }
 .head > *, .head-row > * { pointer-events: auto; }
-.head-row { display: flex; align-items: center; gap: 16px; pointer-events: none; }
-.head-title { flex: 1; min-width: 0; font-family: var(--font-display); font-size: 30px; font-weight: 800; letter-spacing: -0.6px; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.head-sub { margin-top: 2px; font-size: 15px; font-weight: 600; color: var(--label-2); font-variant-numeric: tabular-nums; }
-.back { display: none; }
-
-.select-btn { flex-shrink: 0; height: 38px; padding: 0 16px; border-radius: 999px; font-size: 15px; font-weight: 600; color: var(--label); }
-.select-btn.on { color: #fff; background: var(--accent); }
-
-.select-bar {
-  position: absolute;
-  left: 50%;
-  bottom: calc(18px + env(safe-area-inset-bottom));
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  transform: translateX(-50%);
-}
-.bar-round { width: 46px; height: 46px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%; color: var(--accent); }
-.bar-round.danger { color: var(--red); }
-.bar-count { height: 46px; padding: 0 20px; border-radius: 999px; font-size: 15px; font-weight: 600; color: var(--label); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.select-bar button:disabled { opacity: 0.45; }
-.bar-count:disabled { opacity: 1; color: var(--label-2); }
-.bar-enter-active { transition: transform 0.35s var(--spring), opacity 0.2s; }
-.bar-leave-active { transition: transform 0.2s, opacity 0.15s; }
-.bar-enter-from, .bar-leave-to { transform: translate(-50%, 16px); opacity: 0; }
-
-.album-more { flex-shrink: 0; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 50%; color: var(--label); }
-.zoom { display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 999px; }
-.zoom-btn { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; color: var(--label); }
+.head-row { display: flex; align-items: center; gap: 8px; pointer-events: none; }
+.head-title { flex: 1; min-width: 0; font-size: 30px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.head-sub { margin-top: 2px; color: var(--label-2); }
+.select-btn, .album-more, .zoom { flex-shrink: 0; height: 40px; border-radius: 999px; background: var(--float); box-shadow: 0 0 0 1px var(--rim); }
+.select-btn { padding: 0 18px; font-size: 15px; font-weight: 500; }
+.select-btn.on { color: var(--on-accent); background: var(--accent); }
+.album-more { width: 40px; display: grid; place-items: center; }
+.zoom { display: flex; align-items: center; gap: 2px; padding: 4px; }
+.zoom-btn { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; }
 .zoom-btn:hover:not(:disabled) { background: var(--fill-3); }
 .zoom-btn:disabled { color: var(--label-3); }
-.zoom-slider { width: 120px; margin: 0 4px; accent-color: var(--accent); }
+.zoom-slider { width: 110px; margin: 0 4px; accent-color: var(--accent); }
 
-.filters { display: none; }
-.state { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; text-align: center; pointer-events: none; }
+.floor { position: absolute; bottom: var(--under-nav); width: 0; height: 0; }
+.select-bar { position: absolute; left: 50%; bottom: calc(18px + var(--under-nav)); z-index: 3; display: flex; align-items: center; gap: 2px; max-width: calc(100% - 20px); padding: 6px; border-radius: 999px; transform: translateX(-50%); background: var(--float); -webkit-backdrop-filter: blur(30px); backdrop-filter: blur(30px); box-shadow: var(--sheet-shadow); }
+.chosen { padding: 0 12px 0 14px; font-size: 15px; color: var(--label-2); white-space: nowrap; }
+.select-bar button { flex-shrink: 0; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 999px; font-size: 15px; font-weight: 500; }
+.select-bar button:hover:not(:disabled) { background: var(--fill-3); }
+.select-bar button:disabled { opacity: 0.4; cursor: default; }
+.select-bar .main { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.select-bar .main:hover:not(:disabled) { background: var(--accent); filter: brightness(1.07); }
+.select-bar .danger { color: var(--red); }
+.bar-enter-active, .bar-leave-active { transition: transform 0.2s var(--ease), opacity 0.15s; }
+.bar-enter-from, .bar-leave-to { transform: translate(-50%, 14px); opacity: 0; }
+
+.state { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; text-align: center; pointer-events: none; }
 .state > * { pointer-events: auto; }
-.empty-icon { width: 72px; height: 72px; display: grid; place-items: center; border-radius: 22px; color: #fff; background: linear-gradient(180deg, #ffb340, #ff7a00); margin-bottom: 6px; }
-.empty-icon.favorites { background: linear-gradient(180deg, #ff5f8f, #ff2d55); }
+.empty-icon { margin-bottom: 6px; color: var(--label-3); }
 
+@media (max-width: 1000px) { .select-bar button span { display: none; } .zoom-slider { display: none; } }
 @media (max-width: 767px) {
-  .head { padding: calc(10px + env(safe-area-inset-top)) 16px 22px 20px; }
-  .back { display: inline-flex; align-self: flex-start; align-items: center; gap: 2px; margin-left: -6px; font-size: 17px; color: var(--accent); }
-  .head-title { font-size: 34px; }
-  @media (max-width: 360px) { .head-title { font-size: 27px; } }
-  .zoom-slider { display: none; }
-  .zoom-btn { width: 34px; height: 34px; }
-  /* A pinch does it on a touch screen, and the title needs the room. */
-  @media (pointer: coarse) { .zoom { display: none; } }
-  .select-btn { height: 42px; }
-  .select-bar { bottom: calc(14px + env(safe-area-inset-bottom)); gap: 8px; }
-  .bar-count { padding: 0 14px; }
-  .filters {
-    position: absolute;
-    left: 50%;
-    bottom: calc(14px + env(safe-area-inset-bottom));
-    z-index: 3;
-    display: block;
-    width: min(360px, calc(100% - 40px));
-    padding: 4px;
-    border-radius: 999px;
-    transform: translateX(-50%);
-  }
+  .gallery { --under: var(--bg); }
+  .head { padding: 8px 14px 18px 18px; }
+  .head-title { font-size: 26px; }
+  .select-bar { bottom: calc(4px + var(--under-nav)); }
+  .select-bar button { height: 44px; }
+  .chosen { padding: 0 8px 0 10px; }
+  @media (pointer: coarse) { .zoom { display: none; } } /* a pinch does it */
 }
 </style>
 

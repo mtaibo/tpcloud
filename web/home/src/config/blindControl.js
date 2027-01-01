@@ -3,6 +3,7 @@ import { watch } from 'vue'
 import { api } from './api'
 import { useDevices } from './devices'
 import { positions, handlePositions, getAnim, setPending, isPending } from './useBlindAnimations'
+import { toast } from '@ui/dialog.js'
 import { t } from '@ui/i18n.js'
 
 // Moving a blind from any screen (its tile, its sheet): starts the predicted animation right
@@ -98,6 +99,19 @@ export function setBlind(id, pos) {
     else                      { a.velocity = 0; setPending(id, false) }
 
     return send(id, 'set', pos)
+}
+
+// Admins only (the API checks it again): a locked blind ignores its wall switch and everybody else.
+export async function toggleLock(id) {
+    const blind = useDevices().storage.blinds[id]
+    const lock = !blind.locked
+    try {
+        await api.setLocked(id, lock)
+        blind.locked = lock
+        toast(lock ? t('Locked', 'Bloqueada') : t('Unlocked', 'Desbloqueada'))
+    } catch (e) {
+        toast(e.response?.data?.detail || t('Couldn’t change the lock', 'No se pudo cambiar el bloqueo'), 'warning')
+    }
 }
 
 // "Abierta 60 %", "Cerrada", "Sin conexión"…: what a tile or the sheet says under the name.

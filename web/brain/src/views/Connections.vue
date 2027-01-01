@@ -39,7 +39,7 @@ const writeOptions = computed(() => [
 ])
 
 const KIND_ICON = { claude: 'bolt', 'claude-code': 'terminal', chatgpt: 'globe', gemini: 'globe', codex: 'terminal', cursor: 'terminal', local: 'desktop', other: 'app' }
-const KIND_TINT = { claude: 'orange', 'claude-code': 'orange', chatgpt: 'green', gemini: 'blue', codex: 'gray', cursor: 'indigo', local: 'teal', other: 'purple' }
+const KIND_TINT = { claude: 'orange', 'claude-code': 'orange', chatgpt: 'green', gemini: 'blue', codex: 'gray', cursor: 'indigo', local: 'teal', other: 'blue' }
 
 function summary(g) {
   const parts = [g.allow.includes('**') ? t('everything', 'todo') : g.allow.map(p => p.replace(/\/\*\*$/, '')).join(', ') || t('only the map', 'solo el mapa')]
@@ -214,16 +214,14 @@ onMounted(async () => {
 
 <template>
   <div class="page">
-    <header class="page-header head">
-      <div>
-        <h1 class="large-title">{{ t('Connections', 'Conexiones') }}</h1>
-        <p class="subheadline secondary">{{ t('Which AI sees what, and what it may write.', 'Qué IA ve qué, y qué puede escribir.') }}</p>
-      </div>
-      <button type="button" class="btn btn-prominent" @click="startCreate"><Icon name="plus" :size="17" :weight="2.4" />{{ t('Connect an AI', 'Conectar una IA') }}</button>
+    <header class="page-header">
+      <h1>{{ t('Connections', 'Conexiones') }}</h1>
+      <button v-if="active.length" type="button" class="btn btn-prominent" @click="startCreate"><Icon name="plus" :size="17" :weight="2.4" />{{ t('Connect an AI', 'Conectar una IA') }}</button>
+      <p class="subheadline secondary">{{ t('Which AI sees what, and what it may write.', 'Qué IA ve qué, y qué puede escribir.') }}</p>
     </header>
 
     <ListSection v-if="active.length" :header="t('Connected', 'Conectadas')" icons>
-      <ListRow v-for="g in active" :key="g.id" :icon="KIND_ICON[g.kind] || 'app'" :tint="KIND_TINT[g.kind] || 'purple'"
+      <ListRow v-for="g in active" :key="g.id" :icon="KIND_ICON[g.kind] || 'app'" :tint="KIND_TINT[g.kind] || 'blue'"
         :value="lastUse(g)" class="grant" clickable chevron @click="open(g)">
         <span class="row-title">{{ g.name }}</span>
         <span class="row-subtitle small what">{{ summary(g) }}</span>
@@ -231,7 +229,7 @@ onMounted(async () => {
       </ListRow>
     </ListSection>
     <ListSection v-else-if="!loading" :footer="t('Nothing connected yet. Connect Claude Code or another tool with a token, or add the MCP address as a connector in claude.ai, ChatGPT or Gemini.', 'Aún no hay nada conectado. Conecta Claude Code u otra herramienta con un token, o añade la dirección MCP como conector en claude.ai, ChatGPT o Gemini.')">
-      <ListRow icon="link" tint="purple" :title="t('Connect an AI', 'Conectar una IA')" clickable chevron @click="startCreate" />
+      <ListRow icon="link" tint="blue" :title="t('Connect an AI', 'Conectar una IA')" clickable chevron @click="startCreate" />
     </ListSection>
 
     <ListSection :header="t('Connected services', 'Servicios conectados')" :footer="t('Paste a personal token from Grade so your AIs and Brain calendar see your grades, exams and classes (control per AI inside each connection).', 'Pega un token personal de Grade para que tus IA y el calendario del Brain vean tus notas, exámenes y clases (se controla por IA dentro de cada conexión).')" icons>
@@ -302,7 +300,7 @@ onMounted(async () => {
         </p>
         <p v-if="grade.last_error" class="callout danger">{{ grade.last_error }}</p>
         <div class="grade-actions">
-          <button type="button" class="btn btn-glass small" :disabled="gradeBusy" @click="syncGrade"><Icon name="refresh" :size="14" />{{ t('Refresh now', 'Actualizar ahora') }}</button>
+          <button type="button" class="btn btn-bordered small" :disabled="gradeBusy" @click="syncGrade"><Icon name="refresh" :size="14" />{{ t('Refresh now', 'Actualizar ahora') }}</button>
         </div>
       </div>
       <label class="field">
@@ -321,26 +319,25 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.head .btn { gap: 6px; height: 40px; padding: 0 18px; font-size: 15px; }
+.page-header .btn { gap: 8px; min-height: 42px; padding: 0 18px 0 14px; font-size: 15px; }
 .pad { padding: 0 4px 12px; }
 div.pad { padding: 14px 20px; }
 .field { display: flex; flex-direction: column; gap: 7px; margin: 0 0 16px; }
 .field > span { font-size: 13px; font-weight: 600; color: var(--label-2); padding: 0 4px; }
-.field input, .field textarea, .field select { width: 100%; padding: 10px 13px; border: 0; border-radius: 12px; background: var(--cell); font: inherit; font-size: 15px; color: var(--label); outline: none; box-shadow: 0 0 0 0.5px var(--separator); }
-.field textarea { font: 13.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; resize: vertical; }
+.field input, .field textarea, .field select { width: 100%; padding: 10px 13px; border: 0; border-radius: 12px; background: var(--cell); font: inherit; font-size: 15px; color: var(--label); outline: none;  }
+.field textarea { font: 13.5px/1.45 var(--font-mono); resize: vertical; }
 .field .footnote { padding: 0 4px; }
 .row-toggle { flex-direction: row; align-items: center; justify-content: space-between; }
 .btn.small { height: 28px; padding: 0 10px; font-size: 13px; }
-.act { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: baseline; padding: 9px 16px; border-bottom: 0.5px solid var(--separator); font-size: 13px; }
+.act { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: baseline; padding: 9px 16px; border-bottom: 1px solid var(--separator); font-size: 13px; }
 .act:last-child { border-bottom: 0; }
 .act-what { font-weight: 600; white-space: nowrap; }
 .act-detail { color: var(--label-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.act-when { color: var(--label-3); white-space: nowrap; font-size: 12px; }
-.code { margin: 0 0 12px; border-radius: 14px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); overflow: hidden; }
-.code-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 0 14px; font-size: 12.5px; font-weight: 600; color: var(--label-2); }
-.code pre { margin: 0; padding: 6px 14px 12px; white-space: pre-wrap; word-break: break-all; font: 12.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; color: var(--label); user-select: all; }
-.grade-meta { margin: 0 0 16px; padding: 12px 14px; border-radius: 14px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); display: flex; flex-direction: column; gap: 6px; }
+.act-when { color: var(--label-3); white-space: nowrap; font-size: 13px; }
+.code { margin: 0 0 12px; border-radius: 14px; background: var(--cell);  overflow: hidden; }
+.code-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 0 14px; font-size: 13px; font-weight: 600; color: var(--label-2); }
+.code pre { margin: 0; padding: 6px 14px 12px; white-space: pre-wrap; word-break: break-all; font: 12.5px/1.45 var(--font-mono); color: var(--label); user-select: all; }
+.grade-meta { margin: 0 0 16px; padding: 12px 14px; border-radius: 14px; background: var(--cell);  display: flex; flex-direction: column; gap: 6px; }
 .grade-meta p { margin: 0; }
 .grade-actions { display: flex; gap: 8px; margin-top: 4px; }
 .when { display: none; }

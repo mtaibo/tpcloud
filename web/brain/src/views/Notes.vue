@@ -1,16 +1,17 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { folderNote, isFolderNote, ROOT_NOTE } from '../paths.js'
+import { BRANCH_NAMES, folderNote, isFolderNote, ROOT_NOTE } from '../paths.js'
 import Icon from '@ui/Icon.vue'
 import Spinner from '@ui/Spinner.vue'
 import Records from '../components/Records.vue'
 import { confirmDestructive, prompt, toast } from '@ui/dialog.js'
-import { ago, formatDateTime } from '@ui/format.js'
+import { ago, daysAgo, formatDateTime } from '@ui/format.js'
 import { t } from '@ui/i18n.js'
 
 import { get, send, text } from '../api.js'
-import { SENSITIVITY, tintOf } from '../colors.js'
+import { SENSITIVITY } from '../colors.js'
 import { render, resolveRelative } from '../markdown.js'
+import { plain } from '../plain.js'
 import { go, route } from '../router.js'
 import { refreshStatus } from '../state.js'
 
@@ -219,13 +220,13 @@ async function restore() {
   }
 }
 
-// ── Columns, like the Finder (2026-12-12: a long tree of toggles gets you lost) ──
-// Opening a folder shows what it holds in a new column to its right; the note opens beside them.
-// The columns follow the open note's path, so a link or a search lands with its folders open.
-const colsEl = ref(null)
+// ── Finding a note ──
+// With nothing open, a front page: search, the branches, what changed lately and what nobody has
+// sorted yet. Inside, one list (the open folder, with the way back above it) and the note beside it.
 const byPath = computed(() => new Map(tree.value.map(n => [n.path, n])))
 const BRANCH_ORDER = ['projects', 'udc', 'me', 'tasks', 'topics', 'journal', 'monitors', 'inbox', 'manual']
 const folderTitle = f => {
+  if (BRANCH_NAMES[f]) return t(...BRANCH_NAMES[f])
   const n = byPath.value.get(folderNote(f))
   const seg = f.split('/').pop()
   return n && n.title && n.title.toLowerCase().replace(/[^a-z0-9]/g, '') !== 'tasks' ? n.title : seg.charAt(0).toUpperCase() + seg.slice(1).replace(/-/g, ' ')
@@ -252,7 +253,7 @@ function children(folder) {
     }
   }
   const dated = list => list.filter(x => /^\d{4}/.test(x)).length > list.length / 2
-  const fl = [...folders].map(([path, count]) => ({ path, count, title: folderTitle(path), tint: tintOf(`${path}/x`) }))
+  const fl = [...folders].map(([path, count]) => ({ path, count, title: folderTitle(path) }))
   if (!folder) fl.sort((a, b) => (BRANCH_ORDER.indexOf(a.path) + 1 || 99) - (BRANCH_ORDER.indexOf(b.path) + 1 || 99))
   else if (dated(fl.map(f => f.path.split('/').pop()))) fl.sort((a, b) => b.path.localeCompare(a.path))
   else fl.sort((a, b) => a.title.localeCompare(b.title))
@@ -260,9 +261,42 @@ function children(folder) {
   else notes.sort((a, b) => a.title.localeCompare(b.title))
   return { folders: fl, notes }
 }
-const columns = computed(() => trail.value.map((folder, i) => ({ folder, ...children(folder), selected: trail.value[i + 1] || null })))
-// On a phone a folder pushes its column (its own note is a row in it); on a wide screen it also
-// shows its note beside the columns, like the Finder's preview.
+const list = computed(() => ({ folder: trail.value.at(-1), ...children(trail.value.at(-1)) }))
+const front = computed(() => !route.query.path && !route.query.folder && filter.value.trim().length < 2)
+// Typing takes you from the front page to the results: the other search box keeps the cursor.
+const finder = ref(null)
+watch(front, async on => {
+  if (on || !filter.value) return
+  await nextTick()
+  finder.value?.focus()
+})
+// Tasks, what's watched and what's jotted down have their own places.
+const ELSEWHERE = ['tasks', 'monitors', 'inbox']
+const branches = computed(() => children('').folders.filter(f => !ELSEWHERE.includes(f.path)))
+const about = f => plain(byPath.value.get(folderNote(f))?.summary)
+
+const QUIET = ['tasks', 'journal', 'inbox', 'monitors', 'manual']
+const recent = computed(() => tree.value
+  .filter(n => n.updated && n.path !== ROOT_NOTE && !QUIET.includes(n.path.split('/')[0]) && n.status !== 'superseded')
+  .sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, 8))
+// Jotted down somewhere and not in its place yet. The ones already dealt with only need clearing.
+const jotted = computed(() => tree.value.filter(n => n.path.startsWith('inbox/') && !isFolderNote(n.path)))
+const unsorted = computed(() => jotted.value.filter(n => n.status !== 'superseded'))
+const sorted = computed(() => jotted.value.filter(n => n.status === 'superseded'))
+async function drop(notes) {
+  const ok = await confirmDestructive(notes.length === 1 ? t(`Delete “${notes[0].title}”?`, `¿Borrar «${notes[0].title}»?`) : t(`Delete ${notes.length} notes?`, `¿Borrar ${notes.length} notas?`), t('They stay in the history.', 'Siguen en el historial.'), t('Delete', 'Borrar'))
+  if (!ok) return
+  try {
+    for (const n of notes) {
+      const { version } = await get(`/note?path=${encodeURIComponent(n.path)}`)
+      await send('DELETE', `/note?path=${encodeURIComponent(n.path)}&version=${version}`)
+    }
+    toast(t('Deleted', 'Borradas'))
+  } catch (e) { toast(e.message, 'warning') }
+  loadTree()
+}
+// On a phone a folder shows its list (its own note is a row in it); on a wide screen, its note too,
+// beside the list.
 const narrow = () => window.matchMedia('(max-width: 820px)').matches
 function openFolder(f) {
   if (byPath.value.has(folderNote(f)) && !narrow()) go('notes', { path: folderNote(f) })
@@ -273,11 +307,6 @@ function upTo(i) {
   if (!f) go('notes')
   else openFolder(f)
 }
-watch(columns, async () => {
-  await nextTick()
-  const el = colsEl.value
-  if (el) el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' })
-})
 const crumbs = computed(() => trail.value.slice(1).map(f => ({ path: f, title: folderTitle(f) })))
 const titleMatches = computed(() => {
   const q = filter.value.trim().toLowerCase()
@@ -295,64 +324,55 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="notes">
-    <aside class="browser" :class="{ hide: note || route.query.path }" :style="{ '--w': `${Math.min(columns.length, 3) * 250 + 1}px` }">
-      <div class="b-head">
-        <h1 class="title-2">{{ t('Notes', 'Notas') }}</h1>
-        <span class="footnote tertiary">{{ tree.length }}</span>
-        <button type="button" class="icon-btn glass" :title="t('New note', 'Nueva nota')" @click="newNote"><Icon name="plus" :size="18" :weight="2.2" /></button>
-      </div>
-      <div class="filter">
-        <Icon name="magnifyingglass" :size="15" :weight="2.2" class="tertiary" />
-        <input v-model="filter" type="search" :placeholder="t('Search every note', 'Buscar en todas las notas')" />
+  <div class="notes" :class="{ front }">
+    <div v-if="front" class="home">
+      <header class="page-header">
+        <h1>{{ t('Notes', 'Notas') }}</h1>
+        <button type="button" class="btn btn-prominent" @click="newNote"><Icon name="plus" :size="19" />{{ t('New note', 'Nueva nota') }}</button>
+      </header>
+      <label class="find big"><Icon name="magnifyingglass" :size="20" /><input v-model="filter" type="search" :placeholder="t('What are you looking for?', '¿Qué buscas?')" :aria-label="t('Search every note', 'Buscar en todas las notas')" /></label>
+
+      <div class="branches">
+        <button v-for="b in branches" :key="b.path" type="button" @click="openFolder(b.path)"><b>{{ b.title }}</b><span>{{ about(b.path) }}</span><small>{{ b.count === 1 ? t('1 note', '1 nota') : t(`${b.count} notes`, `${b.count} notas`) }}</small></button>
       </div>
 
-      <div v-if="filter.trim().length >= 2" class="results">
-        <template v-if="titleMatches.length">
-          <p class="r-label">{{ t('Titles', 'Títulos') }}</p>
-          <button v-for="n in titleMatches" :key="n.path" type="button" class="item" :class="{ active: note?.path === n.path }" @click="go('notes', { path: n.path })">
-            <i class="dot" :style="{ background: `var(--${tintOf(n.path)})` }" />
-            <span class="i-text"><span class="i-title">{{ n.title }}</span><span class="i-path">{{ n.path }}</span></span>
-          </button>
-        </template>
+      <div class="two">
+        <section>
+          <h2>{{ t('Changed lately', 'Lo último que ha cambiado') }}</h2>
+          <button v-for="n in recent" :key="n.path" type="button" class="line" @click="go('notes', { path: n.path })"><span>{{ n.title }}<small>{{ plain(n.summary) }}</small></span><time>{{ daysAgo(n.updated) }}</time></button>
+        </section>
+        <section v-if="jotted.length">
+          <h2>{{ t('Not in its place yet', 'Sin ordenar') }}</h2>
+          <p class="hint">{{ t('Jotted down in a hurry. An AI sorts them when it can; you can also read and delete them.', 'Apuntado deprisa. Una IA lo va ordenando; tú también puedes leerlo y borrarlo.') }}</p>
+          <div v-for="n in unsorted" :key="n.path" class="jot"><button type="button" class="line" @click="go('notes', { path: n.path })"><span>{{ n.title }}<small>{{ plain(n.summary) }}</small></span></button><button type="button" class="round" :aria-label="t(`Delete ${n.title}`, `Borrar ${n.title}`)" @click="drop([n])"><Icon name="trash" :size="17" /></button></div>
+          <button v-if="sorted.length" type="button" class="btn btn-bordered clear" @click="drop(sorted)">{{ sorted.length === 1 ? t('Delete the one already sorted', 'Borrar la que ya está ordenada') : t(`Delete the ${sorted.length} already sorted`, `Borrar las ${sorted.length} ya ordenadas`) }}</button>
+        </section>
+      </div>
+    </div>
+
+    <aside v-else class="browser" :class="{ hide: note || route.query.path }">
+      <label class="find"><Icon name="magnifyingglass" :size="17" /><input ref="finder" v-model="filter" type="search" :placeholder="t('Search every note', 'Buscar en todas las notas')" :aria-label="t('Search every note', 'Buscar en todas las notas')" /></label>
+
+      <div v-if="filter.trim().length >= 2" class="list">
+        <button v-for="n in titleMatches" :key="n.path" type="button" class="item" :class="{ active: note?.path === n.path }" @click="go('notes', { path: n.path })"><span>{{ n.title }}<small>{{ n.path.split('/').slice(0, -1).map((_, i, all) => folderTitle(all.slice(0, i + 1).join('/'))).join(', ') }}</small></span></button>
         <template v-if="hits?.length">
-          <p class="r-label">{{ t('In the text', 'En el texto') }}</p>
-          <button v-for="h in hits" :key="h.path" type="button" class="item" :class="{ active: note?.path === h.path }" @click="go('notes', { path: h.path })">
-            <i class="dot" :style="{ background: `var(--${tintOf(h.path)})` }" />
-            <span class="i-text"><span class="i-title">{{ h.title }}</span>
-              <span class="i-path" v-html="(h.snippet || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')" /></span>
-          </button>
+          <p class="label">{{ t('In the text', 'En el texto') }}</p>
+          <button v-for="h in hits" :key="h.path" type="button" class="item" :class="{ active: note?.path === h.path }" @click="go('notes', { path: h.path })"><span>{{ h.title }}<small v-html="(h.snippet || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')" /></span></button>
         </template>
-        <p v-if="!titleMatches.length && !hits?.length" class="footnote tertiary r-label">{{ t('Nothing found', 'Nada encontrado') }}</p>
+        <p v-if="!titleMatches.length && !hits?.length" class="label">{{ t('Nothing found', 'No hay nada') }}</p>
       </div>
 
-      <div v-else ref="colsEl" class="cols">
-        <div v-for="(c, i) in columns" :key="c.folder || 'root'" class="col">
-          <button v-if="i > 0" type="button" class="col-back" @click="upTo(i - 1)">
-            <Icon name="chevron-left" :size="14" :weight="2.6" />{{ i > 1 ? folderTitle(columns[i - 1].folder) : t('Notes', 'Notas') }}
-          </button>
-          <p v-if="i > 0" class="col-title">{{ folderTitle(c.folder) }}</p>
-          <button v-if="i > 0 && byPath.has(folderNote(c.folder))" type="button" class="item about" @click="go('notes', { path: folderNote(c.folder) })">
-            <Icon name="info" :size="16" :weight="2" class="tertiary" /><span class="i-title">{{ t('About this folder', 'Sobre esta carpeta') }}</span>
-          </button>
-          <button v-for="f in c.folders" :key="f.path" type="button" class="item folder" :class="{ active: c.selected === f.path, here: c.selected === f.path && i === columns.length - 2 }" @click="openFolder(f.path)">
-            <span class="f-icon" :style="{ color: `var(--${f.tint})` }"><Icon name="folder" :size="17" :weight="2" /></span>
-            <span class="i-title">{{ f.title }}</span>
-            <span class="count">{{ f.count }}</span>
-            <Icon name="chevron-right" :size="12" :weight="2.6" class="chev" />
-          </button>
-          <button v-for="n in c.notes" :key="n.path" type="button" class="item" :class="{ active: note?.path === n.path }" @click="go('notes', { path: n.path })">
-            <span class="i-text">
-              <span class="i-title">{{ n.title }}<Icon v-if="n.sensitivity === 'private' || n.sensitivity === 'secret'" name="lock" :size="11" :weight="2.4" class="lock-i" /></span>
-              <span class="i-path">{{ n.task_state ? n.task_state : n.summary }}</span>
-            </span>
-          </button>
-          <p v-if="!c.folders.length && !c.notes.length" class="footnote tertiary empty-col">{{ t('Empty', 'Vacía') }}</p>
-        </div>
+      <div v-else :key="list.folder" class="list">
+        <button type="button" class="up" @click="trail.length > 1 ? upTo(trail.length - 2) : go('notes')"><Icon name="chevron-left" :size="17" />{{ trail.length > 2 ? folderTitle(trail.at(-2)) : t('Notes', 'Notas') }}</button>
+        <h2>{{ list.folder ? folderTitle(list.folder) : t('Notes', 'Notas') }}</h2>
+        <button v-if="list.folder && byPath.has(folderNote(list.folder))" type="button" class="item" :class="{ active: note?.path === folderNote(list.folder) }" @click="go('notes', { path: folderNote(list.folder) })"><Icon name="info" :size="19" /><span>{{ t('In short', 'En resumen') }}</span></button>
+        <button v-for="f in list.folders" :key="f.path" type="button" class="item" @click="openFolder(f.path)"><Icon name="folder" :size="19" /><span>{{ f.title }}</span><small>{{ f.count }}</small></button>
+        <button v-for="n in list.notes" :key="n.path" type="button" class="item" :class="{ active: note?.path === n.path }" @click="go('notes', { path: n.path })"><Icon :name="n.sensitivity === 'private' || n.sensitivity === 'secret' ? 'lock' : 'pages'" :size="19" /><span>{{ n.title }}</span></button>
+        <p v-if="!list.folders.length && !list.notes.length" class="label">{{ t('Empty', 'Vacía') }}</p>
       </div>
     </aside>
 
-    <section class="doc">
+    <section v-if="!front" class="doc">
       <div v-if="loading" class="centre"><Spinner /></div>
       <p v-else-if="error" class="callout danger pad">{{ error }}</p>
       <div v-else-if="!note" class="centre tertiary">
@@ -360,22 +380,22 @@ onMounted(async () => {
       </div>
       <template v-else>
         <header class="doc-bar">
-          <button type="button" class="icon-btn glass back" :aria-label="t('Back', 'Atrás')" @click="upTo(trail.length - 1)"><Icon name="chevron-left" :size="18" :weight="2.4" /></button>
+          <button type="button" class="round back" :aria-label="t('Back', 'Atrás')" @click="upTo(trail.length - 1)"><Icon name="chevron-left" :size="21" /></button>
           <nav class="crumbs">
             <button type="button" @click="go('notes')">{{ t('Notes', 'Notas') }}</button>
-            <template v-for="c in crumbs" :key="c.path"><Icon name="chevron-right" :size="10" :weight="2.6" class="tertiary" /><button type="button" @click="openFolder(c.path)">{{ c.title }}</button></template>
+            <template v-for="c in crumbs" :key="c.path"><Icon name="chevron-right" :size="14" class="tertiary" /><button type="button" @click="openFolder(c.path)">{{ c.title }}</button></template>
           </nav>
           <div class="doc-actions">
             <template v-if="mode === 'read'">
-              <button type="button" class="btn btn-glass small compact" :aria-label="t('History', 'Historial')" @click="showHistory"><Icon name="history" :size="16" /><span>{{ t('History', 'Historial') }}</span></button>
-              <button type="button" class="btn btn-glass small compact" :aria-label="t('Edit', 'Editar')" @click="edit"><Icon name="pencil" :size="16" /><span>{{ t('Edit', 'Editar') }}</span></button>
-              <button type="button" class="icon-btn glass" :title="t('Delete', 'Eliminar')" @click="remove"><Icon name="trash" :size="16" /></button>
+              <button type="button" class="btn btn-bordered small compact" :aria-label="t('History', 'Historial')" @click="showHistory"><Icon name="history" :size="16" /><span>{{ t('History', 'Historial') }}</span></button>
+              <button type="button" class="btn btn-bordered small compact" :aria-label="t('Edit', 'Editar')" @click="edit"><Icon name="pencil" :size="16" /><span>{{ t('Edit', 'Editar') }}</span></button>
+              <button type="button" class="round" :aria-label="t('Delete', 'Eliminar')" :title="t('Delete', 'Eliminar')" @click="remove"><Icon name="trash" :size="18" /></button>
             </template>
             <template v-else-if="mode === 'edit'">
-              <button type="button" class="btn btn-glass small" @click="mode = 'read'">{{ t('Cancel', 'Cancelar') }}</button>
+              <button type="button" class="btn btn-bordered small" @click="mode = 'read'">{{ t('Cancel', 'Cancelar') }}</button>
               <button type="button" class="btn btn-prominent small" :disabled="saving" @click="save">{{ t('Save', 'Guardar') }}</button>
             </template>
-            <button v-else type="button" class="btn btn-glass small" @click="mode = 'read'">{{ t('Back to the note', 'Volver a la nota') }}</button>
+            <button v-else type="button" class="btn btn-bordered small" @click="mode = 'read'">{{ t('Back to the note', 'Volver a la nota') }}</button>
           </div>
         </header>
 
@@ -383,7 +403,6 @@ onMounted(async () => {
           <p class="meta">
             <span v-if="note.meta.updated" class="footnote secondary">{{ t('Updated', 'Actualizada') }} {{ ago2(note.meta.updated) }}<template v-if="note.meta.by"> · {{ note.meta.by }}</template></span>
             <span class="spacer" />
-            <span v-if="note.meta.type" class="badge gray">{{ note.meta.type }}</span>
             <span v-if="sens.tint !== 'gray'" class="badge" :class="sens.tint">{{ t(...sens.label) }}</span>
           </p>
           <h1 v-if="!/^\s*#\s/.test(note.body || '')" class="doc-title">{{ note.title }}</h1>
@@ -392,7 +411,7 @@ onMounted(async () => {
           <section v-if="isIndex" class="files">
             <div class="files-head">
               <h2>{{ t('Files', 'Archivos') }}</h2>
-              <button type="button" class="btn btn-glass small" @click="addFolder"><Icon name="plus" :size="14" :weight="2.4" />{{ t('Give a folder', 'Dar una carpeta') }}</button>
+              <button type="button" class="btn btn-bordered small" @click="addFolder"><Icon name="plus" :size="14" :weight="2.4" />{{ t('Give a folder', 'Dar una carpeta') }}</button>
             </div>
             <p v-if="filesError" class="callout danger">{{ filesError }}</p>
             <p v-else-if="!files" class="tertiary"><Spinner :size="16" /></p>
@@ -411,7 +430,7 @@ onMounted(async () => {
                     <button type="button" class="file-purpose" :disabled="f.hidden" @click="editPurpose(f)">{{ f.hidden ? t('Hidden from the AIs', 'Oculto para las IA') : (f.purpose || t('Add what it is for…', 'Añadir para qué sirve…')) }}</button>
                   </div>
                   <span class="footnote tertiary">{{ fileSize(f.size) }}</span>
-                  <button type="button" class="icon-btn lock" :class="{ on: f.hidden }" :title="f.hidden ? t('Show to the AIs', 'Mostrar a las IA') : t('Hide from every AI', 'Ocultar a todas las IA')" @click="toggleHidden(f)">
+                  <button type="button" class="round lock" :class="{ on: f.hidden }" :title="f.hidden ? t('Show to the AIs', 'Mostrar a las IA') : t('Hide from every AI', 'Ocultar a todas las IA')" @click="toggleHidden(f)">
                     <Icon :name="f.hidden ? 'lock' : 'lock-open'" :size="15" :weight="2.2" />
                   </button>
                 </li>
@@ -455,143 +474,136 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.notes { display: flex; height: 100%; min-height: 100dvh; }
-.browser { flex: 0 0 auto; width: var(--w); min-width: 280px; max-width: min(62%, 100% - 420px); display: flex; flex-direction: column; border-right: 0.5px solid var(--separator); overflow: hidden; background: color-mix(in srgb, var(--bg-elevated) 45%, var(--bg)); }
-.browser:not(.hide) ~ .doc { flex: 1; }
-.b-head { display: flex; align-items: center; gap: 8px; padding: 22px 16px 10px 20px; }
-.b-head h1 { flex: none; }
-.b-head .icon-btn { margin-left: auto; width: 34px; height: 34px; }
-.filter { display: flex; align-items: center; gap: 7px; height: 36px; margin: 0 14px 10px; padding: 0 11px; border-radius: 10px; background: var(--fill-3); }
-.filter input { flex: 1; min-width: 0; border: 0; background: none; font: inherit; font-size: 14px; color: var(--label); outline: none; }
-.cols { flex: 1; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; border-top: 0.5px solid var(--separator); }
-.col { width: 250px; flex-shrink: 0; overflow-y: auto; padding: 8px 6px 30px; border-right: 0.5px solid var(--separator); scroll-snap-align: end; }
-.col:last-child { border-right: 0; }
-.col-back { display: none; align-items: center; gap: 4px; padding: 6px 8px; font-size: 15px; color: var(--accent); }
-.item.about { display: none; }
-.col-title { display: none; padding: 2px 10px 8px; font-size: 22px; font-weight: 700; }
-.results { flex: 1; overflow-y: auto; padding: 4px 8px 30px; border-top: 0.5px solid var(--separator); }
-.r-label { padding: 10px 10px 4px; font-size: 12px; font-weight: 600; color: var(--label-3); }
-.item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 6px 10px; border-radius: 9px; text-align: left; color: var(--label); cursor: default; }
+.screen.notes { display: flex; overflow: hidden; }
+.round { width: 38px; height: 38px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%; color: var(--label-2); }
+.round:hover { background: var(--fill-3); color: var(--label); }
+.find { display: flex; align-items: center; gap: 10px; flex-shrink: 0; height: 42px; margin: 14px 14px 8px; padding: 0 15px; border-radius: 999px; color: var(--label-2); background: var(--fill-3); }
+.find:focus-within { box-shadow: 0 0 0 2px var(--accent); }
+.find input { flex: 1; min-width: 0; padding: 0; border: 0; outline: none; background: none; font-size: 15px; color: var(--label); }
+.find input::placeholder { color: var(--label-3); }
+
+/* ---- The front page ---- */
+.home { flex: 1; overflow-y: auto; padding: 24px 28px calc(28px + var(--under-nav)); }
+.home .btn { gap: 8px; min-height: 42px; padding: 0 18px 0 14px; font-size: 15px; }
+.find.big { height: 54px; margin: 0 0 22px; padding: 0 20px; gap: 14px; }
+.find.big input { font-size: 17px; }
+.branches { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 10px; }
+.branches button { display: flex; flex-direction: column; min-height: 128px; padding: 16px 18px; border-radius: 18px; text-align: left; background: var(--fill-4); }
+.branches button:hover { background: var(--fill-3); }
+.branches b { font-size: 19px; font-weight: 600; letter-spacing: -0.015em; }
+.branches span { margin: 3px 0 10px; font-size: 15px; line-height: 1.35; color: var(--label-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.branches small { margin-top: auto; font-size: 14px; color: var(--label-3); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 30px 40px; margin-top: 34px; }
+.home h2 { margin-bottom: 6px; font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
+.hint { margin-bottom: 6px; font-size: 15px; color: var(--label-2); }
+.line { display: flex; align-items: center; gap: 16px; width: calc(100% + 24px); margin: 0 -12px; padding: 10px 12px; border-radius: 12px; text-align: left; }
+.line:hover { background: var(--fill-4); }
+.line span { flex: 1; min-width: 0; }
+.line small { display: block; font-size: 14px; color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.line time { flex-shrink: 0; font-size: 14px; color: var(--label-3); }
+.jot { display: flex; align-items: center; gap: 14px; }
+.home .clear { margin-top: 8px; padding: 0 18px; }
+
+/* ---- The open folder ---- */
+.browser { width: 290px; flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--separator); }
+.list { flex: 1; overflow-y: auto; padding: 0 10px 20px; }
+.up { display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px 0 6px; border-radius: 999px; font-size: 15px; color: var(--label-2); }
+.up:hover { background: var(--fill-3); color: var(--label); }
+.list h2 { padding: 2px 10px 10px; font-size: 22px; line-height: 1.2; font-weight: 600; letter-spacing: -0.02em; }
+.label { padding: 14px 10px 4px; font-size: 14px; font-weight: 500; color: var(--label-3); }
+.item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 8px 10px; border-radius: 12px; font-size: 15px; line-height: 1.3; text-align: left; }
 .item:hover { background: var(--fill-4); }
-.item.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
-.item.folder.active { background: var(--fill-3); }
-.item.folder.here, .item.active:not(.folder) { background: var(--accent); color: #fff; }
-.item.folder.here .count, .item.folder.here .chev, .item.folder.here .f-icon, .item.active:not(.folder) .i-path { color: rgba(255, 255, 255, 0.8) !important; }
-.f-icon { display: grid; flex-shrink: 0; }
-.i-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.i-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.item.folder .i-title { font-weight: 600; }
-.i-path { font-size: 12px; color: var(--label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.lock-i { margin-left: 5px; color: var(--orange); vertical-align: -1px; }
-.count { font-size: 12px; color: var(--label-3); font-variant-numeric: tabular-nums; }
-.chev { color: var(--label-3); flex-shrink: 0; }
-.dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.empty-col { padding: 12px; }
-.crumbs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden; white-space: nowrap; }
-.crumbs button { font-size: 13.5px; color: var(--label-2); padding: 3px 6px; border-radius: 6px; }
-.crumbs button:hover { background: var(--fill-3); color: var(--label); }
-.crumbs button:last-child { color: var(--label); font-weight: 600; }
-.spacer { flex: 1; }
-.doc-title { font-size: 30px; line-height: 36px; font-weight: 700; margin: 0 0 14px; }
-.doc { flex: 1; min-width: 420px; display: flex; flex-direction: column; overflow: auto; }
+.item.active { background: var(--fill-3); font-weight: 600; }
+.item .icon { flex-shrink: 0; color: var(--label-3); }
+.item.active .icon { color: var(--accent); }
+.item > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.item small { font-size: 14px; font-weight: 400; color: var(--label-3); }
+.item span small { display: block; color: var(--label-2); }
+
+/* ---- The note ---- */
+.doc { margin: 1px 1px 0 0; flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: auto; }
 .centre { flex: 1; display: grid; place-items: center; }
 .empty { display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .pad { margin: 24px; }
-.doc-bar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 10px; padding: 12px 20px; background: color-mix(in srgb, var(--bg) 80%, transparent); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-bottom: 0.5px solid var(--separator); }
-.back { display: none; width: 34px; height: 34px; }
-.doc-actions { display: flex; gap: 8px; align-items: center; }
-.btn.small { height: 32px; padding: 0 13px; font-size: 14px; gap: 6px; }
-.doc-body { max-width: 760px; width: 100%; margin: 0 auto; padding: 22px 28px 60px; }
+.doc-bar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 10px; min-height: 66px; padding: 12px 20px 12px 26px; background: light-dark(#fff, #222225); }
+:root.see-through .doc-bar { background: rgba(52, 50, 58, 0.62); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); }
+.back { display: none; }
+.crumbs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow: hidden; white-space: nowrap; }
+.crumbs button { padding: 4px 7px; border-radius: 8px; font-size: 15px; color: var(--label-2); overflow: hidden; text-overflow: ellipsis; }
+.crumbs button:hover { background: var(--fill-3); color: var(--label); }
+.crumbs .icon { flex-shrink: 0; }
+.doc-actions { display: flex; gap: 6px; align-items: center; }
+.btn.small { min-height: 38px; padding: 0 16px; gap: 8px; font-size: 15px; }
+.doc-body { width: 100%; max-width: 820px; padding: 10px 32px calc(60px + var(--under-nav)); }
+.doc-title { margin: 0 0 14px; font-size: 32px; line-height: 1.12; letter-spacing: -0.025em; font-weight: 600; }
 .meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
-.links { margin-top: 36px; padding-top: 16px; border-top: 0.5px solid var(--separator); display: flex; flex-direction: column; gap: 12px; }
-.links p { margin-bottom: 6px; }
-.chip { display: inline-flex; margin: 0 6px 6px 0; padding: 4px 11px; border-radius: 999px; background: var(--fill-3); font-size: 13px; color: var(--label); }
+.spacer { flex: 1; }
+.links { display: flex; flex-direction: column; gap: 14px; margin-top: 36px; padding-top: 18px; border-top: 1px solid var(--separator); }
+.links p { margin-bottom: 8px; }
+.chip { display: inline-flex; margin: 0 6px 6px 0; padding: 6px 13px; border-radius: 999px; background: var(--fill-3); font-size: 15px; }
 .chip:hover { background: var(--fill-2); }
-.editor { flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 16px 20px 24px; }
-.editor textarea { flex: 1; min-height: 60vh; padding: 16px 18px; border: 0; border-radius: 16px; background: var(--cell); font: 14px/1.55 ui-monospace, "SF Mono", Menlo, monospace; color: var(--label); resize: none; outline: none; box-shadow: 0 0 0 0.5px var(--separator); }
-.history { flex: 1; display: grid; grid-template-columns: minmax(220px, 320px) 1fr; min-height: 0; }
-.revs { list-style: none; margin: 0; padding: 10px; overflow-y: auto; border-right: 0.5px solid var(--separator); }
-.revs button { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 10px; border-radius: 9px; text-align: left; color: var(--label); }
+.editor { flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 4px 26px calc(24px + var(--under-nav)); }
+.editor textarea { flex: 1; min-height: 50vh; padding: 18px 20px; border: 0; border-radius: 18px; background: var(--fill-4); font: 15px/1.6 var(--font-mono); resize: none; outline: none; }
+.history { flex: 1; display: grid; grid-template-columns: minmax(220px, 320px) 1fr; min-height: 0; padding-bottom: var(--under-nav); }
+.revs { list-style: none; margin: 0; padding: 4px 10px 10px 16px; overflow-y: auto; }
+.revs button { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 10px; border-radius: 12px; text-align: left; }
 .revs button:hover { background: var(--fill-4); }
-.revs button.active { background: color-mix(in srgb, var(--accent) 18%, transparent); }
-.rev-msg { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
-.rev-meta { font-size: 11.5px; color: var(--label-2); }
-.rev-view { padding: 16px 20px; overflow: auto; }
-.rev-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.rev-view pre { white-space: pre-wrap; font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; color: var(--label); }
+.revs button.active { background: var(--fill-3); }
+.rev-msg { font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
+.rev-meta { font-size: 14px; color: var(--label-2); }
+.rev-view { padding: 10px 24px; overflow: auto; }
+.rev-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.rev-view pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.6 var(--font-mono); }
 
-.files { margin-top: 30px; padding-top: 16px; border-top: 0.5px solid var(--separator); display: flex; flex-direction: column; gap: 10px; }
+.files { display: flex; flex-direction: column; gap: 10px; margin-top: 34px; padding-top: 20px; border-top: 1px solid var(--separator); }
 .files-head { display: flex; align-items: center; justify-content: space-between; }
-.files-head h2 { font-size: 21px; font-weight: 700; }
+.files-head h2 { font-size: 22px; font-weight: 600; letter-spacing: -0.015em; }
 .folders { display: flex; flex-wrap: wrap; gap: 6px; }
-.folder-chip { gap: 6px; align-items: center; margin: 0; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; }
-.folder-chip button { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--label-2); }
-.folder-chip button:hover { background: var(--fill-2); }
-.file-list { list-style: none; margin: 0; padding: 0; border-radius: 14px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); overflow: hidden; }
-.file-list li { display: flex; align-items: center; gap: 10px; padding: 9px 12px; }
-.file-list li + li { border-top: 0.5px solid var(--separator); }
+.folder-chip { align-items: center; gap: 8px; margin: 0; }
+.folder-chip button { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; color: var(--label-2); }
+.file-list { list-style: none; margin: 0; padding: 0; }
+.file-list li { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
 .file-list li.hidden .file-name { color: var(--label-3); text-decoration: line-through; }
-.file-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.file-name { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.file-purpose { text-align: left; font-size: 12.5px; color: var(--label-2); overflow-wrap: anywhere; }
+.file-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.file-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-purpose { text-align: left; font-size: 14px; color: var(--label-2); overflow-wrap: anywhere; }
 .file-purpose:not(:disabled):hover { color: var(--accent); }
-.lock { width: 30px; height: 30px; color: var(--label-3); }
-.lock.on { color: var(--orange); }
-.markdown { font-size: 16px; line-height: 1.55; color: var(--label); overflow-wrap: anywhere; }
-.markdown :deep(h1) { font-size: 28px; line-height: 34px; font-weight: 700; margin: 6px 0 14px; }
-.markdown :deep(h2) { font-size: 21px; font-weight: 700; margin: 28px 0 10px; }
+.lock.on { color: var(--accent); }
+.markdown { font-size: 17px; line-height: 1.6; color: var(--label); overflow-wrap: anywhere; }
+.markdown :deep(h1) { font-size: 32px; line-height: 1.12; letter-spacing: -0.025em; font-weight: 600; margin: 6px 0 14px; }
+.markdown :deep(h2) { font-size: 22px; font-weight: 600; letter-spacing: -0.015em; margin: 28px 0 10px; }
 .markdown :deep(h3) { font-size: 17px; font-weight: 600; margin: 22px 0 8px; }
 .markdown :deep(p), .markdown :deep(ul), .markdown :deep(ol) { margin: 0 0 12px; }
 .markdown :deep(ul), .markdown :deep(ol) { padding-left: 22px; }
 .markdown :deep(li) { margin: 3px 0; }
 .markdown :deep(a) { color: var(--accent); text-decoration: none; }
 .markdown :deep(a:hover) { text-decoration: underline; }
-.markdown :deep(code) { font: 13.5px ui-monospace, "SF Mono", Menlo, monospace; background: var(--fill-3); padding: 1px 5px; border-radius: 5px; }
-.markdown :deep(pre) { background: var(--cell); border-radius: 12px; padding: 12px 14px; overflow-x: auto; margin: 0 0 14px; box-shadow: 0 0 0 0.5px var(--separator); }
+.markdown :deep(code) { font: 13.5px var(--font-mono); background: var(--fill-3); padding: 1px 5px; border-radius: 5px; }
+.markdown :deep(pre) { background: var(--fill-4); border-radius: 14px; padding: 14px 16px; overflow-x: auto; margin: 0 0 14px; }
 .markdown :deep(pre code) { background: none; padding: 0; }
-.markdown :deep(table) { border-collapse: collapse; margin: 0 0 14px; font-size: 14px; display: block; overflow-x: auto; }
-.markdown :deep(th), .markdown :deep(td) { border-bottom: 0.5px solid var(--separator); padding: 6px 10px; text-align: left; vertical-align: top; }
+.markdown :deep(table) { border-collapse: collapse; margin: 0 0 14px; font-size: 15px; display: block; overflow-x: auto; }
+.markdown :deep(th), .markdown :deep(td) { border-bottom: 1px solid var(--separator); padding: 6px 10px; text-align: left; vertical-align: top; }
 .markdown :deep(th) { font-weight: 600; color: var(--label-2); }
 .markdown :deep(blockquote) { margin: 0 0 12px; padding: 2px 14px; border-left: 3px solid var(--fill); color: var(--label-2); }
-.markdown :deep(hr) { border: 0; border-top: 0.5px solid var(--separator); margin: 22px 0; }
+.markdown :deep(hr) { border: 0; border-top: 1px solid var(--separator); margin: 22px 0; }
 
+
+@media (max-width: 1080px) { .browser { width: 240px; } .btn.compact { width: 38px; padding: 0; } .btn.compact span { display: none; } }
 @media (max-width: 820px) {
-  .browser { width: 100%; max-width: none; border-right: 0; background: none; }
-  .b-head { padding: calc(20px + env(safe-area-inset-top)) 20px 12px; }
-  .b-head h1 { font-size: 34px; line-height: 41px; }
-  .b-head .icon-btn { width: 40px; height: 40px; }
-  .filter { height: 40px; margin: 0 16px 12px; border-radius: 12px; }
-  .cols, .results { border-top: 0; }
-  .item { min-height: 50px; gap: 12px; padding: 7px 12px; border-radius: 12px; }
-  .i-title { flex: none; max-width: 100%; font-size: 17px; line-height: 22px; font-weight: 400; }
-  /* The lock stays in sight when the title doesn't fit. */
-  .i-title:has(.lock-i) { position: relative; align-self: flex-start; padding-right: 18px; }
-  .lock-i { position: absolute; right: 0; top: 5px; }
-  .item.folder .i-title, .item.about .i-title { flex: 1; font-weight: 500; }
-  .i-path { font-size: 14px; line-height: 18px; }
-  .count { font-size: 15px; }
-  .item + .item { box-shadow: 0 -0.5px 0 var(--separator); border-radius: 0; }
+  .browser { width: 100%; border: 0; }
+  .browser .list { padding-bottom: var(--under-nav); }
+  .item { min-height: 50px; font-size: 17px; }
+  .doc { display: none; }
   .browser.hide { display: none; }
-  .doc { display: none; min-width: 0; }
   .browser.hide + .doc { display: flex; }
-  .back { display: grid; }
-  .cols { overflow: hidden; }
-  .col { width: 100%; display: none; border-right: 0; padding: 4px 8px calc(100px + env(safe-area-inset-bottom)); }
-  .results { padding-bottom: calc(100px + env(safe-area-inset-bottom)); }
-  .col:last-child { display: block; }
-  .col-back, .col-title, .item.about { display: flex; }
-  .col-back { min-height: 44px; font-size: 17px; }
-  .doc-bar { padding: calc(10px + env(safe-area-inset-top)) 16px 10px; }
-  .doc-bar .icon-btn { width: 40px; height: 40px; }
-  .crumbs button:first-child, .crumbs button:not(:last-child), .crumbs :deep(.icon) { display: none; }
-  .crumbs button:last-child { overflow: hidden; text-overflow: ellipsis; font-size: 16px; }
-  .btn.compact { width: 40px; height: 40px; min-height: 0; padding: 0; }
-  .btn.compact span { display: none; }
-  .doc-body { padding: 18px 20px calc(110px + env(safe-area-inset-bottom)); }
-  .editor { padding-bottom: calc(100px + env(safe-area-inset-bottom)); }
-  .history { padding-bottom: calc(100px + env(safe-area-inset-bottom)); grid-template-rows: auto 1fr; }
-  .lock { width: 40px; height: 40px; }
-  .history { grid-template-columns: 1fr; }
-  .revs { border-right: 0; border-bottom: 0.5px solid var(--separator); max-height: 40vh; }
+  .back { display: grid; margin-left: -10px; }
+  .doc-bar { padding: 8px 14px 8px 18px; min-height: 56px; background: var(--bg); }
+  .crumbs > :not(:last-child) { display: none; }
+  .doc-body { padding: 6px 18px var(--under-nav); }
+  .home { padding: 10px 16px var(--under-nav); }
+  .branches { grid-template-columns: 1fr 1fr; }
+  .branches button { min-height: 112px; padding: 14px; }
+  .history { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .revs { max-height: 40vh; }
 }
 </style>

@@ -120,7 +120,7 @@ onBeforeUnmount(() => {
   margin: 0;
   text-align: center;
   font-size: 44px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.04em;
   font-variant-numeric: tabular-nums;
 }
@@ -130,9 +130,8 @@ onBeforeUnmount(() => {
   width: 232px;
   height: 232px;
   padding: 18px;
-  border-radius: 30px;
+  border-radius: 20px;
   background: #fff;
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 10px 30px rgba(0, 0, 0, 0.08);
 }
 .qr-code { width: 100%; height: 100%; transition: filter 0.3s, opacity 0.3s; }
 .qr-code :deep(svg) { display: block; width: 100%; height: 100%; }
@@ -166,10 +165,10 @@ onBeforeUnmount(() => {
   padding: 16px;
 }
 .state-icon { width: 56px; height: 56px; display: grid; place-items: center; border-radius: 50%; color: #fff; }
-.state-icon.blue { background: #007aff; }
-.state-icon.green { background: #34c759; }
-.state-icon.red { background: #ff3b30; }
-.qr-state .btn-bordered { color: #007aff; background: rgba(118, 118, 128, 0.12); }
+.state-icon.blue { background: #2357d6; }
+.state-icon.green { background: #2b7a43; }
+.state-icon.red { background: #b93531; }
+.qr-state .btn-bordered { color: #2357d6; background: rgba(118, 118, 128, 0.12); }
 .steps { list-style: none; display: grid; gap: 12px; max-width: 320px; }
 .steps li { display: flex; gap: 12px; align-items: flex-start; color: var(--label-2); }
 .steps span {

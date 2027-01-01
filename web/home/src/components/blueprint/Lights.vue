@@ -65,11 +65,11 @@ function badgeNum(id) {
 .halo { fill: color-mix(in srgb, var(--yellow) 22%, transparent); pointer-events: none; }
 .ring { fill: var(--plan-track); stroke: var(--plan-wall); stroke-width: 1.5; transition: fill 0.3s, stroke 0.3s; }
 .dot { fill: var(--label-3); transition: fill 0.3s; }
-.on .ring { fill: color-mix(in srgb, var(--yellow) 32%, var(--cell)); stroke: var(--yellow); stroke-width: 1.8; }
+.on .ring { fill: color-mix(in srgb, var(--yellow) 32%, var(--plan-bg)); stroke: var(--yellow); stroke-width: 1.8; }
 .on .dot, .config .dot { fill: var(--yellow); }
 .config .ring { stroke: var(--accent); }
 .picked .ring { fill: var(--accent); stroke: var(--accent); }
 .secondary .ring { fill: var(--blue); stroke: var(--blue); }
-.pick-num { fill: #fff; font-size: 9px; font-weight: 800; pointer-events: none; }
-.lock-dot { fill: var(--orange); stroke: var(--bg); stroke-width: 1.2; }
+.pick-num { fill: var(--on-accent); font-size: 9px; font-weight: 800; pointer-events: none; }
+.lock-dot { fill: var(--orange); stroke: var(--plan-bg); stroke-width: 1.2; }
 </style>

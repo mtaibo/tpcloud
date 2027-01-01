@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import Icon from '@ui/Icon.vue'
 import ListSection from '@ui/ListSection.vue'
 import ListRow from '@ui/ListRow.vue'
+import Welcome from '@ui/Welcome.vue'
 import Spinner from '@ui/Spinner.vue'
 import Toggle from '@ui/Toggle.vue'
 import { api } from '@ui/api.js'
@@ -72,7 +73,7 @@ async function decide(approve, match = null) {
 </script>
 
 <template>
-  <main class="approve">
+  <Welcome>
     <div v-if="state === 'loading'" class="center"><Spinner :size="26" /></div>
 
     <div v-else-if="state === 'ready'" class="content">
@@ -107,12 +108,12 @@ async function decide(approve, match = null) {
       <p class="headline pick">{{ t('To allow it, pick the number shown on that screen', 'Para permitirlo, elige el número que aparece en esa pantalla') }}</p>
       <div class="buttons">
         <div class="numbers">
-          <button v-for="n in request.choices" :key="n" class="btn btn-glass number" type="button" :disabled="!!busy" @click="decide(true, n)">
+          <button v-for="n in request.choices" :key="n" class="btn btn-bordered number" type="button" :disabled="!!busy" @click="decide(true, n)">
             <Spinner v-if="busy === `approve-${n}`" :size="18" />
             <span v-else>{{ n }}</span>
           </button>
         </div>
-        <button class="btn btn-glass destructive block" type="button" :disabled="!!busy" @click="decide(false)">{{ t('No, decline', 'No, rechazar') }}</button>
+        <button class="btn btn-bordered destructive block" type="button" :disabled="!!busy" @click="decide(false)">{{ t('No, decline', 'No, rechazar') }}</button>
       </div>
     </div>
 
@@ -128,23 +129,22 @@ async function decide(approve, match = null) {
       </p>
       <a href="/accounts/sessions" class="btn btn-bordered medium">{{ t('See my devices', 'Ver mis dispositivos') }}</a>
     </div>
-  </main>
+  </Welcome>
 </template>
 
 <style scoped>
-.approve { min-height: 100dvh; display: flex; justify-content: center; padding: calc(28px + env(safe-area-inset-top)) 20px calc(28px + env(safe-area-inset-bottom)); }
-.content { width: 100%; max-width: 440px; display: flex; flex-direction: column; }
-.center { flex: 1; max-width: 400px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; }
-.hero { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; padding: 20px 0 28px; }
+.content { display: flex; flex-direction: column; }
+.center { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; }
+.hero { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; padding: 0 0 24px; }
 .hero h1 { margin-top: 10px; overflow-wrap: anywhere; }
-.device { width: 96px; height: 96px; display: grid; place-items: center; border-radius: 28px; color: var(--accent); background: var(--cell); }
+.device { width: 80px; height: 80px; display: grid; place-items: center; border-radius: 50%; background: var(--fill-3); }
 .warning { display: flex; gap: 10px; align-items: flex-start; padding: 0 20px 26px; color: var(--label-2); }
 .warning .icon { flex-shrink: 0; color: var(--orange); }
 .buttons { display: grid; gap: 12px; }
 .pick { text-align: center; margin: 0 0 12px; }
 .numbers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.number { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; min-height: 64px; }
-.result-icon { width: 84px; height: 84px; display: grid; place-items: center; border-radius: 50%; color: #fff; margin-bottom: 8px; animation: pop 0.5s var(--spring); }
+.number { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; min-height: 64px; }
+.result-icon { width: 84px; height: 84px; display: grid; place-items: center; border-radius: 50%; color: light-dark(#fff, #10131a); margin-bottom: 8px; animation: pop 0.5s var(--spring); }
 .result-icon.green { background: var(--green); }
 .result-icon.red { background: var(--red); }
 .result-icon.gray { background: var(--gray); }

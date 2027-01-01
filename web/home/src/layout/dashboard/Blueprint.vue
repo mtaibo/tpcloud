@@ -10,9 +10,11 @@ import LightControl from './LightControl.vue'
 import { useDevices } from '@/config/devices'
 import { useBlueprint } from '@/config/blueprint'
 import { navigateToDevice } from '@/config/sections'
+import { runScene, runningScene, sceneIcon } from '@/config/scenes'
 import { t } from '@ui/i18n.js'
 
-// The house from above: tap a blind for its sheet, tap a light to toggle it (right-click for its sheet).
+// The house from above: tap a blind for its sheet, tap a light to toggle it (right-click for its
+// sheet). The scenes are beside the title, one tap each.
 const store = useDevices()
 const map = useBlueprint()
 
@@ -45,7 +47,12 @@ const lightOpen = computed({
     <div class="view">
         <div class="page plan-page">
             <header class="page-header">
-                <h1 class="large-title">{{ t('Map', 'Plano') }}</h1>
+                <h1>{{ t('The house', 'La casa') }}</h1>
+                <div v-if="store.scenes.length" class="scenes">
+                    <button v-for="sc in store.scenes" :key="sc.id" type="button" class="btn btn-bordered" :disabled="runningScene === sc.id" @click="runScene(sc)">
+                        <component :is="sceneIcon(sc.icon)" :size="18" :stroke-width="1.9" />{{ sc.name }}
+                    </button>
+                </div>
             </header>
 
             <div v-if="map.storage.viewBox" class="plan-card">
@@ -79,12 +86,11 @@ const lightOpen = computed({
 </template>
 
 <style scoped>
-/* The plan takes the rest of the screen under the title and sits in its middle. */
-.plan-page { min-height: calc(100dvh - 24px - env(safe-area-inset-top)); display: flex; flex-direction: column; }
-.plan-card { flex: 1; display: flex; align-items: center; justify-content: center; padding: 8px 0 40px; }
-.plan-card :deep(.plan) { width: min(100%, calc((100dvh - 190px) * var(--ratio))); }
-@media (max-width: 767px) {
-    .plan-page { min-height: calc(100dvh - 24px - env(safe-area-inset-top) - 110px - env(safe-area-inset-bottom)); padding-bottom: 0 !important; }
-    .plan-card :deep(.plan) { width: 100%; }
-}
+.scenes { display: flex; gap: 8px; overflow-x: auto; }
+.scenes .btn { flex-shrink: 0; min-height: 42px; gap: 9px; padding: 0 18px; font-size: 15px; }
+/* The plan takes the rest of the panel under the title and sits in its middle. */
+.plan-page { min-height: 100%; display: flex; flex-direction: column; }
+.plan-card { flex: 1; display: flex; align-items: center; justify-content: center; padding-bottom: 24px; }
+.plan-card :deep(.plan) { width: min(100%, calc((100dvh - 250px) * var(--ratio))); }
+@media (max-width: 767px) { .scenes { flex-basis: 100%; } .plan-card :deep(.plan) { width: 100%; } }
 </style>

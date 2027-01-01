@@ -62,7 +62,7 @@ async function cancel(r) {
 <template>
   <div class="page">
     <header class="page-header">
-      <h1 class="large-title">{{ t('Custody', 'Custodia') }}</h1>
+      <h1>{{ t('Custody', 'Custodia') }}</h1>
       <p class="subheadline secondary">{{ t('Codes kept from you. An AI hands one over only for a justified cause, after a wait.', 'Códigos que se te ocultan. Una IA solo te da uno por una causa justificada, y después de esperar.') }}</p>
     </header>
 
@@ -71,7 +71,7 @@ async function cancel(r) {
         <ListRow v-for="i in data.items" :key="i.name" :icon="STATE[i.state][2]" :tint="STATE[i.state][1]" :title="i.title"
           :subtitle="STATE[i.state][0] + (i.last_release ? ' · ' + t('last handed over', 'última entrega') + ' ' + ago(i.last_release * 1000) : '')" small-subtitle class="code-row">
           <template #trailing>
-            <button type="button" class="btn btn-glass small" @click="makeLink(i)">{{ i.state === 'kept' ? t('Replace', 'Cambiar') : t('Deposit link', 'Enlace de depósito') }}</button>
+            <button type="button" class="btn btn-bordered small" @click="makeLink(i)">{{ i.state === 'kept' ? t('Replace', 'Cambiar') : t('Deposit link', 'Enlace de depósito') }}</button>
             <button type="button" class="icon-btn del" :title="t('Delete', 'Eliminar')" @click="remove(i)"><Icon name="trash" :size="15" /></button>
           </template>
         </ListRow>
@@ -91,7 +91,7 @@ async function cancel(r) {
         <ListRow icon="clock" tint="orange" :title="t(`${data.wait_minutes} minutes between asking and getting it`, `${data.wait_minutes} minutos entre pedirlo y recibirlo`)" />
         <ListRow icon="calendar" tint="blue" :title="t('At most once a day', 'Como mucho una vez al día')" />
         <ListRow icon="flame" tint="red" :title="t('Burned once handed over', 'Quemado una vez entregado')" :subtitle="t('A new one must be deposited', 'Hay que guardar uno nuevo')" small-subtitle />
-        <ListRow icon="key" tint="purple" :title="t('Who may ask', 'Quién puede pedirlo')" :value="data.custodians.join(', ') || t('nobody (Connections)', 'nadie (Conexiones)')" />
+        <ListRow icon="key" tint="blue" :title="t('Who may ask', 'Quién puede pedirlo')" :value="data.custodians.join(', ') || t('nobody (Connections)', 'nadie (Conexiones)')" />
       </ListSection>
 
       <ListSection v-if="data.requests.length" :header="t('Requests', 'Peticiones')">
@@ -111,7 +111,7 @@ async function cancel(r) {
 </template>
 
 <style scoped>
-.btn.small { height: 30px; padding: 0 12px; font-size: 13.5px; }
+.btn.small { height: 30px; padding: 0 12px; font-size: 14px; }
 .del { width: 30px; height: 30px; margin-left: 4px; color: var(--label-3); }
 .del:hover { color: var(--red); }
 @media (max-width: 767px) {
@@ -122,11 +122,11 @@ async function cancel(r) {
   .req-top { flex-wrap: wrap; }
   .req-top > :nth-child(2) { order: 1; flex-basis: 100%; }
 }
-.link-card { display: flex; flex-direction: column; gap: 8px; margin: 0 0 24px; padding: 16px; border-radius: 20px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); }
-.link-card pre { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--fill-4); font: 12px ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; word-break: break-all; user-select: all; }
+.link-card { display: flex; flex-direction: column; gap: 8px; margin: 0 0 24px; padding: 16px; border-radius: 20px; background: var(--cell);  }
+.link-card pre { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--fill-4); font: 12px var(--font-mono); white-space: pre-wrap; word-break: break-all; user-select: all; }
 .link-card .btn { align-self: flex-start; gap: 6px; }
 .req { padding: 11px 16px; }
-.req + .req { border-top: 0.5px solid var(--separator); }
+.req + .req { border-top: 1px solid var(--separator); }
 .req-top { display: flex; align-items: center; gap: 8px; }
 .req-top .btn { margin-left: auto; }
 .req-reason { margin-top: 5px; font-size: 14.5px; }

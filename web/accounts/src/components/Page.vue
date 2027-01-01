@@ -2,46 +2,43 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@ui/Icon.vue'
-import NavBar from '@ui/NavBar.vue'
 import { t } from '@ui/i18n.js'
-import { wide } from '../store.js'
 
-// A pushed screen: the bar with its back button, then the large title.
-const props = defineProps({
+// One of the account's screens: the way back, then its title.
+defineProps({
   title: { type: String, required: true },
   subtitle: { type: String, default: '' },
-  root: { type: Boolean, default: false },
 })
 
 const route = useRoute()
 const router = useRouter()
 const parent = computed(() => route.meta.parent || '/')
-const showBack = computed(() => !props.root && (route.meta.parent || !wide.value))
+const parentName = computed(() => ({ '/sessions': t('Devices', 'Dispositivos'), '/server': t('Server', 'Servidor') }[parent.value] || t('Account', 'Cuenta')))
 
 function back() {
-  if (window.history.state?.back) router.back()
+  if (window.history.state?.back === parent.value) router.back()
   else router.push(parent.value)
 }
 </script>
 
 <template>
-  <div>
-    <NavBar :title="title">
-      <template #leading>
-        <button v-if="showBack" class="icon-btn" type="button" :aria-label="t('Back', 'Atrás')" @click="back">
-          <Icon name="chevron-left" :size="22" :weight="2.4" />
-        </button>
-      </template>
-      <template #trailing><slot name="toolbar" /></template>
-    </NavBar>
-    <div class="page">
-      <header class="page-header">
-        <slot name="header">
-          <h1 class="large-title">{{ title }}</h1>
-          <p v-if="subtitle" class="subheadline secondary">{{ subtitle }}</p>
-        </slot>
-      </header>
-      <slot />
-    </div>
+  <div class="page">
+    <nav class="top">
+      <button type="button" @click="back"><Icon name="chevron-left" :size="18" :weight="2.2" />{{ parentName }}</button>
+      <slot name="toolbar" />
+    </nav>
+    <header class="page-header">
+      <slot name="header">
+        <h1 class="large-title">{{ title }}</h1>
+        <p v-if="subtitle" class="secondary">{{ subtitle }}</p>
+      </slot>
+    </header>
+    <slot />
   </div>
 </template>
+
+<style scoped>
+.top { display: flex; align-items: center; justify-content: space-between; min-height: 40px; margin: 0 0 10px -10px; }
+.top > button:first-child { display: flex; align-items: center; gap: 4px; height: 38px; padding: 0 14px 0 8px; border-radius: 999px; font-size: 15px; font-weight: 500; color: var(--label-2); }
+.top > button:first-child:hover { background: var(--fill-3); color: var(--label); }
+</style>

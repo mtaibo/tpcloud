@@ -28,7 +28,7 @@ export function startDragOut(e, { name, url, iconEl }) {
   label.textContent = name
   Object.assign(label.style, {
     maxWidth: '140px', padding: '2px 7px', borderRadius: '5px',
-    background: 'var(--accent, #0a84ff)', color: '#fff',
+    background: 'var(--accent, #2357d6)', color: '#fff',
     whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
   })
   card.append(pic, label)

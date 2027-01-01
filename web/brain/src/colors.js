@@ -10,15 +10,22 @@ export function branchOf(path) {
 
 export function tintOf(path) {
   const b = branchOf(path)
-  if (!b) return 'purple'
+  if (!b) return 'blue'
   if (BY_BRANCH[b]) return BY_BRANCH[b]
   let h = 0
   for (const c of b) h = (h * 31 + c.charCodeAt(0)) >>> 0
   return SPARE[h % SPARE.length]
 }
 
-export function cssColor(tint) {
-  return getComputedStyle(document.documentElement).getPropertyValue(`--${tint}`).trim() || '#8e8e93'
+// A colour of the theme as rgb(), for the canvas: the tokens are light-dark() pairs, which only the
+// browser can settle.
+export function cssColor(name) {
+  const probe = document.createElement('i')
+  probe.style.color = `var(--${name})`
+  document.documentElement.append(probe)
+  const color = getComputedStyle(probe).color
+  probe.remove()
+  return color || '#8e8e93'
 }
 
 export const SENSITIVITY = {

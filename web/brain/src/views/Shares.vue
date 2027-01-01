@@ -88,12 +88,10 @@ onMounted(load)
 
 <template>
   <div class="page">
-    <header class="page-header head">
-      <div>
-        <h1 class="large-title">{{ t('Links', 'Enlaces') }}</h1>
-        <p class="subheadline secondary">{{ t('Give an AI one branch of your brain with a link: «read this and help me with…».', 'Dale a una IA una rama de tu cerebro con un enlace: «lee esto y ayúdame con…».') }}</p>
-      </div>
-      <button type="button" class="btn btn-prominent" @click="start"><Icon name="plus" :size="17" :weight="2.4" />{{ t('New link', 'Nuevo enlace') }}</button>
+    <header class="page-header">
+      <h1>{{ t('Links', 'Enlaces') }}</h1>
+      <button v-if="active.length" type="button" class="btn btn-prominent" @click="start"><Icon name="plus" :size="17" :weight="2.4" />{{ t('New link', 'Nuevo enlace') }}</button>
+      <p class="subheadline secondary">{{ t('Give an AI one branch of your brain with a link: «read this and help me with…».', 'Dale a una IA una rama de tu cerebro con un enlace: «lee esto y ayúdame con…».') }}</p>
     </header>
 
     <ListSection v-if="active.length" :header="t('Active', 'Activos')" icons>
@@ -136,18 +134,17 @@ onMounted(load)
 </template>
 
 <style scoped>
-.head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.head .btn { gap: 6px; height: 40px; padding: 0 18px; font-size: 15px; }
+.page-header .btn { gap: 8px; min-height: 42px; padding: 0 18px 0 14px; font-size: 15px; }
 .actions { display: flex; gap: 2px; }
 .actions .icon-btn { width: 30px; height: 30px; }
 .pad { padding: 0 4px 12px; }
 .field { display: flex; flex-direction: column; gap: 7px; margin: 0 0 16px; }
 .field > span { font-size: 13px; font-weight: 600; color: var(--label-2); padding: 0 4px; }
-.field input, .field textarea, .field select { width: 100%; padding: 10px 13px; border: 0; border-radius: 12px; background: var(--cell); font: inherit; font-size: 15px; color: var(--label); outline: none; box-shadow: 0 0 0 0.5px var(--separator); }
+.field input, .field textarea, .field select { width: 100%; padding: 10px 13px; border: 0; border-radius: 12px; background: var(--cell); font: inherit; font-size: 15px; color: var(--label); outline: none;  }
 .row-toggle { flex-direction: row; align-items: center; justify-content: space-between; }
 .preview pre { max-height: 260px; overflow: auto; margin-top: 4px; padding: 10px 12px; border-radius: 12px; background: var(--fill-4); white-space: pre-wrap; font: 12px/1.45 ui-monospace, Menlo, monospace; }
 .btn.small { height: 28px; padding: 0 10px; font-size: 13px; }
-.code { margin: 0 0 12px; border-radius: 14px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); overflow: hidden; }
-.code-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 0 14px; font-size: 12.5px; font-weight: 600; color: var(--label-2); }
+.code { margin: 0 0 12px; border-radius: 14px; background: var(--cell);  overflow: hidden; }
+.code-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 0 14px; font-size: 13px; font-weight: 600; color: var(--label-2); }
 .code pre { margin: 0; padding: 6px 14px 12px; white-space: pre-wrap; word-break: break-all; font: 13px/1.45 ui-monospace, Menlo, monospace; user-select: all; }
 </style>

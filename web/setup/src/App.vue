@@ -6,6 +6,7 @@ import Toggle from '@ui/Toggle.vue'
 import Segmented from '@ui/Segmented.vue'
 import Spinner from '@ui/Spinner.vue'
 import Logo from '@ui/Logo.vue'
+import Welcome from '@ui/Welcome.vue'
 import Icon from '@ui/Icon.vue'
 import PasswordInput from '@ui/PasswordInput.vue'
 import * as api from './api.js'
@@ -228,10 +229,9 @@ onBeforeUnmount(() => clearTimeout(timer))
 </script>
 
 <template>
-  <main class="setup">
-    <div class="column">
+  <Welcome>
       <header class="hero">
-        <Logo :size="64" />
+        <Logo :size="56" />
         <h1 class="title-1">{{ titles[step] || 'Set up TPCloud' }}</h1>
         <p v-if="hello" class="subheadline secondary">
           <template v-if="step === 'pair'">This machine, <b>{{ hello.host }}</b>, has TPCloud {{ hello.version }} and nothing set up yet.</template>
@@ -251,7 +251,7 @@ onBeforeUnmount(() => clearTimeout(timer))
           </ListRow>
         </ListSection>
         <button class="btn btn-prominent block" type="submit" :disabled="busy || (!hello?.open && code.length !== 6)">
-          <Spinner v-if="busy" :size="18" style="color:#fff" /><span v-else>{{ code ? 'Continue' : 'Continue without a code' }}</span>
+          <Spinner v-if="busy" :size="18" /><span v-else>{{ code ? 'Continue' : 'Continue without a code' }}</span>
         </button>
       </form>
 
@@ -390,7 +390,7 @@ onBeforeUnmount(() => clearTimeout(timer))
             <ListRow :title="`Point ${run.dns_taken} at this machine`" clickable accent @click="applyNow(true)" />
           </ListSection>
           <p class="error footnote" role="alert"><Icon name="warning" :size="16" :weight="2" /> {{ run.error }}</p>
-          <button class="btn btn-glass block" type="button" @click="step = 'review'; run = null">Back to the answers</button>
+          <button class="btn btn-bordered block" type="button" @click="step = 'review'; run = null">Back to the answers</button>
         </template>
 
         <template v-if="step === 'done' && (!run?.recovery_key || recoverySaved)">
@@ -406,21 +406,18 @@ onBeforeUnmount(() => clearTimeout(timer))
       <p v-if="error && step !== 'apply'" class="error footnote" role="alert"><Icon name="warning" :size="16" :weight="2" /> {{ error }}</p>
 
       <nav v-if="index >= 0" class="actions">
-        <button v-if="index > 0" class="btn btn-glass" type="button" :disabled="busy" @click="back">Back</button>
+        <button v-if="index > 0" class="btn btn-bordered" type="button" :disabled="busy" @click="back">Back</button>
         <button class="btn btn-prominent grow" type="button" :disabled="busy" @click="next">
-          <Spinner v-if="busy" :size="18" style="color:#fff" />
+          <Spinner v-if="busy" :size="18" />
           <span v-else>{{ step === 'review' ? (answers.files.kind === 'pool' ? 'Erase the disks and set it up' : 'Set it up') : 'Continue' }}</span>
         </button>
       </nav>
-    </div>
-    <footer class="legal footnote tertiary">TPCloud · nothing leaves this network until you choose so</footer>
-  </main>
+    <template #footer>Nothing leaves this network until you choose so</template>
+  </Welcome>
 </template>
 
 <style scoped>
-.setup { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; padding: 24px 16px calc(24px + env(safe-area-inset-bottom)); }
-.column { width: 100%; max-width: 480px; flex: 1; }
-.hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 24px 0 20px; }
+.hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding-bottom: 22px; }
 .stack { display: flex; flex-direction: column; gap: 4px; }
 .stack > :deep(.segmented) { margin: 0 0 14px; }
 .center { display: flex; justify-content: center; padding: 32px 0; }
@@ -431,8 +428,7 @@ onBeforeUnmount(() => clearTimeout(timer))
 .actions .grow { flex: 1; }
 .error { display: flex; align-items: center; gap: 6px; color: var(--red); padding: 8px 16px; }
 .green { color: var(--green); }
-.key-card { background: var(--bg-2, var(--fill-3)); border-radius: 14px; padding: 16px; margin: 8px 0 22px; display: flex; flex-direction: column; gap: 8px; }
+.key-card { background: var(--fill-3); border-radius: 18px; padding: 16px; margin: 8px 0 22px; display: flex; flex-direction: column; gap: 8px; }
 .key { font-size: 17px; letter-spacing: 1px; word-break: break-all; user-select: all; padding: 10px 0; }
 .saved { display: flex; align-items: center; gap: 8px; }
-.legal { text-align: center; padding-top: 24px; }
 </style>

@@ -192,8 +192,8 @@ onUnmounted(() => abort?.abort())
 
 <style scoped>
 .hero { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; padding: 4px 0 22px; }
-.hero-icon { width: 76px; height: 76px; display: grid; place-items: center; border-radius: 22px; color: #fff; background: linear-gradient(180deg, #ffb340, #ff7a00); margin-bottom: 8px; }
-.hero-icon.done { background: var(--green); border-radius: 50%; }
+.hero-icon { width: 76px; height: 76px; display: grid; place-items: center; border-radius: 50%; background: var(--fill-3); margin-bottom: 8px; }
+.hero-icon.done { color: var(--green); }
 .hint { text-align: center; margin-bottom: 16px; }
 .bar { height: 6px; border-radius: 3px; background: var(--fill-3); overflow: hidden; margin-bottom: 18px; }
 .bar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width 0.3s; }

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Logo from '@ui/Logo.vue'
+import Welcome from '@ui/Welcome.vue'
 import Spinner from '@ui/Spinner.vue'
 import { t } from '@ui/i18n.js'
 
@@ -141,9 +142,9 @@ function onVisible() {
 </script>
 
 <template>
-  <main class="trust">
+  <Welcome>
     <div class="trust-card">
-      <Logo :size="72" />
+      <Logo :size="56" />
       <template v-if="state === 'checking'">
         <h1 class="title-1">{{ name }}</h1>
         <p class="body secondary"><Spinner :size="15" /> {{ t('Opening it securely…', 'Abriéndolo de forma segura…') }}</p>
@@ -157,7 +158,7 @@ function onVisible() {
         <ol class="steps">
           <li v-for="(s, i) in steps" :key="i"><span class="num">{{ i + 1 }}</span><span>{{ s }}</span></li>
         </ol>
-        <button class="btn btn-glass block medium" type="button" :disabled="recheck" @click="again">
+        <button class="btn btn-bordered block medium" type="button" :disabled="recheck" @click="again">
           <Spinner v-if="recheck" :size="15" /> {{ t('I\'ve done it', 'Ya lo he hecho') }}
         </button>
         <p class="footnote secondary note">
@@ -165,18 +166,17 @@ function onVisible() {
         </p>
       </template>
     </div>
-  </main>
+  </Welcome>
 </template>
 
 <style scoped>
-.trust { min-height: 100svh; display: grid; place-items: center; padding: 32px 16px; box-sizing: border-box; }
-.trust-card { width: 100%; max-width: 460px; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 14px; }
+.trust-card { width: 100%; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 14px; }
 .trust-card h1 { margin: 10px 0 0; overflow-wrap: anywhere; }
 .trust-card p { margin: 0; display: inline-flex; align-items: center; gap: 8px; justify-content: center; }
 .lead { margin-bottom: 8px !important; }
-.steps { list-style: none; margin: 8px 0; padding: 14px 16px; width: 100%; box-sizing: border-box; text-align: left; display: flex; flex-direction: column; gap: 12px; background: var(--cell); border-radius: 14px; }
+.steps { list-style: none; margin: 8px 0; padding: 14px 16px; width: 100%; box-sizing: border-box; text-align: left; display: flex; flex-direction: column; gap: 12px; background: var(--fill-4); border-radius: 18px; }
 .steps li { display: flex; gap: 12px; align-items: flex-start; line-height: 1.35; }
-.num { flex: 0 0 auto; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 13px; font-weight: 600; display: grid; place-items: center; margin-top: 1px; }
+.num { flex: 0 0 auto; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-size: 13px; font-weight: 600; display: grid; place-items: center; margin-top: 1px; }
 .note { max-width: 400px; margin-top: 4px !important; }
 .btn { gap: 8px; text-decoration: none; }
 </style>

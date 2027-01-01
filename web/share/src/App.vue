@@ -7,7 +7,7 @@ import FileViewer from './components/FileViewer.vue'
 import MediaViewer from './components/MediaViewer.vue'
 import SaveToPhotos from './components/SaveToPhotos.vue'
 import { downloadLink } from './media.js'
-import ContextMenu from './components/ContextMenu.vue'
+import ContextMenu from '@ui/ContextMenu.vue'
 import Spinner from '@ui/Spinner.vue'
 import FileIcon from './components/FileIcon.vue'
 

@@ -1,9 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
-import {
-    Blinds, DoorOpen, Home, Lamp, Lightbulb, Moon, Play, Plus, Power,
-    Sparkles, Sun, Trash2,
-} from 'lucide-vue-next'
+import { Blinds, Lightbulb, Pencil, Play, Plus, Power, Sparkles, Trash2 } from 'lucide-vue-next'
 
 import ListSection from '@ui/ListSection.vue'
 import ListRow from '@ui/ListRow.vue'
@@ -14,6 +11,7 @@ import LightPickerSheet from '@/layout/settings/LightPickerSheet.vue'
 
 import { useDevices } from '@/config/devices'
 import { api } from '@/config/api'
+import { SCENE_ICONS as ICONS, runScene, runningScene, sceneIcon } from '@/config/scenes'
 import { session } from '@/config/user'
 import { ask, toast } from '@ui/dialog.js'
 import { t } from '@ui/i18n.js'
@@ -21,20 +19,6 @@ import { t } from '@ui/i18n.js'
 const store = useDevices()
 const isAdmin = computed(() => session.user?.is_admin === true)
 
-const ICONS = [
-    { key: 'moon',      icon: Moon,     label: () => t('Night', 'Noche') },
-    { key: 'sun',       icon: Sun,      label: () => t('Day', 'Día') },
-    { key: 'power',     icon: Power,    label: () => t('Power', 'Apagar') },
-    { key: 'home',      icon: Home,     label: () => t('Home', 'Casa') },
-    { key: 'door-open', icon: DoorOpen, label: () => t('Leave', 'Salir') },
-    { key: 'lamp',      icon: Lamp,     label: () => t('Lights', 'Luces') },
-    { key: 'sparkles',  icon: Sparkles, label: () => t('Scene', 'Escena') },
-]
-
-const iconMap = Object.fromEntries(ICONS.map(i => [i.key, i.icon]))
-const sceneIcon = key => iconMap[key] ?? Sparkles
-
-const runningId = ref(null)
 const editorOpen = ref(false)
 const editingId = ref(null)
 const saving = ref(false)
@@ -91,32 +75,15 @@ function describeAction(a) {
     return ''
 }
 
-function sceneSubtitle(sc) {
-    const parts = [`#${sc.id}`]
+function does(sc) {
     const steps = (sc.actions ?? []).map(describeAction).filter(Boolean)
-    if (steps.length) parts.push(steps.slice(0, 3).join(' · ') + (steps.length > 3 ? ` (+${steps.length - 3})` : ''))
-    if (sc.bindings?.length) {
-        const btns = sc.bindings.map(b => `${b.switch_id} B${b.channel + 1}`).join(', ')
-        parts.push(t(`2 s hold: ${btns}`, `Mantener 2 s: ${btns}`))
-    }
-    return parts.join(' · ')
+    return steps.slice(0, 4).map((s, i) => (i ? s.charAt(0).toLowerCase() + s.slice(1) : s)).join(', ') + (steps.length > 4 ? t(` and ${steps.length - 4} more`, ` y ${steps.length - 4} más`) : '')
 }
-
-async function runScene(sc) {
-    if (runningId.value) return
-    runningId.value = sc.id
-    try {
-        const res = await api.runScene(sc.id)
-        const lockedNote = res.skipped_locked
-            ? t(` (${res.skipped_locked} locked skipped)`, ` (${res.skipped_locked} bloqueadas omitidas)`)
-            : ''
-        toast(t(`“${sc.name}” executed${lockedNote}`, `«${sc.name}» ejecutada${lockedNote}`))
-    } catch (e) {
-        console.error('TPHome - Run scene error:', e)
-        toast(e.response?.data?.detail ?? t('Couldn’t run the scene', 'No se pudo ejecutar la escena'), 'warning')
-    } finally {
-        runningId.value = null
-    }
+// The wall buttons that start it when they're held.
+function buttons(sc) {
+    if (!sc.bindings?.length) return ''
+    const list = sc.bindings.map(b => t(`${store.storage.switches?.[b.switch_id]?.name || b.switch_id}, button ${b.channel + 1}`, `${store.storage.switches?.[b.switch_id]?.name || b.switch_id}, botón ${b.channel + 1}`)).join('; ')
+    return t(`Or hold for 2 seconds: ${list}`, `O mantén 2 segundos: ${list}`)
 }
 
 function openCreate() {
@@ -245,10 +212,10 @@ async function deleteEditingScene() {
 <template>
     <div class="view">
         <div class="page">
-            <header class="page-header row-header">
-                <h1 class="large-title">{{ t('Scenes', 'Escenas') }}</h1>
+            <header class="page-header">
+                <h1>{{ t('Scenes', 'Escenas') }}</h1>
                 <button v-if="isAdmin" type="button" class="btn btn-prominent new-btn" @click="openCreate">
-                    <Plus :size="17" :stroke-width="2.4" />
+                    <Plus :size="19" />
                     <span>{{ t('New scene', 'Nueva escena') }}</span>
                 </button>
             </header>
@@ -258,52 +225,30 @@ async function deleteEditingScene() {
                 <h3>{{ t('No scenes yet', 'Sin escenas todavía') }}</h3>
                 <p class="subheadline">
                     {{ t(
-                        'Create a scene to control several lights or blinds at once — and optionally trigger it by holding any switch button for 2 seconds.',
-                        'Crea una escena para controlar varias luces o persianas a la vez, y asígnala opcionalmente a mantener pulsado 2 segundos cualquier botón.'
+                        'A scene moves several lights and blinds at once. You can also start it by holding a wall button for 2 seconds.',
+                        'Una escena mueve varias luces y persianas a la vez. También puedes lanzarla manteniendo 2 segundos un botón de la pared.'
                     ) }}
                 </p>
             </div>
 
-            <ListSection
-                v-else
-                :header="t('Your scenes', 'Tus escenas')"
-                :footer="t('Assign any scene to a physical button in Devices → Button settings → Hold 2 s.', 'Asigna cualquier escena a un botón físico en Dispositivos → Ajustes del botón → Mantener 2 s.')"
-            >
-                <ListRow
-                    v-for="sc in store.scenes"
-                    :key="sc.id"
-                    :title="sc.name"
-                    :subtitle="sceneSubtitle(sc)"
-                    small-subtitle
-                    :clickable="isAdmin"
-                    :chevron="isAdmin"
-                    @click="openEdit(sc)"
-                >
-                    <template #leading>
-                        <span class="row-icon" style="background: var(--accent)">
-                            <component :is="sceneIcon(sc.icon)" :size="18" :stroke-width="2" />
-                        </span>
-                    </template>
-                    <template #trailing>
-                        <button
-                            type="button"
-                            class="run-btn"
-                            :disabled="runningId === sc.id"
-                            :aria-label="t('Run scene', 'Ejecutar escena')"
-                            @click.stop="runScene(sc)"
-                        >
-                            <Spinner v-if="runningId === sc.id" :size="14" style="color: #fff" />
-                            <Play v-else :size="14" :stroke-width="2.4" />
-                            <span>{{ t('Run', 'Ejecutar') }}</span>
+            <template v-else>
+                <div class="cards">
+                    <div v-for="sc in store.scenes" :key="sc.id" class="scene">
+                        <button type="button" class="go" :disabled="runningScene === sc.id" @click="runScene(sc)">
+                            <span class="mark"><Spinner v-if="runningScene === sc.id" :size="20" /><component :is="sceneIcon(sc.icon)" v-else :size="22" :stroke-width="1.9" /></span>
+                            <span class="text"><b>{{ sc.name }}</b><small>{{ does(sc) }}</small><small v-if="buttons(sc)">{{ buttons(sc) }}</small></span>
+                            <Play :size="18" class="play" />
                         </button>
-                    </template>
-                </ListRow>
-            </ListSection>
+                        <button v-if="isAdmin" type="button" class="edit" :aria-label="t(`Edit ${sc.name}`, `Editar ${sc.name}`)" :title="t('Edit', 'Editar')" @click="openEdit(sc)"><Pencil :size="17" /></button>
+                    </div>
+                </div>
+                <p v-if="isAdmin" class="hint">{{ t('To start one from a wall button, choose it in Devices, in that button’s settings.', 'Para lanzar una desde un botón de la pared, elígela en Dispositivos, en los ajustes de ese botón.') }}</p>
+            </template>
         </div>
 
         <Sheet
             v-model:open="editorOpen"
-            :title="editingId ? t(`Edit scene #${editingId}`, `Editar escena #${editingId}`) : t('New scene', 'Nueva escena')"
+            :title="editingId ? t('Edit scene', 'Editar escena') : t('New scene', 'Nueva escena')"
             confirmable
             :can-confirm="canSave"
             :busy="saving"
@@ -377,13 +322,13 @@ async function deleteEditingScene() {
 
                 <div class="row add-row">
                     <button type="button" class="add-pill" @click="addLight">
-                        <Lightbulb :size="14" :stroke-width="2.2" /> {{ t('+ Light', '+ Luz') }}
+                        <Plus :size="16" /> {{ t('Light', 'Luz') }}
                     </button>
                     <button type="button" class="add-pill" @click="addAllLights">
-                        <Power :size="14" :stroke-width="2.2" /> {{ t('+ All lights', '+ Todas las luces') }}
+                        <Plus :size="16" /> {{ t('All lights', 'Todas las luces') }}
                     </button>
                     <button v-if="allBlinds.length" type="button" class="add-pill" @click="addBlind">
-                        <Blinds :size="14" :stroke-width="2.2" /> {{ t('+ Blind', '+ Persiana') }}
+                        <Plus :size="16" /> {{ t('Blind', 'Persiana') }}
                     </button>
                 </div>
             </ListSection>
@@ -409,21 +354,19 @@ async function deleteEditingScene() {
 </template>
 
 <style scoped>
-.row-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.new-btn { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 14px; border-radius: 999px; font-size: 14px; font-weight: 600; }
-.run-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 32px;
-    padding: 0 12px;
-    border-radius: 999px;
-    background: var(--accent);
-    color: #fff;
-    font-size: 13px;
-    font-weight: 600;
-}
-.run-btn:disabled { opacity: 0.6; }
+.new-btn { min-height: 42px; gap: 8px; padding: 0 18px 0 14px; font-size: 15px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 12px; }
+.scene { display: flex; align-items: center; padding-right: 10px; border-radius: 20px; background: var(--fill-4); }
+.scene:hover { background: var(--fill-3); }
+.go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 16px; padding: 16px; border-radius: 20px; text-align: left; }
+.mark { width: 48px; height: 48px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%; background: var(--fill-3); }
+.text { flex: 1; min-width: 0; }
+.text b { display: block; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+.text small { display: block; font-size: 14px; line-height: 1.35; color: var(--label-2); }
+.play { flex-shrink: 0; color: var(--accent); }
+.edit { width: 38px; height: 38px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%; color: var(--label-2); }
+.edit:hover { background: var(--fill-3); color: var(--label); }
+.hint { margin-top: 18px; font-size: 14px; color: var(--label-3); }
 
 .compact-sec { margin-bottom: 14px; }
 .name-input { width: 200px; }
@@ -437,7 +380,7 @@ async function deleteEditingScene() {
     background: var(--fill-3);
     color: var(--label-2);
 }
-.icon-chip.on { background: var(--accent); color: #fff; }
+.icon-chip.on { background: var(--accent); color: var(--on-accent); }
 
 .action-card {
     display: flex;
@@ -455,7 +398,7 @@ async function deleteEditingScene() {
     border: 0.5px solid var(--separator);
     background: var(--fill-4);
     color: var(--label);
-    font-size: 13.5px;
+    font-size: 15px;
 }
 .remove-btn {
     width: 28px;
@@ -466,7 +409,7 @@ async function deleteEditingScene() {
     background: var(--fill-3);
     color: var(--label-2);
 }
-.remove-btn:hover { background: var(--red); color: #fff; }
+.remove-btn:hover { color: var(--red); }
 .pos-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .pos-row input[type="range"] { flex: 1; }
 
@@ -475,19 +418,17 @@ async function deleteEditingScene() {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 32px;
-    padding: 0 12px;
+    height: 38px;
+    padding: 0 14px;
     border-radius: 999px;
     background: var(--fill-3);
     color: var(--label);
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 600;
 }
 .add-pill:hover { background: var(--fill-2); }
 
 @media (max-width: 767px) {
-    .run-btn { width: 40px; height: 40px; padding: 0; justify-content: center; }
-    .run-btn > span:not(.spinner) { display: none; }
     .icon-picker { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
     .icon-chip { width: auto; height: 42px; }
     .remove-btn { width: 36px; height: 36px; }

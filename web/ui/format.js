@@ -34,6 +34,9 @@ export function ago(value) {
   return relative.format(Math.round(seconds / (86400 * 365)), 'year')
 }
 
+// A day without a time («2026-12-31»): told in days.
+export const daysAgo = day => (Date.now() - new Date(day) < 86400000 ? t('today', 'hoy') : ago(new Date(day).getTime()))
+
 export const formatDateTime = value => (value ? fmt().dateTime.format(toDate(value)) : '')
 export const formatDate = value => (value ? fmt().dateOnly.format(toDate(value)) : '')
 export const formatTime = value => (value ? fmt().timeOnly.format(toDate(value)) : '')

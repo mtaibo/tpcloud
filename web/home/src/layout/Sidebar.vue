@@ -1,25 +1,15 @@
 <script setup>
-import { House } from 'lucide-vue-next'
 import AppSidebar from '@ui/AppSidebar.vue'
 
 import { useSections } from '@/config/sections'
 import { apiOnline } from '@/config/socket'
-import { session, signOut } from '@/config/user'
 import { t } from '@ui/i18n.js'
 
 const { activeSection, homeSections, settingsSections } = useSections()
 </script>
 
 <template>
-    <AppSidebar
-        :title="t('Home', 'Casa')"
-        brand-gradient="linear-gradient(180deg, #ffb340, #ff9500)"
-        :user="session.user"
-        :on-sign-out="signOut"
-    >
-        <template #brand-icon><House :size="15" :stroke-width="2.4" /></template>
-
-        <div class="sb-group"><span>{{ t('Home', 'Casa') }}</span></div>
+    <AppSidebar>
         <button
             v-for="s in homeSections"
             :key="s.id"
@@ -32,7 +22,7 @@ const { activeSection, homeSections, settingsSections } = useSections()
             <span class="sb-label">{{ s.name }}</span>
         </button>
 
-        <div class="sb-group"><span>{{ t('Settings', 'Configuración') }}</span></div>
+        <div class="sb-group"><span>{{ t('Settings', 'Ajustes') }}</span></div>
         <button
             v-for="s in settingsSections"
             :key="s.id"
@@ -54,7 +44,8 @@ const { activeSection, homeSections, settingsSections } = useSections()
 </template>
 
 <style scoped>
-.status { display: flex; align-items: center; gap: 8px; padding: 10px 10px 8px; border-top: 0.5px solid var(--separator); font-size: 11.5px; color: var(--label-2); }
-.status i { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--green); box-shadow: 0 0 6px var(--green); }
-.status.off i { background: var(--red); box-shadow: none; }
+.status { display: flex; align-items: center; gap: 10px; padding: 10px 12px 6px; font-size: 14px; color: var(--label-2); }
+.status i { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: var(--green); }
+.status.off i { background: var(--red); }
+@media (max-width: 767px) { .status { padding: 0 18px 8px; } .status:not(.off) { display: none; } }
 </style>

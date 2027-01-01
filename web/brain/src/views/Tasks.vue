@@ -9,13 +9,12 @@ import { ago } from '@ui/format.js'
 import { locale, t } from '@ui/i18n.js'
 
 import { get, send } from '../api.js'
-import { tintOf } from '../colors.js'
 import { render } from '../markdown.js'
 import { openNote } from '../router.js'
 import { refreshStatus } from '../state.js'
 
-// Tasks, simply (2026-12-12): what's pending grouped by when it's due, one tap to finish it, a line
-// to add one, and at the end what the AI is watching for you (the monitors).
+// What's pending, grouped by when it's due, one tap to finish it, a line to add one, and at the end
+// what the AI is watching (the monitors).
 
 const loading = ref(true)
 const error = ref('')
@@ -34,7 +33,7 @@ const projects = computed(() => {
   const m = new Map()
   for (const x of open.value) {
     const id = x.project || '_none'
-    const p = m.get(id) || { id, title: x.project ? (x.project_title || x.project.split('/').pop()) : t('General', 'General'), n: 0, tint: x.project ? tintOf(`${x.project}/x`) : 'gray' }
+    const p = m.get(id) || { id, title: x.project ? (x.project_title || x.project.split('/').pop()) : t('General', 'General'), n: 0 }
     p.n++
     m.set(id, p)
   }
@@ -52,11 +51,11 @@ function daysTo(day) {
 }
 const groups = computed(() => {
   const g = [
-    { id: 'overdue', name: t('Overdue', 'Vencidas'), tint: 'red', items: [] },
-    { id: 'today', name: t('Today', 'Hoy'), tint: 'orange', items: [] },
-    { id: 'week', name: t('Next 7 days', 'Próximos 7 días'), tint: 'blue', items: [] },
-    { id: 'later', name: t('Later', 'Más adelante'), tint: 'indigo', items: [] },
-    { id: 'none', name: t('No date', 'Sin fecha'), tint: 'gray', items: [] },
+    { id: 'overdue', name: t('Overdue', 'Vencidas'), items: [] },
+    { id: 'today', name: t('Today', 'Hoy'), items: [] },
+    { id: 'week', name: t('Next 7 days', 'Próximos 7 días'), items: [] },
+    { id: 'later', name: t('Later', 'Más adelante'), items: [] },
+    { id: 'none', name: t('No date', 'Sin fecha'), items: [] },
   ]
   const rank = { urgent: 0, high: 1, normal: 2, low: 3 }
   for (const x of visible.value) {
@@ -175,90 +174,60 @@ onMounted(load)
 
 <template>
   <div class="page tasks">
-    <header class="head">
-      <h1 class="large-title">{{ t('Tasks', 'Tareas') }}</h1>
-      <p class="subheadline secondary">{{ open.length ? t(`${open.length} pending`, `${open.length} pendientes`) : t('All clear', 'Todo al día') }}</p>
+    <header class="page-header">
+      <h1>{{ t('Tasks', 'Tareas') }}</h1>
+      <select v-if="projects.length > 1" v-model="project" class="which" :aria-label="t('Project', 'Proyecto')">
+        <option value="all">{{ t(`Everything (${open.length})`, `Todo (${open.length})`) }}</option>
+        <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.title }} ({{ p.n }})</option>
+      </select>
     </header>
 
     <form class="quick" @submit.prevent="addQuick">
-      <span class="quick-plus"><Icon name="plus" :size="16" :weight="2.6" /></span>
-      <input v-model="quick" :placeholder="t('Add a task…', 'Añadir una tarea…')" :disabled="adding" />
-      <button v-if="quick.trim()" type="submit" class="btn btn-prominent small">{{ t('Add', 'Añadir') }}</button>
+      <Icon name="plus" :size="20" />
+      <input v-model="quick" :placeholder="t('Add a task', 'Añadir una tarea')" :aria-label="t('Add a task', 'Añadir una tarea')" :disabled="adding" />
+      <button v-if="quick.trim()" type="submit" class="btn btn-prominent">{{ t('Add', 'Añadir') }}</button>
     </form>
-
-    <nav v-if="projects.length > 1" class="chips">
-      <button type="button" class="chip" :class="{ on: project === 'all' }" @click="project = 'all'">{{ t('All', 'Todas') }} <b>{{ open.length }}</b></button>
-      <button v-for="p in projects" :key="p.id" type="button" class="chip" :class="{ on: project === p.id }" @click="project = project === p.id ? 'all' : p.id">
-        <i :style="{ background: `var(--${p.tint})` }" />{{ p.title }} <b>{{ p.n }}</b>
-      </button>
-    </nav>
 
     <p v-if="error" class="callout danger">{{ error }}</p>
     <div v-if="loading" class="loading"><Spinner :size="24" /></div>
 
     <template v-else>
-      <section v-if="data.inbox.length" class="group">
-        <h2 class="g-head"><span class="g-dot" style="background: var(--yellow)" />{{ t('Captured, to sort', 'Capturas por ordenar') }}<span class="g-n">{{ data.inbox.length }}</span></h2>
-        <div class="card">
-          <div v-for="c in data.inbox" :key="c.path" class="row capture">
-            <Icon name="tray" :size="18" class="tertiary" />
-            <div class="r-main"><p class="r-title">{{ c.title }}</p><p class="r-sub">{{ ago(new Date(c.created).getTime()) }}</p></div>
-            <button type="button" class="btn btn-bordered small" @click="edit(c, true)">{{ t('Make a task', 'Hacer tarea') }}</button>
-          </div>
+      <section v-for="g in groups" :key="g.id" :class="g.id">
+        <h2>{{ g.name }}</h2>
+        <div v-for="x in g.items" :key="x.path" class="task" :class="{ leaving: leaving.has(x.path) }">
+          <input type="checkbox" class="tick" :checked="leaving.has(x.path)" :aria-label="t(`Finish ${x.title}`, `Terminar ${x.title}`)" @change="tick(x)" />
+          <button type="button" @click="edit(x)">
+            <span>{{ x.title }}<small v-if="x.project && project === 'all'">{{ x.project_title || x.project.split('/').pop() }}</small></span>
+            <em v-if="x.state === 'doing'">{{ t('Started', 'Empezada') }}</em>
+            <em v-if="x.priority === 'urgent'" class="urgent">{{ t('Urgent', 'Urgente') }}</em>
+            <time v-if="x.due && g.id !== 'today'">{{ dueText(x.due) }}</time>
+          </button>
         </div>
       </section>
 
-      <section v-for="g in groups" :key="g.id" class="group">
-        <h2 class="g-head"><span class="g-dot" :style="{ background: `var(--${g.tint})` }" />{{ g.name }}<span class="g-n">{{ g.items.length }}</span></h2>
-        <div class="card">
-          <div v-for="x in g.items" :key="x.path" class="row" :class="{ leaving: leaving.has(x.path) }" @click="edit(x)">
-            <button type="button" class="check" :class="[x.priority, { on: leaving.has(x.path) }]" :title="t('Done', 'Hecha')" @click.stop="tick(x)">
-              <Icon v-if="leaving.has(x.path)" name="checkmark" :size="13" :weight="3" />
-            </button>
-            <div class="r-main">
-              <p class="r-title">
-                <span v-if="x.state === 'doing'" class="doing">{{ t('Doing', 'En curso') }}</span>
-                <Icon v-if="x.priority === 'urgent' || x.priority === 'high'" name="flag" :size="13" :weight="2.4" :class="x.priority" />
-                <span class="r-text">{{ x.title }}</span>
-              </p>
-              <p class="r-sub">
-                <span v-if="x.project" class="r-proj"><i :style="{ background: `var(--${tintOf(`${x.project}/x`)})` }" />{{ x.project_title || x.project.split('/').pop() }}</span>
-                <span v-if="x.due" class="r-due" :class="g.id">{{ dueText(x.due) }}</span>
-              </p>
-            </div>
-            <Icon name="chevron-right" :size="14" :weight="2.4" class="chev" />
-          </div>
+      <section v-if="data.inbox.length">
+        <h2>{{ t('Jotted down, to sort', 'Apuntadas, sin ordenar') }}</h2>
+        <div v-for="c in data.inbox" :key="c.path" class="task">
+          <Icon name="tray" :size="20" class="tray" />
+          <button type="button" @click="edit(c, true)"><span>{{ c.title }}<small>{{ ago(new Date(c.created).getTime()) }}</small></span><em>{{ t('Make it a task', 'Hacerla tarea') }}</em></button>
         </div>
       </section>
 
-      <div v-if="!groups.length && !data.inbox.length" class="empty">
-        <Icon name="check-circle" :size="44" />
-        <p>{{ t('Nothing pending. Enjoy it.', 'Nada pendiente. Disfrútalo.') }}</p>
-      </div>
+      <div v-if="!groups.length && !data.inbox.length" class="calm"><Icon name="check-circle" :size="44" :weight="1.5" /><h2>{{ t('Nothing to do', 'Nada que hacer') }}</h2></div>
 
-      <section v-if="done.length" class="group">
-        <button type="button" class="g-head fold" @click="showDone = !showDone">
-          <Icon :name="showDone ? 'chevron-down' : 'chevron-right'" :size="13" :weight="2.6" />{{ t('Done lately', 'Hechas hace poco') }}<span class="g-n">{{ done.length }}</span>
+      <section v-if="done.length">
+        <button type="button" class="fold" :aria-expanded="showDone" @click="showDone = !showDone">{{ t('Done lately', 'Hechas hace poco') }}<Icon :name="showDone ? 'chevron-down' : 'chevron-right'" :size="16" /></button>
+        <template v-if="showDone">
+          <label v-for="x in done" :key="x.path" class="task done"><input type="checkbox" class="tick" checked :title="t('Not done after all', 'Al final no está hecha')" @change="reopen(x)" /><span>{{ x.title }}</span></label>
+        </template>
+      </section>
+
+      <section v-if="monitors.length">
+        <h2>{{ t('The AI is watching', 'La IA está pendiente de') }}</h2>
+        <p class="hint">{{ t('It looks every morning and only tells you when something happens.', 'Lo mira cada mañana y solo te avisa cuando pasa algo.') }}</p>
+        <button v-for="m in monitors" :key="m.path" type="button" class="watch" :class="m.state" @click="openNote(m.path)">
+          <i /><span>{{ m.title }}<small>{{ m.last_seen || m.condition || m.summary }}</small></span><time>{{ m.state === 'paused' ? t('Paused', 'En pausa') : m.state === 'done' ? t('Over', 'Terminado') : checked(m) }}</time>
         </button>
-        <div v-if="showDone" class="card">
-          <div v-for="x in done" :key="x.path" class="row done-row">
-            <button type="button" class="check on" :title="t('Reopen', 'Reabrir')" @click="reopen(x)"><Icon name="checkmark" :size="13" :weight="3" /></button>
-            <div class="r-main"><p class="r-title">{{ x.title }}</p><p class="r-sub">{{ x.closed }}</p></div>
-          </div>
-        </div>
-      </section>
-
-      <section v-if="monitors.length" class="group watching">
-        <h2 class="g-head"><Icon name="eye" :size="15" :weight="2.2" />{{ t('Watching', 'Vigilando') }}<span class="g-n">{{ monitors.length }}</span></h2>
-        <p class="footnote secondary g-help">{{ t('The AI checks these every morning and tells you only when something happens.', 'La IA los revisa cada mañana y solo te avisa cuando pasa algo.') }}</p>
-        <div class="monitors">
-          <article v-for="m in monitors" :key="m.path" class="monitor" :class="m.state" @click="openNote(m.path)">
-            <header><span class="m-state" />{{ m.title }}</header>
-            <p class="m-cond">{{ m.condition || m.summary }}</p>
-            <p v-if="m.last_seen" class="m-seen">«{{ m.last_seen }}»</p>
-            <footer>{{ t('Checked', 'Revisado') }} {{ checked(m) }}<template v-if="m.state !== 'active'"> · {{ m.state }}</template></footer>
-          </article>
-        </div>
       </section>
     </template>
 
@@ -283,83 +252,46 @@ onMounted(load)
 </template>
 
 <style scoped>
-.tasks { max-width: 760px; margin: 0 auto; padding: 34px 24px 80px; }
-.head { margin-bottom: 18px; }
-.quick { display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 8px 0 14px; border-radius: 16px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); margin-bottom: 14px; }
-.quick:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent); }
-.quick-plus { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; flex-shrink: 0; }
-.quick input { flex: 1; min-width: 0; border: 0; background: none; font: inherit; font-size: 17px; color: var(--label); outline: none; }
-.btn.small { height: 34px; padding: 0 14px; font-size: 14px; }
-.chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 8px; scrollbar-width: none; }
-.chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; background: var(--fill-3); font-size: 13.5px; color: var(--label); white-space: nowrap; flex-shrink: 0; }
-.chip i { width: 8px; height: 8px; border-radius: 50%; }
-.chip b { font-weight: 600; color: var(--label-3); }
-.chip.on { background: var(--label); color: var(--bg-elevated); }
-.chip.on b { color: inherit; opacity: 0.6; }
+.which { max-width: 260px; height: 42px; padding: 0 18px; border: 0; border-radius: 999px; font-size: 15px; font-weight: 500; background: var(--fill-3); }
+.quick { display: flex; align-items: center; gap: 12px; height: 54px; padding: 0 8px 0 17px; border-radius: 999px; color: var(--label-2); background: var(--fill-3); }
+.quick:focus-within { box-shadow: 0 0 0 2px var(--accent); }
+.quick input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; color: var(--label); }
+.quick input::placeholder { color: var(--label-3); }
+.quick .btn { min-height: 40px; padding: 0 18px; font-size: 15px; }
 .loading { display: grid; place-items: center; padding: 60px; }
-.group { margin-top: 22px; }
-.g-head { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--label); margin: 0 4px 8px; }
-.g-head.fold { background: none; color: var(--label-2); }
-.g-dot { width: 8px; height: 8px; border-radius: 50%; }
-.g-n { font-weight: 500; color: var(--label-3); }
-.g-help { margin: -4px 4px 10px; }
-.card { background: var(--cell); border-radius: 18px; box-shadow: 0 0 0 0.5px var(--separator); overflow: hidden; }
-.row { display: flex; align-items: center; gap: 12px; padding: 11px 14px; cursor: default; transition: opacity 0.35s, transform 0.35s var(--ease, ease); }
-.row { --inset: 48px; }
-.row:hover { background: var(--fill-4); }
-.row.leaving { opacity: 0; transform: translateX(16px); }
-.check { flex-shrink: 0; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; box-shadow: inset 0 0 0 1.6px var(--label-3); color: #fff; transition: background 0.2s, box-shadow 0.2s; }
-.check.urgent { box-shadow: inset 0 0 0 1.8px var(--red); }
-.check.high { box-shadow: inset 0 0 0 1.8px var(--orange); }
-.check:hover { background: var(--fill-3); }
-.check.on { background: var(--accent); box-shadow: none; }
-.r-main { flex: 1; min-width: 0; }
-.r-title { font-size: 16px; color: var(--label); display: flex; align-items: center; gap: 6px; }
-/* The mark sits on the first line and keeps its size, however long the title is. */
-.r-title { align-items: flex-start; }
-.r-title :deep(.icon), .doing { flex-shrink: 0; margin-top: 3px; }
-.doing { margin-top: 1px; }
-.r-text { min-width: 0; overflow-wrap: anywhere; }
-.r-title .urgent { color: var(--red); } .r-title .high { color: var(--orange); }
-.doing { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.3px; padding: 2px 6px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
-.r-sub { display: flex; gap: 10px; margin-top: 2px; font-size: 13px; color: var(--label-2); }
-.r-proj { display: inline-flex; align-items: center; gap: 5px; }
-.r-proj i { width: 7px; height: 7px; border-radius: 50%; }
-.r-due.overdue { color: var(--red); font-weight: 600; }
-.r-due.today { color: var(--orange); font-weight: 600; }
-.chev { color: var(--label-3); opacity: 0; }
-.row:hover .chev { opacity: 1; }
-.done-row .r-title { color: var(--label-2); text-decoration: line-through; text-decoration-color: var(--label-3); }
-.empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 50px 0; color: var(--label-3); }
-.monitors { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
-.monitor { padding: 14px 16px; border-radius: 18px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); display: flex; flex-direction: column; gap: 6px; cursor: default; }
-.monitor:hover { background: var(--fill-4); }
-.monitor header { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--label); }
-.m-state { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
-.monitor.paused .m-state { background: var(--gray); box-shadow: none; }
-.monitor.done .m-state { background: var(--blue); box-shadow: none; }
-.m-cond { font-size: 14px; color: var(--label); }
-.m-seen { font-size: 13px; color: var(--label-2); font-style: italic; }
-.monitor footer { font-size: 12px; color: var(--label-3); }
-.field { display: flex; flex-direction: column; gap: 6px; margin: 0 16px 14px; }
-.field > span { font-size: 13px; color: var(--label-2); }
-.field input, .field select, .field textarea { font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 12px; border: 0; background: var(--fill-3); color: var(--label); outline: none; }
-.field textarea { resize: vertical; font-size: 15px; }
-.field-row { display: grid; grid-template-columns: 1fr 1.4fr; }
-.preview { margin: -4px 16px 14px; font-size: 14px; color: var(--label-2); }
+section { margin-top: 28px; }
+h2, .fold { margin-bottom: 4px; font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
+.overdue h2 { color: var(--red); }
+.fold { display: flex; align-items: center; gap: 8px; color: var(--label-2); }
+.hint { margin-bottom: 4px; color: var(--label-2); font-size: 15px; }
+.task { display: flex; align-items: center; gap: 14px; transition: opacity 0.35s; }
+.task .tick, .task .tray { flex-shrink: 0; }
+.tray { width: 24px; color: var(--label-3); }
+.task.leaving { opacity: 0.35; text-decoration: line-through; }
+.task > button, .watch { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; margin-right: -12px; padding: 10px 12px; margin-left: -12px; border-radius: 12px; text-align: left; }
+.task > button:hover, .watch:hover { background: var(--fill-4); }
+.task span, .watch span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.task small, .watch small { display: block; font-size: 14px; color: var(--label-2); }
+.task.done { padding: 8px 0; cursor: pointer; }
+.task.done span { color: var(--label-2); text-decoration: line-through; }
+em { flex-shrink: 0; padding: 3px 11px; border-radius: 999px; font-size: 14px; font-style: normal; font-weight: 500; color: var(--label-2); background: var(--fill-3); }
+em.urgent { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
+time { flex-shrink: 0; font-size: 14px; color: var(--label-2); }
+.overdue time { color: var(--red); }
+.watch { width: calc(100% + 24px); }
+.watch i { width: 9px; height: 9px; flex-shrink: 0; margin: 0 4px; border-radius: 50%; background: var(--green); }
+.watch:not(.active) i { background: var(--label-4); }
+.calm { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 10vh 0; }
+.calm .icon { color: var(--green); }
+
+.field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
+.field > span { font-size: 15px; color: var(--label-2); }
+.field input, .field select, .field textarea { padding: 12px 15px; border: 0; border-radius: 14px; outline: none; background: var(--fill-3); }
+.field input:focus, .field select:focus, .field textarea:focus { box-shadow: 0 0 0 2px var(--accent); }
+.field textarea { resize: vertical; }
+.field-row { display: grid; grid-template-columns: 1fr 1.5fr; gap: 14px; }
+.preview { margin: -4px 0 16px; font-size: 15px; color: var(--label-2); }
 .preview :deep(a) { color: var(--accent); }
-.sheet-actions { display: flex; justify-content: space-between; margin: 0 8px 8px; }
-.danger { color: var(--red); }
-@media (max-width: 767px) {
-  .tasks { padding: 20px 16px 40px; }
-  .field-row { grid-template-columns: minmax(0, 1fr); }
-  .chips { margin: 0 -16px 8px; padding: 0 16px 4px; }
-  .chip { height: 34px; }
-  .check { width: 26px; height: 26px; }
-  .row { --inset: 52px; }
-  .chev { opacity: 1; }
-  .field { margin: 0 0 14px; }
-  .preview { margin: -4px 0 14px; }
-  .sheet-actions { margin: 0 0 8px; }
-}
+.sheet-actions { display: flex; justify-content: space-between; }
+@media (max-width: 767px) { .field-row { grid-template-columns: minmax(0, 1fr); gap: 0; } .task > button:has(em) { flex-wrap: wrap; gap: 4px 10px; } .task > button:has(em) > span { flex-basis: 100%; } .which { max-width: 170px; } }
 </style>

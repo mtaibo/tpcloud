@@ -51,7 +51,7 @@ const pos = l => ({ left: `${(l.x / size.value.w) * 100}%`, top: `${(l.y / size.
     width: 100%;
     aspect-ratio: var(--ratio);
     container-type: inline-size;
-    --plan-bg: var(--bg);
+    --plan-bg: light-dark(#fff, #222225);
     --plan-blind: var(--label);
     --plan-track: color-mix(in srgb, var(--label) 16%, var(--plan-bg));
     --plan-wall: color-mix(in srgb, var(--label) 30%, transparent);
@@ -62,9 +62,9 @@ svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; o
     position: absolute;
     transform: translate(-50%, -50%);
     white-space: nowrap;
-    font-size: clamp(10px, 2.4cqw, 14px);
-    font-weight: 600;
-    letter-spacing: -0.1px;
-    color: var(--label);
+    font-size: clamp(12px, 2.4cqw, 16px);
+    font-weight: 500;
+    color: var(--label-2);
 }
+:global(:root.see-through .plan) { --plan-bg: #3a3a3f; }
 </style>

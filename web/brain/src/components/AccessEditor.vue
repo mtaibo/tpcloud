@@ -9,7 +9,7 @@ import { t } from '@ui/i18n.js'
 
 import { get } from '../api.js'
 import { tintOf } from '../colors.js'
-import { folderNote } from '../paths.js'
+import { BRANCH_NAMES, folderNote } from '../paths.js'
 
 // What one AI may see and do, as switches instead of patterns: the brain's folders (and their
 // sub-folders), private notes, writing, the manual, Store folders, repos, photo albums and external modules. The
@@ -66,6 +66,7 @@ const everything = computed({
 const ORDER = ['projects', 'udc', 'me', 'tasks', 'topics', 'journal', 'monitors', 'inbox']
 const byPath = computed(() => new Map(tree.value.map(n => [n.path, n])))
 const title = f => {
+  if (BRANCH_NAMES[f]) return t(...BRANCH_NAMES[f])
   const n = byPath.value.get(folderNote(f))
   const seg = f.split('/').pop()
   return n?.title && !/^tasks$/i.test(n.title) ? n.title : seg.charAt(0).toUpperCase() + seg.slice(1).replace(/-/g, ' ')
@@ -197,7 +198,7 @@ const rawAllow = raw('allow'), rawDeny = raw('deny'), rawFiles = raw('files'), r
 <template>
   <div class="access">
     <ListSection :header="t('What it sees', 'Qué ve')" :footer="t('The manual for AIs is always readable. Secret notes never reach any AI.', 'El manual para IA siempre se puede leer. Las notas secretas no llegan nunca a ninguna IA.')" icons>
-      <ListRow icon="brain" tint="purple" :title="t('The whole brain', 'Todo el cerebro')">
+      <ListRow icon="brain" tint="blue" :title="t('The whole brain', 'Todo el cerebro')">
         <template #trailing><Toggle v-model="everything" /></template>
       </ListRow>
       <template v-for="e in folders" :key="e.path">
@@ -314,13 +315,13 @@ const rawAllow = raw('allow'), rawDeny = raw('deny'), rawFiles = raw('files'), r
 .expand:hover { background: var(--fill-3); }
 .expand.open { transform: rotate(180deg); }
 .expand.partial { color: var(--accent); }
-.subs { padding: 2px 0 6px 58px; border-bottom: 0.5px solid var(--separator); }
+.subs { padding: 2px 0 6px 58px; border-bottom: 1px solid var(--separator); }
 .sub { display: flex; align-items: center; gap: 8px; min-height: 40px; padding-right: 16px; }
-.sub + .sub { border-top: 0.5px solid var(--separator); }
+.sub + .sub { border-top: 1px solid var(--separator); }
 .sub-title { flex: 1; font-size: 15px; }
-.seg { padding: 12px 16px; border-bottom: 0.5px solid var(--separator); }
+.seg { padding: 12px 16px; border-bottom: 1px solid var(--separator); }
 .seg .footnote { margin-top: 8px; padding: 0 2px; }
-.store-seg :deep(button) { min-height: 26px; padding: 0 7px; font-size: 12px; }
+.store-seg :deep(button) { min-height: 26px; padding: 0 7px; font-size: 13px; }
 @media (max-width: 767px) {
   /* The folder's name on one line and its four choices under it, wide enough to tap. */
   .row:has(.store-seg) { flex-wrap: wrap; row-gap: 4px; padding-bottom: 12px; }
@@ -336,5 +337,5 @@ const rawAllow = raw('allow'), rawDeny = raw('deny'), rawFiles = raw('files'), r
 .adv { padding-top: 4px; }
 .field { display: flex; flex-direction: column; gap: 7px; margin: 0 0 16px; }
 .field > span { font-size: 13px; font-weight: 600; color: var(--label-2); padding: 0 4px; }
-.field textarea { width: 100%; padding: 10px 13px; border: 0; border-radius: 12px; background: var(--cell); font: 13.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; color: var(--label); outline: none; resize: vertical; box-shadow: 0 0 0 0.5px var(--separator); }
+.field textarea { width: 100%; padding: 10px 13px; border: 0; border-radius: 12px; background: var(--cell); font: 13.5px/1.45 var(--font-mono); color: var(--label); outline: none; resize: vertical;  }
 </style>

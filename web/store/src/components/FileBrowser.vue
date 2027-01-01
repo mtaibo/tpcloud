@@ -7,14 +7,14 @@ import {
 } from 'lucide-vue-next'
 import Spinner from '@ui/Spinner.vue'
 import { confirmDestructive, prompt, toast } from '@ui/dialog.js'
-import { openMenu } from '../menu.js'
+import { openMenu } from '@ui/menu.js'
 import { useFavourites } from '../useFavourites.js'
 import { useTransfers } from '../useTransfers.js'
 import { useCompression } from '../useCompression.js'
 import { isMedia, kindName, kindOf } from '../fileTypes.js'
 import { formatDate, formatSize } from '../utils/formatSize.js'
 import {
-  canGoBack, canGoForward, folderTitle, goBack, goForward, homePath, navigate, parentOf, query,
+  canGoBack, canGoForward, folderTitle, goBack, goForward, homePath, navigate, openLinks, parentOf, query,
   setSort, setView, store,
 } from '../store.js'
 import ItemIcon from './ItemIcon.vue'
@@ -26,7 +26,6 @@ import { startDragOut } from '../dragOut.js'
 import { canCopyImages, copyImage } from '@ui/clipboard.js'
 import MoveSheet from './MoveSheet.vue'
 import ShareSheet from './ShareSheet.vue'
-import SharesPanel from './SharesPanel.vue'
 import IconSheet from './IconSheet.vue'
 import { t as tr } from '@ui/i18n.js'
 import { apiError } from '../apiErrors.js'
@@ -115,9 +114,6 @@ const searchLoading = ref(false)
 const searchTruncated = ref(false)
 const searching = computed(() => !!query.value.trim() && !shareMode.value)
 
-// Shared, at its top: the folder, and under it the links (yours, and the public ones of others).
-const atSharedRoot = computed(() => !shareMode.value && !searching.value && store.location === 'external' && store.path === 'shared')
-const sharesVersion = ref(0)
 
 let searchTimer = null
 let searchController = null
@@ -173,7 +169,8 @@ function resultThumb(r) {
 }
 
 // A folder opens; a file opens its folder with it selected (and in Quick Look if it's a photo or video).
-let pendingReveal = null
+const props = defineProps({ reveal: { type: String, default: '' } }) // a file to point at in the first folder
+let pendingReveal = props.reveal || null
 function openResult(r) {
   if (r.type === 'directory') return navigate(store.location, joinPath(r.dir, r.name))
   pendingReveal = r.name
@@ -213,9 +210,6 @@ async function loadDirectory() {
       throw new Error(apiError(data.detail) || `Error ${res.status}`)
     }
     const real = (await res.json()).entries
-    // Shared's lower half lists the links; it reloads with the folder.
-    if (atSharedRoot.value) sharesVersion.value++
-
     entries.value = real
     if (pendingReveal) nextTick(revealPending)
     real.forEach(e => {
@@ -264,7 +258,7 @@ const title = computed(() => {
 
 const parent = computed(() => {
   if (shareMode.value) {
-    if (!shareMode.value.path) return { label: tr('Shared', 'Compartido'), go: exitShareMode }
+    if (!shareMode.value.path) return { label: tr('Links', 'Enlaces'), go: exitShareMode }
     const parts = shareMode.value.path.split('/').filter(Boolean)
     parts.pop()
     return { label: parts.at(-1) || shareMode.value.label, go: () => navigateShareTo(parts.join('/')) }
@@ -277,7 +271,7 @@ const crumbs = computed(() => {
   if (shareMode.value) {
     const parts = shareMode.value.path.split('/').filter(Boolean)
     return [
-      { label: tr('Shared', 'Compartido'), go: exitShareMode, home: false },
+      { label: tr('Links', 'Enlaces'), go: exitShareMode, home: false },
       { label: shareMode.value.label, go: () => navigateShareTo(''), share: true },
       ...parts.map((p, i) => ({ label: p, go: () => navigateShareTo(parts.slice(0, i + 1).join('/')) })),
     ]
@@ -285,7 +279,7 @@ const crumbs = computed(() => {
   const parts = store.path.split('/').filter(Boolean)
   const inHome = store.path === homePath.value || store.path.startsWith(`${homePath.value}/`)
   const skip = inHome ? 2 : 1
-  const root = { label: inHome ? tr('Home', 'Inicio') : tr('Shared', 'Compartido'), home: inHome, go: () => navigate('external', parts.slice(0, skip).join('/')) }
+  const root = { label: inHome ? tr('My files', 'Mis archivos') : tr('Shared', 'Compartido'), home: inHome, go: () => navigate('external', parts.slice(0, skip).join('/')) }
   return [root, ...parts.slice(skip).map((p, i) => ({ label: p, go: () => navigate('external', parts.slice(0, skip + i + 1).join('/')) }))]
 })
 
@@ -298,7 +292,7 @@ const status = computed(() => {
   const n = visible.value.length
   const items = n === 1 ? tr('1 item', '1 elemento') : tr(`${n} items`, `${n} elementos`)
   const sel = selected.value.size > 1 ? tr(`${selected.value.size} of ${items} selected`, `${selected.value.size} de ${items} seleccionados`) : items
-  return store.disk ? tr(`${sel}, ${formatSize(store.disk.free)} available`, `${sel}, ${formatSize(store.disk.free)} disponibles`) : sel
+  return sel
 })
 
 // ---- Thumbnails and viewing ----
@@ -374,6 +368,7 @@ function navigateShareTo(path) {
 
 function exitShareMode() {
   shareMode.value = null
+  openLinks()
   loadDirectory()
 }
 
@@ -449,7 +444,7 @@ function iconColumns() {
 }
 
 function onKey(e) {
-  if (lookEntry.value || pdfEntry.value || document.querySelector('.overlay, .menu')) return
+  if (store.panel !== 'files' || lookEntry.value || pdfEntry.value || document.querySelector('.overlay, .menu')) return
   if (e.target.closest?.('input, textarea')) {
     if (e.key === 'Escape') { query.value = ''; e.target.blur() }
     return
@@ -751,12 +746,12 @@ function newItems() {
 }
 
 function folderItems() {
-  if (shareMode.value) return [{ label: tr('Back to Shared', 'Volver a Compartido'), icon: ChevronLeft, action: exitShareMode }]
+  if (shareMode.value) return [{ label: tr('Back to Links', 'Volver a Enlaces'), icon: ChevronLeft, action: exitShareMode }]
   return [
     ...newItems(),
     { separator: true },
     { label: tr('Add to Favourites', 'Añadir a Favoritos'), icon: Star, action: () => addFavourite(store.path) },
-    !atSharedRoot.value && { label: tr('Shared links', 'Enlaces compartidos'), icon: Link, action: () => navigate('external', 'shared') },
+    { label: tr('Shared links', 'Enlaces compartidos'), icon: Link, action: openLinks },
   ]
 }
 
@@ -812,6 +807,21 @@ function entryItems(entry) {
   ]
 }
 
+// What's done most with what's selected, always in view at the bottom; the rest is in its menu.
+const actions = computed(() => {
+  const list = selectedEntries.value.filter(e => e.type !== 'upload-pending')
+  if (phone.value || !list.length) return []
+  const one = list.length === 1 ? list[0] : null
+  const mine = !shareMode.value
+  return [
+    mine && one && { label: tr('Share', 'Compartir'), icon: Share, main: true, action: () => { shareEntry.value = one } },
+    { label: tr('Download', 'Descargar'), icon: Download, action: () => list.forEach(downloadItem) },
+    mine && one && { label: tr('Move', 'Mover'), icon: FolderInput, action: () => { moveMode.value = 'move'; moveEntry.value = one } },
+    mine && one && { label: tr('Rename', 'Renombrar'), icon: Pencil, action: () => renameItem(one) },
+    mine && { label: tr('Delete', 'Eliminar'), icon: Trash2, danger: true, action: () => deleteItems(list) },
+  ].filter(Boolean)
+})
+
 function onItemMenu(entry, e) {
   e.preventDefault()
   if (!selected.value.has(entry.name)) {
@@ -865,6 +875,8 @@ function subtitle(entry) {
   return `${formatDate(entry.modified)} · ${formatSize(entry.size)}`
 }
 
+defineExpose({ openShareLink })
+
 onMounted(() => {
   document.addEventListener('keydown', onKey)
   window.addEventListener('tpstore:refresh-directory', loadDirectory)
@@ -878,45 +890,29 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="browser" :class="{ phone }">
+  <section class="pane browser" :class="{ phone }">
     <input ref="fileInput" type="file" multiple hidden @change="onFileInputChange" />
 
-    <!-- Toolbar -->
+    <!-- Where you are, and what the folder can do -->
     <header class="toolbar" :class="{ scrolled }">
-      <template v-if="!phone">
-        <div class="nav-pill glass-control">
-          <button type="button" :disabled="!backEnabled" :aria-label="tr('Back', 'Atrás')" @click="back"><ChevronLeft :size="20" :stroke-width="2.2" /></button>
-          <button type="button" :disabled="!forwardEnabled" aria-label="Adelante" @click="forward"><ChevronRight :size="20" :stroke-width="2.2" /></button>
-        </div>
-        <h1 class="toolbar-title">{{ title }}</h1>
-        <div class="toolbar-spacer" />
-        <div class="segmented-pill glass-control" role="group" :aria-label="tr('View', 'Vista')">
-          <button type="button" :class="{ on: store.view === 'icons' }" aria-label="Iconos" @click="setView('icons')"><LayoutGrid :size="17" /></button>
-          <button type="button" :class="{ on: store.view === 'list' }" aria-label="Lista" @click="setView('list')"><List :size="18" /></button>
-        </div>
-        <button type="button" class="tool-btn glass-control" :aria-label="tr('Sort', 'Ordenar')" @click="openMenu($event.currentTarget, viewItems().slice(3))"><ArrowUpDown :size="17" /></button>
-        <template v-if="!shareMode">
-          <button type="button" class="tool-btn glass-control" :aria-label="tr('New', 'Nuevo')" @click="openMenu($event.currentTarget, newItems())"><Plus :size="19" /></button>
+      <button v-if="phone ? parent || backEnabled : true" type="button" class="round" :disabled="!phone && !backEnabled" :aria-label="tr('Back', 'Atrás')" @click="phone && parent ? parent.go() : back()"><ChevronLeft :size="21" /></button>
+      <button v-if="!phone" type="button" class="round" :disabled="!forwardEnabled" :aria-label="tr('Forward', 'Adelante')" @click="forward"><ChevronRight :size="21" /></button>
+      <h1 v-if="phone">{{ title }}</h1>
+      <nav v-else class="crumbs" :aria-label="tr('Where you are', 'Dónde estás')">
+        <template v-for="(c, i) in crumbs" :key="i">
+          <ChevronRight v-if="i > 0" :size="16" class="crumb-sep" />
+          <component :is="i === crumbs.length - 1 ? 'h1' : 'button'" type="button" class="crumb" @click="i < crumbs.length - 1 && c.go()">{{ c.label }}</component>
         </template>
-        <button type="button" class="tool-btn glass-control" :aria-label="tr('More', 'Más')" @click="moreMenu"><MoreHorizontal :size="19" /></button>
-        <label class="search glass-control">
-          <Search :size="15" />
-          <input ref="searchInput" v-model="query" :placeholder="tr('Search', 'Buscar')" :aria-label="tr('Search this folder and its subfolders', 'Buscar en esta carpeta y sus subcarpetas')" />
-          <button v-if="query" type="button" class="clear" aria-label="Borrar" @click="query = ''"><X :size="12" :stroke-width="3" /></button>
-        </label>
-      </template>
-
-      <template v-else>
-        <button v-if="parent || backEnabled" type="button" class="round-btn glass-control" :aria-label="tr('Back', 'Atrás')" @click="parent ? parent.go() : back()">
-          <ChevronLeft :size="24" :stroke-width="2.2" />
-        </button>
-        <span v-else />
-        <span class="toolbar-title inline">{{ title }}</span>
-        <div class="phone-actions">
-          <button v-if="!shareMode" type="button" class="round-btn glass-control" :aria-label="tr('New', 'Nuevo')" @click="openMenu($event.currentTarget, newItems())"><Plus :size="22" /></button>
-          <button type="button" class="round-btn glass-control" :aria-label="tr('More', 'Más')" @click="moreMenu"><MoreHorizontal :size="22" /></button>
-        </div>
-      </template>
+      </nav>
+      <label v-if="!phone" class="search">
+        <Search :size="17" />
+        <input ref="searchInput" v-model="query" :placeholder="tr('Search here', 'Buscar aquí')" :aria-label="tr('Search this folder and its subfolders', 'Buscar en esta carpeta y sus subcarpetas')" />
+        <button v-if="query" type="button" :aria-label="tr('Clear', 'Borrar')" @click="query = ''"><X :size="16" /></button>
+      </label>
+      <button v-if="!phone" type="button" class="round" :aria-label="store.view === 'icons' ? tr('See as a list', 'Ver como lista') : tr('See as icons', 'Ver como iconos')" :title="store.view === 'icons' ? tr('See as a list', 'Ver como lista') : tr('See as icons', 'Ver como iconos')" @click="setView(store.view === 'icons' ? 'list' : 'icons')"><List v-if="store.view === 'icons'" :size="20" /><LayoutGrid v-else :size="18" /></button>
+      <button v-if="!phone" type="button" class="round" :aria-label="tr('Sort', 'Ordenar')" :title="tr('Sort', 'Ordenar')" @click="openMenu($event.currentTarget, viewItems().slice(3))"><ArrowUpDown :size="18" /></button>
+      <button type="button" class="round" :aria-label="tr('More', 'Más')" @click="moreMenu"><MoreHorizontal :size="20" /></button>
+      <button v-if="!shareMode" type="button" class="btn btn-prominent new" @click="openMenu($event.currentTarget, newItems())"><Plus :size="19" /><span>{{ tr('Add', 'Añadir') }}</span></button>
     </header>
 
     <!-- Content -->
@@ -929,14 +925,11 @@ onUnmounted(() => {
       @dragleave="onDragLeave"
       @drop="onDrop"
     >
-      <div v-if="phone" class="phone-header deselect">
-        <h1 class="large-title">{{ title }}</h1>
-        <label class="phone-search">
-          <Search :size="17" />
-          <input v-model="query" :placeholder="tr('Search', 'Buscar')" :aria-label="tr('Search this folder and its subfolders', 'Buscar en esta carpeta y sus subcarpetas')" />
-          <button v-if="query" type="button" class="clear" aria-label="Borrar" @click="query = ''"><X :size="12" :stroke-width="3" /></button>
-        </label>
-      </div>
+      <label v-if="phone" class="search">
+        <Search :size="18" />
+        <input v-model="query" :placeholder="tr('Search here', 'Buscar aquí')" :aria-label="tr('Search this folder and its subfolders', 'Buscar en esta carpeta y sus subcarpetas')" />
+        <button v-if="query" type="button" :aria-label="tr('Clear', 'Borrar')" @click="query = ''"><X :size="17" /></button>
+      </label>
 
       <Transition name="fade">
         <div v-if="isDragOver" class="drop-zone">
@@ -1067,7 +1060,7 @@ onUnmounted(() => {
               <span v-if="phone" class="row-sub">{{ subtitle(entry) }}</span>
               <span v-if="entry.type === 'upload-pending'" class="progress"><i :style="{ width: `${uploadPercent(entry)}%` }" /></span>
             </span>
-            <ChevronRight v-if="phone && entry.type === 'directory'" :size="18" class="row-chevron" />
+            <button v-if="phone" type="button" class="round row-more" :aria-label="tr('Options', 'Opciones')" @click.stop="onItemMenu(entry, $event)"><MoreHorizontal :size="20" /></button>
           </span>
           <template v-if="!phone">
             <span class="cell col-modified">{{ formatDate(entry.modified) }}</span>
@@ -1077,25 +1070,16 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <p v-if="phone && visible.length && !searching" class="phone-status footnote secondary">{{ status }}</p>
-      <SharesPanel v-if="phone && atSharedRoot" :version="sharesVersion" @open="openShareLink" />
+      <p v-if="visible.length && !searching" class="count">{{ status }}</p>
     </div>
 
-    <SharesPanel v-if="!phone && atSharedRoot" class="links-pane" :version="sharesVersion" @open="openShareLink" />
-
-    <!-- Path bar and status -->
-    <footer v-if="!phone" class="pathbar">
-      <nav class="crumbs">
-        <template v-for="(c, i) in crumbs" :key="i">
-          <ChevronRight v-if="i > 0" :size="12" :stroke-width="2.4" class="crumb-sep" />
-          <button type="button" class="crumb" @click="c.go()">
-            <FileIcon :entry="{ type: c.share ? 'share-link' : 'directory', name: c.label, icon_name: c.home ? 'Home' : undefined }" :size="16" />
-            <span>{{ c.label }}</span>
-          </button>
-        </template>
-      </nav>
-      <span class="status">{{ status }}</span>
-    </footer>
+    <Transition name="rise">
+      <div v-if="actions.length" class="actions" role="toolbar" :aria-label="tr('What to do with it', 'Qué hacer con ello')">
+        <span class="chosen">{{ selectedEntries.length === 1 ? selectedEntries[0].name : tr(`${selectedEntries.length} selected`, `${selectedEntries.length} elegidos`) }}</span>
+        <button v-for="a in actions" :key="a.label" type="button" :class="{ main: a.main, danger: a.danger }" :title="a.label" @click="a.action"><component :is="a.icon" :size="18" /><span>{{ a.label }}</span></button>
+        <button type="button" :aria-label="tr('Clear selection', 'Quitar selección')" @click="selected = new Set()"><X :size="18" /></button>
+      </div>
+    </Transition>
 
     <PdfViewer
       v-if="pdfEntry"
@@ -1136,276 +1120,100 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-/* ---- Search results ---- */
-.results-scope { padding: 10px 20px 6px; }
-.results .list.stale { opacity: 0.6; transition: opacity 0.2s; }
-.results .result { cursor: default; }
-.results .where { display: flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.results .where :deep(svg), .results .where > * { flex-shrink: 0; }
-.results-more { padding: 12px 20px 20px; text-align: center; }
-
-.browser { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.browser { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.round { flex-shrink: 0; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 50%; color: var(--label-2); transition: background-color 0.12s; }
+.round:hover:not(:disabled) { background: var(--fill-3); color: var(--label); }
+.round:disabled { opacity: 0.3; cursor: default; }
 
 /* ---- Toolbar ---- */
-.toolbar {
-  position: relative;
-  z-index: 5;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 64px;
-  padding: 0 16px 0 18px;
-}
-.toolbar::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 0.5px;
-  background: var(--separator);
-  opacity: 0;
-  transition: opacity 0.2s;
-}
-.toolbar.scrolled::after { opacity: 1; }
-.toolbar-title {
-  margin-left: 6px;
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.3px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-.toolbar-spacer { flex: 1; }
-
-.glass-control {
-  background: var(--glass-strong);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.08), inset 0 0.5px 0 var(--glass-edge);
-  color: var(--label);
-}
-@media (prefers-color-scheme: dark) {
-  .glass-control { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(255, 255, 255, 0.1); }
-}
-.nav-pill, .segmented-pill { display: flex; align-items: center; height: 38px; padding: 0 3px; border-radius: 999px; }
-.nav-pill button, .segmented-pill button {
-  width: 38px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  border-radius: 999px;
-  color: var(--label);
-  transition: background 0.15s, opacity 0.15s;
-}
-.nav-pill button:hover:not(:disabled), .segmented-pill button:hover { background: var(--fill-3); }
-.nav-pill button:disabled { opacity: 0.3; cursor: default; }
-.segmented-pill button.on { background: var(--fill-2); }
-.tool-btn { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 999px; transition: transform 0.2s var(--spring); }
-.tool-btn:hover { background: var(--glass); }
-.tool-btn:active { transform: scale(0.94); }
-.search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 200px;
-  height: 38px;
-  padding: 0 12px;
-  border-radius: 999px;
-  color: var(--label-2);
-  transition: width 0.3s var(--ease);
-}
-.search:focus-within { width: 260px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent); }
-.search input { flex: 1; min-width: 0; border: none; outline: none; background: none; font-size: 14px; color: var(--label); }
-.search input::placeholder, .phone-search input::placeholder { color: var(--label-3); }
-.clear { width: 17px; height: 17px; display: grid; place-items: center; border-radius: 50%; color: var(--bg-elevated); background: var(--label-3); flex-shrink: 0; }
+.toolbar { position: relative; z-index: 5; flex-shrink: 0; display: flex; align-items: center; gap: 4px; height: 68px; padding: 0 16px 0 14px; border-bottom: 1px solid transparent; transition: border-color 0.2s; }
+.toolbar.scrolled { border-color: var(--separator); }
+.toolbar > h1 { flex: 1; min-width: 0; padding-left: 6px; font-size: 24px; font-weight: 600; letter-spacing: -0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crumbs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; padding: 0 8px; }
+.crumb { min-width: 24px; padding: 5px 6px; border-radius: 9px; font-size: 18px; font-weight: 500; letter-spacing: -0.01em; color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.crumb { flex-shrink: 3; }
+button.crumb:hover { background: var(--fill-3); color: var(--label); }
+h1.crumb { flex-shrink: 1; font-weight: 600; color: var(--label); }
+.crumb-sep { flex-shrink: 0; color: var(--label-3); }
+.search { display: flex; align-items: center; gap: 9px; width: 210px; height: 40px; margin-right: 6px; padding: 0 14px; border-radius: 999px; color: var(--label-2); background: var(--fill-3); }
+.search:focus-within { box-shadow: 0 0 0 2px var(--accent); }
+.search input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; font-size: 15px; color: var(--label); }
+.search input::placeholder { color: var(--label-3); }
+.new { min-height: 40px; gap: 7px; margin-left: 8px; padding: 0 18px 0 14px; font-size: 15px; }
 
 /* ---- Content ---- */
-.content { position: relative; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 4px 12px 24px; }
-.state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 60%; padding: 48px 24px; text-align: center; }
-.empty-folder { opacity: 0.45; margin-bottom: 6px; }
-.drop-zone {
-  position: absolute;
-  inset: 8px;
-  z-index: 4;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  border-radius: 22px;
-  border: 2.5px dashed var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  pointer-events: none;
-}
+.content { position: relative; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 4px 16px 24px; }
+.state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 70%; padding: 48px 24px; text-align: center; }
+.empty-folder { opacity: 0.5; margin-bottom: 6px; }
+.drop-zone { position: absolute; inset: 8px; z-index: 4; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; border-radius: 18px; border: 2px dashed var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--float)); pointer-events: none; }
+.count { padding: 18px 12px 0; font-size: 14px; color: var(--label-3); }
 
 /* Icons */
-.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 6px 4px; padding: 8px 4px; align-content: start; min-height: 100%; }
-.icon-item {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 4px 10px;
-  border-radius: 12px;
-  text-align: center;
-  cursor: default;
-}
-.icon-pic { position: relative; width: 96px; height: 92px; display: grid; place-items: center; border-radius: 10px; }
-.icon-item.selected .icon-pic { background: var(--fill-3); }
-.icon-pic.media :deep(.thumb) { width: 88px !important; height: 66px !important; }
-.icon-name {
-  max-width: 112px;
-  padding: 1px 6px;
-  border-radius: 5px;
-  font-size: 13px;
-  line-height: 17px;
-  letter-spacing: -0.08px;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.icon-item.selected .icon-name { color: #fff; background: var(--accent); }
-.icon-meta { font-size: 12px; color: var(--label-2); margin-top: -3px; }
+.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(138px, 1fr)); gap: 8px; align-content: start; }
+.icon-item { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 8px 12px; border-radius: 16px; text-align: center; cursor: default; }
+.icon-item:hover { background: var(--fill-4); }
+.icon-item.selected { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.icon-pic { position: relative; width: 112px; height: 88px; display: grid; place-items: center; }
+.icon-pic.media :deep(.thumb) { width: 112px !important; height: 84px !important; border-radius: 10px; }
+.icon-name { font-size: 15px; line-height: 20px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.icon-meta { margin-top: -6px; font-size: 14px; color: var(--label-2); }
 .icon-pic .progress { position: absolute; left: 14px; right: 14px; bottom: 2px; }
 
 /* List */
-.list { padding: 0 4px; }
-.list-head {
-  position: sticky;
-  top: -4px;
-  z-index: 2;
-  display: grid;
-  grid-template-columns: minmax(200px, 1fr) 190px 100px 160px;
-  height: 30px;
-  margin: 0 -4px 2px;
-  padding: 0 4px;
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border-bottom: 0.5px solid var(--separator);
-}
-.col { display: flex; align-items: center; gap: 4px; padding: 0 10px; font-size: 12px; font-weight: 600; color: var(--label-2); text-align: left; white-space: nowrap; }
-.col.sorted { color: var(--label); }
+.list-head, .list-row { display: grid; grid-template-columns: minmax(200px, 1fr) 190px 100px 150px; }
+.list-head { position: sticky; top: -4px; z-index: 2; height: 34px; background: light-dark(#fff, #222225); }
+:root.see-through .list-head { background: rgba(52, 50, 58, 0.62); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); border-radius: 10px; }
+.col { display: flex; align-items: center; gap: 4px; padding: 0 12px; font-size: 14px; font-weight: 500; color: var(--label-3); text-align: left; white-space: nowrap; }
+.col:hover, .col.sorted { color: var(--label); }
 .col-size { justify-content: flex-end; }
 .sort-arrow { transform: rotate(90deg); transition: transform 0.2s; }
 .sort-arrow.asc { transform: rotate(-90deg); }
-.list-row {
-  display: grid;
-  grid-template-columns: minmax(200px, 1fr) 190px 100px 160px;
-  align-items: center;
-  height: 36px;
-  border-radius: 8px;
-  outline: none;
-  cursor: default;
-}
-.list-row:nth-child(odd of .list-row) { background: color-mix(in srgb, var(--label) 3.5%, transparent); }
-.list-row.selected { background: var(--accent) !important; color: #fff; }
-.list-row.selected .cell { color: #fff; }
-.cell { min-width: 0; padding: 0 10px; font-size: 13px; letter-spacing: -0.08px; color: var(--label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cell.col-name { display: flex; align-items: center; gap: 10px; color: var(--label); }
+.list-row { align-items: center; height: 48px; border-radius: 12px; outline: none; cursor: default; }
+.list-row:hover { background: var(--fill-4); }
+.list-row.selected { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.cell { min-width: 0; padding: 0 12px; font-size: 15px; color: var(--label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cell.col-name { display: flex; align-items: center; gap: 14px; font-size: 16px; color: var(--label); }
 .cell.col-size { text-align: right; }
 .name-stack { min-width: 0; flex: 1; display: flex; flex-direction: column; justify-content: center; }
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.list-row .progress { margin-top: 2px; }
-
-.progress { display: block; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--orange) 25%, transparent); overflow: hidden; }
-.progress i { display: block; height: 100%; background: var(--orange); transition: width 0.4s; }
-
-/* ---- Shared: the links under the folder ---- */
-.links-pane { flex: 0 0 44%; border-top: 0.5px solid var(--separator); }
-
-/* ---- Path bar ---- */
-.pathbar {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  height: 32px;
-  padding: 0 14px;
-  border-top: 0.5px solid var(--separator);
-  font-size: 12px;
-  color: var(--label-2);
-}
-.crumbs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow: hidden; }
-.crumb { display: flex; align-items: center; gap: 5px; padding: 3px 6px; border-radius: 6px; color: var(--label-2); white-space: nowrap; min-width: 0; }
-.crumb span { overflow: hidden; text-overflow: ellipsis; }
-.crumb:hover { background: var(--fill-3); color: var(--label); }
-.crumb:last-child { color: var(--label); }
-.crumb-sep { flex-shrink: 0; color: var(--label-3); }
-.status { flex-shrink: 0; }
-
-/* ---- Phone: iOS Files ---- */
-.phone .toolbar {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: calc(56px + env(safe-area-inset-top));
-  padding: env(safe-area-inset-top) 12px 0;
-  justify-content: space-between;
-}
-.phone .toolbar::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 -20px;
-  z-index: -1;
-  background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 85%, transparent) 50%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  mask-image: linear-gradient(to bottom, #000 60%, transparent);
-  -webkit-mask-image: linear-gradient(to bottom, #000 60%, transparent);
-  opacity: 0;
-  transition: opacity 0.2s;
-}
-.phone .toolbar.scrolled::before { opacity: 1; }
-.phone .toolbar::after { display: none; }
-.toolbar-title.inline { position: absolute; left: 50%; transform: translateX(-50%); max-width: 50%; margin: 0; font-size: 17px; font-weight: 600; opacity: 0; transition: opacity 0.2s; }
-.phone .toolbar.scrolled .toolbar-title.inline { opacity: 1; }
-.round-btn { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; transition: transform 0.2s var(--spring); }
-.round-btn:active { transform: scale(0.92); }
-.phone-actions { display: flex; gap: 8px; }
-.phone .content { padding: calc(60px + env(safe-area-inset-top)) 16px calc(110px + env(safe-area-inset-bottom)); }
-.phone-header { padding: 0 4px 12px; }
-.phone-header .large-title { overflow-wrap: anywhere; }
-.phone-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 38px;
-  margin-top: 10px;
-  padding: 0 10px;
-  border-radius: 12px;
-  color: var(--label-2);
-  background: var(--fill-3);
-}
-.phone-search input { flex: 1; min-width: 0; border: none; outline: none; background: none; font-size: 17px; color: var(--label); }
-.phone .list { padding: 0; border-radius: var(--radius-card); overflow: hidden; background: var(--cell); }
-.phone .list-row {
-  position: relative;
-  display: flex;
-  height: auto;
-  min-height: 64px;
-  border-radius: 0;
-  background: var(--cell) !important;
-  color: var(--label);
-}
-.phone .list-row:active { background: var(--cell-pressed) !important; }
-.phone .list-row + .list-row::before { content: ""; position: absolute; top: 0; left: 72px; right: 0; height: 0.5px; background: var(--separator); }
-.phone .list-row.selected .cell { color: var(--label); }
-.phone .cell.col-name { flex: 1; gap: 14px; padding: 10px 16px; font-size: 17px; overflow: visible; }
-.phone .name { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.row-sub { font-size: 13px; color: var(--label-2); margin-top: 2px; }
+.row-sub { font-size: 14px; color: var(--label-2); }
 .row-chevron { flex-shrink: 0; color: var(--label-3); }
-.phone .icon-grid { grid-template-columns: repeat(3, 1fr); gap: 14px 6px; padding: 4px 0; }
-.phone .icon-item.selected .icon-pic, .phone .icon-item.selected .icon-name { background: none; color: inherit; }
-.phone .icon-pic { width: 100%; height: 86px; }
-.phone .icon-name { font-size: 13px; }
-.phone-status { text-align: center; padding: 18px 0 0; }
-.phone .state { min-height: 50vh; }
+.list-row .progress { margin-top: 3px; }
+.progress { display: block; height: 4px; border-radius: 2px; background: var(--fill); overflow: hidden; }
+.progress i { display: block; height: 100%; background: var(--accent); transition: width 0.4s; }
+
+/* Search results */
+.results-scope { padding: 6px 12px; }
+.results .list.stale { opacity: 0.6; transition: opacity 0.2s; }
+.results .list-row { height: 56px; }
+.results .where { display: flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; overflow: hidden; }
+.results .where > * { flex-shrink: 0; }
+.results-more { padding: 14px 12px; }
+
+/* ---- What to do with the selection ---- */
+.actions { position: absolute; left: 50%; bottom: 18px; z-index: 6; display: flex; align-items: center; gap: 2px; max-width: calc(100% - 32px); padding: 6px; border-radius: 999px; transform: translateX(-50%); background: var(--float); -webkit-backdrop-filter: blur(30px); backdrop-filter: blur(30px); box-shadow: var(--sheet-shadow); }
+.chosen { max-width: 220px; padding: 0 12px 0 14px; font-size: 15px; color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.actions button { flex-shrink: 0; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 999px; font-size: 15px; font-weight: 500; }
+.actions button:hover { background: var(--fill-3); }
+.actions .main { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.actions .main:hover { background: var(--accent); filter: brightness(1.07); }
+.actions .danger { color: var(--red); }
+.content:has(~ .actions) { padding-bottom: 90px; }
+.rise-enter-active, .rise-leave-active { transition: opacity 0.15s, transform 0.2s var(--ease); }
+.rise-enter-from, .rise-leave-to { opacity: 0; transform: translate(-50%, 12px); }
+@media (max-width: 1160px) { .list-head, .list-row { grid-template-columns: minmax(180px, 1fr) 170px 90px; } .col-kind { display: none; } .actions button:not(.main) span { display: none; } .search { width: 170px; } }
+@media (max-width: 920px) { .list-head, .list-row { grid-template-columns: minmax(140px, 1fr) 90px; } .col-modified { display: none; } .new span { display: none; } .new { padding: 0 11px; } }
+
+/* ---- Phone ---- */
+.phone .toolbar { height: 56px; padding: 0 12px; }
+.phone .content { padding: 4px 14px var(--under-nav); }
+.phone .search { width: auto; height: 44px; margin: 0 0 10px; }
+.phone .search input { font-size: 16px; }
+.phone .list-row { display: flex; height: auto; min-height: 64px; margin: 0 -6px; }
+.phone .cell.col-name { flex: 1; padding: 8px 6px; }
+.phone .name { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.phone .icon-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.phone .icon-item { padding: 10px 4px; }
+.phone .icon-pic { width: 100%; height: 82px; }
+.phone .icon-pic.media :deep(.thumb) { width: 92px !important; height: 74px !important; }
 </style>

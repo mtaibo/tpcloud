@@ -11,7 +11,7 @@ import Toggle      from '@ui/Toggle.vue'
 import { api } from '@/config/api'
 import { onEvent } from '@/config/socket'
 import { ask, toast } from '@ui/dialog.js'
-import { openMenu } from '@/menu.js'
+import { openMenu } from '@ui/menu.js'
 import { locale, t as tr } from '@ui/i18n.js'
 
 // The binaries the switches update from: upload a new one, mark which is active, delete old ones.
@@ -248,7 +248,7 @@ const when = d => new Date(d).toLocaleDateString(locale(), { day: 'numeric', mon
                     </ListSection>
                     <input ref="fileInput" type="file" accept=".bin,.uf2" hidden @change="onFile" />
                     <button class="btn btn-prominent block upload" type="button" :disabled="!canUpload" @click="upload">
-                        <Spinner v-if="uploading" :size="18" style="color: #fff" />
+                        <Spinner v-if="uploading" :size="18" />
                         <span v-else>{{ tr('Upload', 'Subir') }}</span>
                     </button>
                 </section>
@@ -303,7 +303,7 @@ const when = d => new Date(d).toLocaleDateString(locale(), { day: 'numeric', mon
                             <template v-if="plan">
                                 <button class="btn btn-bordered" type="button" @click="clearOta">{{ tr('Cancel', 'Cancelar') }}</button>
                                 <button class="btn btn-prominent" type="button" :disabled="!selected.length || otaBusy || running" @click="startRollout">
-                                    <Spinner v-if="otaBusy" :size="18" style="color: #fff" />
+                                    <Spinner v-if="otaBusy" :size="18" />
                                     <span v-else>{{ selected.length ? tr(`Update ${selected.length}`, `Actualizar ${selected.length}`) : tr('Nothing to update', 'Nada que actualizar') }}</span>
                                 </button>
                             </template>

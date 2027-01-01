@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { Lock } from 'lucide-vue-next'
 import Spinner from '@ui/Spinner.vue'
 import PasswordInput from '@ui/PasswordInput.vue'
+import Welcome from '@ui/Welcome.vue'
 
 const props = defineProps({ token: String, label: String, locked: Boolean })
 const emit = defineEmits(['authenticated'])
@@ -47,12 +48,12 @@ function onKeydown(e) {
 </script>
 
 <template>
-  <main class="wall">
+  <Welcome>
     <form class="content" :class="{ shake: !!error }" @submit.prevent="submit">
-      <span class="lock"><Lock :size="34" :stroke-width="2" /></span>
+      <span class="lock"><Lock :size="28" :stroke-width="1.8" /></span>
       <h1 class="title-1">{{ label || 'Protected Folder' }}</h1>
       <p class="subheadline secondary">Whoever shared this protected it with a password. Enter it to continue.</p>
-      <div class="card field">
+      <div class="field">
         <PasswordInput
           v-model="password"
           class="row-input"
@@ -64,18 +65,17 @@ function onKeydown(e) {
       </div>
       <p v-if="error" class="footnote danger">{{ error }}</p>
       <button type="submit" class="btn btn-prominent block" :disabled="loading || !password || locked">
-        <Spinner v-if="loading" :size="18" style="color: #fff" />
+        <Spinner v-if="loading" :size="18" />
         <span v-else>Continue</span>
       </button>
     </form>
-  </main>
+  </Welcome>
 </template>
 
 <style scoped>
-.wall { min-height: 100dvh; display: grid; place-items: center; padding: 24px 20px; }
-.content { width: 100%; max-width: 380px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
-.lock { width: 84px; height: 84px; display: grid; place-items: center; border-radius: 50%; color: #fff; background: linear-gradient(180deg, #8e8e93, #636366); margin-bottom: 8px; }
-.field { width: 100%; padding: 6px 20px; margin-top: 14px; }
-.field input { width: 100%; border: none; outline: none; background: none; font-size: 17px; padding: 10px 0; color: var(--label); }
+.content { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+.lock { width: 68px; height: 68px; display: grid; place-items: center; border-radius: 50%; background: var(--fill-3); margin-bottom: 8px; }
+.field { display: flex; align-items: center; width: 100%; height: 50px; padding: 0 18px; margin-top: 14px; border-radius: 16px; background: var(--fill-3); }
+.field :deep(input) { width: 100%; border: none; outline: none; background: none; }
 .content .btn { margin-top: 6px; }
 </style>

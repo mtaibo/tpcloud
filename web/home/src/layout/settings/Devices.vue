@@ -343,7 +343,7 @@ function setPref(key, raw) {
                                 :disabled="savingSwitch"
                                 @click="saveSwitchMeta()"
                             >
-                                <Spinner v-if="savingSwitch" :size="18" style="color: #fff" />
+                                <Spinner v-if="savingSwitch" :size="18" />
                                 <span v-else-if="switchModelChanged">
                                     {{ t(`Apply Bseed ${switchChannels}G & send pins`, `Aplicar Bseed ${switchChannels}G y enviar pines`) }}
                                 </span>
@@ -489,7 +489,7 @@ function setPref(key, raw) {
                                     :disabled="savingChannels"
                                     @click="saveChannels()"
                                 >
-                                    <Spinner v-if="savingChannels" :size="18" style="color: #fff" />
+                                    <Spinner v-if="savingChannels" :size="18" />
                                     <span v-else>{{ t('Save buttons & send', 'Guardar botones y enviar') }}</span>
                                 </button>
                             </template>
@@ -514,7 +514,7 @@ function setPref(key, raw) {
                             </ListRow>
                         </ListSection>
                         <button v-if="prefsChanged || savingPrefs" class="btn btn-prominent block save" type="button" :disabled="savingPrefs" @click="savePrefs()">
-                            <Spinner v-if="savingPrefs" :size="18" style="color: #fff" />
+                            <Spinner v-if="savingPrefs" :size="18" />
                             <span v-else>{{ t('Save and send', 'Guardar y enviar') }}</span>
                         </button>
 
@@ -544,7 +544,7 @@ function setPref(key, raw) {
                             </ListRow>
                         </ListSection>
                         <button v-if="mapChanged || savingMap" class="btn btn-prominent block save" type="button" :disabled="savingMap" @click="saveMap()">
-                            <Spinner v-if="savingMap" :size="18" style="color: #fff" />
+                            <Spinner v-if="savingMap" :size="18" />
                             <span v-else>{{ t('Save position', 'Guardar posición') }}</span>
                         </button>
 
@@ -621,7 +621,7 @@ function setPref(key, raw) {
                             </ListRow>
                         </ListSection>
                         <button v-if="selectedFirmware || flashingFirmware" class="btn btn-prominent block save" type="button" :disabled="flashingFirmware" @click="flashFirmware()">
-                            <Spinner v-if="flashingFirmware" :size="18" style="color: #fff" />
+                            <Spinner v-if="flashingFirmware" :size="18" />
                             <span v-else>{{ t('Install', 'Instalar') }} v{{ selectedFirmware }}</span>
                         </button>
                     </div>
@@ -695,11 +695,11 @@ function setPref(key, raw) {
 
 <style scoped>
 .bar { margin: 0 0 6px; }
-.back { display: inline-flex; align-items: center; gap: 2px; height: 40px; padding: 0 14px 0 8px; border-radius: 999px; font-size: 17px; color: var(--accent); background: var(--fill-3); }
+.back { display: inline-flex; align-items: center; gap: 2px; height: 40px; padding: 0 14px 0 8px; border-radius: 999px; font-size: 15px; font-weight: 500; background: var(--fill-3); }
 .back:hover { background: var(--fill-2); }
-.device-head { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 4px 0 26px; text-align: center; }
-.device-icon { width: 72px; height: 72px; display: grid; place-items: center; border-radius: 22px; color: #fff; background: var(--accent); margin-bottom: 6px; }
-.badges { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+.device-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 12px 0 24px; }
+.device-icon { width: 56px; height: 56px; display: grid; place-items: center; border-radius: 50%; background: var(--fill-3); }
+.badges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .columns { display: grid; gap: 0 24px; }
 @media (min-width: 1100px) { .columns { grid-template-columns: 1fr 1fr; align-items: start; } }
 .save { margin: -12px 0 26px; }
@@ -740,8 +740,8 @@ function setPref(key, raw) {
 }
 .pad.disabled { opacity: 0.6; }
 .pad-top { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.pad-num { font-size: 11.5px; font-weight: 700; color: var(--label-2); text-transform: uppercase; letter-spacing: 0.2px; }
-.pad-relay { padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 700; background: var(--fill-3); color: var(--label-2); margin-left: auto; }
+.pad-num { font-size: 13px; font-weight: 700; color: var(--label-2); }
+.pad-relay { padding: 1px 6px; border-radius: 999px; font-size: 13px; font-weight: 700; background: var(--fill-3); color: var(--label-2); margin-left: auto; }
 .pad-lock { color: var(--orange); }
 .pad-ring {
     width: 44px;
@@ -754,19 +754,19 @@ function setPref(key, raw) {
     transition: background 0.25s, color 0.25s, box-shadow 0.25s;
 }
 .pad.lit .pad-ring {
-    background: linear-gradient(180deg, #ffe066, #ffb800);
-    color: #3a2300;
+    background: light-dark(#f2b632, #f0c65a);
+    color: #2b2005;
     box-shadow: 0 4px 14px color-mix(in srgb, var(--yellow) 45%, transparent);
 }
 .pad-name { font-size: 15px; font-weight: 600; color: var(--label); line-height: 1.25; }
-.pad-role { font-size: 12px; color: var(--label-2); }
+.pad-role { font-size: 13px; color: var(--label-2); }
 .pad-scene {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     padding: 2px 8px;
     border-radius: 999px;
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 600;
     background: color-mix(in srgb, var(--accent) 14%, var(--fill-3));
     color: var(--accent);
@@ -782,7 +782,7 @@ function setPref(key, raw) {
     margin: 10px 4px 0;
     padding: 12px 14px;
     border-radius: 16px;
-    font-size: 12.5px;
+    font-size: 13px;
     line-height: 1.4;
     color: var(--orange);
     background: color-mix(in srgb, var(--orange) 10%, var(--cell));
@@ -801,9 +801,8 @@ function setPref(key, raw) {
     font-weight: 600;
     line-height: 1.25;
     text-align: left;
-    color: #fff;
-    background: var(--orange);
-    transition: opacity 0.15s, transform 0.15s;
+    color: var(--orange);
+    background: color-mix(in srgb, var(--orange) 16%, transparent);
 }
 .hw-warn-btn:hover { opacity: 0.9; }
 .hw-warn-btn:active { transform: scale(0.97); }
@@ -822,10 +821,7 @@ function setPref(key, raw) {
 .select-link {
     font-size: 16px;
     font-weight: 600;
-    color: #d48a00;
-}
-@media (prefers-color-scheme: dark) {
-    .select-link { color: var(--yellow); }
+    color: var(--accent);
 }
 
 .preset-row { justify-content: space-between; padding: 10px 18px; }
@@ -841,7 +837,7 @@ function setPref(key, raw) {
     transition: background 0.15s, color 0.15s;
 }
 .preset-btn:hover { background: var(--fill-2); }
-.preset-btn.on { background: var(--accent); color: #fff; }
+.preset-btn.on { background: var(--accent); color: var(--on-accent); }
 
 .pin-triple { display: inline-flex; gap: 6px; }
 .row-input.pin { width: 46px; text-align: center; padding: 4px; border-radius: 8px; background: var(--fill-4); }

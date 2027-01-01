@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import Icon from '@ui/Icon.vue'
 import Segmented from '@ui/Segmented.vue'
 import Spinner from '@ui/Spinner.vue'
-import { ago } from '@ui/format.js'
+import { ago, daysAgo } from '@ui/format.js'
 import { locale, t } from '@ui/i18n.js'
 
 import { get } from '../api.js'
@@ -113,7 +113,7 @@ function delta(m) {
   const a = thisWeek(m), b = lastWeek(m)
   if (!b) return a ? { up: true, text: t('new this week', 'nuevo esta semana') } : null
   const p = Math.round(((a - b) / b) * 100)
-  return { up: p >= 0, text: `${p >= 0 ? '+' : ''}${p}% ${t('vs last week', 'vs semana pasada')}` }
+  return { up: p >= 0, text: p === 0 ? t('same as last week', 'igual que la semana pasada') : p > 0 ? t(`${p}% more than last week`, `${p} % más que la semana pasada`) : t(`${-p}% less than last week`, `${-p} % menos que la semana pasada`) }
 }
 const bestDay = computed(() => {
   let best = null
@@ -122,10 +122,10 @@ const bestDay = computed(() => {
 })
 
 const tiles = computed(() => [
-  { id: 'commits', label: t('Commits this year', 'Commits este año'), value: totals.value.commits, icon: 'terminal', tint: 'green', spark: weekly('commits'), delta: delta('commits') },
-  { id: 'tasks', label: t('Tasks done', 'Tareas resueltas'), value: totals.value.tasks, icon: 'check-circle', tint: 'orange', spark: weekly('tasks'), delta: delta('tasks') },
-  { id: 'notes', label: t('Brain edits', 'Ediciones en el cerebro'), value: totals.value.notes, icon: 'brain', tint: 'purple', spark: weekly('notes'), delta: delta('notes') },
-  { id: 'streak', label: t('Day streak', 'Días seguidos'), value: streaks.value.current, icon: 'flame', tint: 'red', sub: t(`best ${streaks.value.best} · ${totals.value.active} active days`, `récord ${streaks.value.best} · ${totals.value.active} días activos`) },
+  { id: 'commits', label: t('Commits this year', 'Commits este año'), value: totals.value.commits, spark: weekly('commits'), delta: delta('commits') },
+  { id: 'tasks', label: t('Tasks done', 'Tareas resueltas'), value: totals.value.tasks, spark: weekly('tasks'), delta: delta('tasks') },
+  { id: 'notes', label: t('Brain edits', 'Ediciones en el cerebro'), value: totals.value.notes, spark: weekly('notes'), delta: delta('notes') },
+  { id: 'streak', label: t('Day streak', 'Días seguidos'), value: streaks.value.current, sub: t(`best ${streaks.value.best} · ${totals.value.active} active days`, `récord ${streaks.value.best} · ${totals.value.active} días activos`) },
 ])
 
 function spark(values, w = 120, h = 34) {
@@ -170,18 +170,18 @@ onMounted(async () => {
 
 <template>
   <div class="page activity">
-    <header class="head">
-      <h1 class="large-title">{{ t('Activity', 'Actividad') }}</h1>
-      <p class="subheadline secondary">{{ t('Everything you’ve done this year.', 'Todo lo que has hecho este año.') }}</p>
+    <header class="page-header">
+      <h1>{{ t('Activity', 'Actividad') }}</h1>
+      <p>{{ t('Everything you’ve done this year.', 'Todo lo que has hecho este año.') }}</p>
     </header>
     <p v-if="error" class="callout danger">{{ error }}</p>
     <div v-if="!d && !error" class="loading"><Spinner :size="24" /></div>
 
     <template v-if="d">
       <section class="tiles">
-        <article v-for="x in tiles" :key="x.id" class="tile" :style="{ '--tint': `var(--${x.tint})` }">
-          <header><span class="t-icon"><Icon :name="x.icon" :size="15" :weight="2.2" /></span>{{ x.label }}</header>
+        <article v-for="x in tiles" :key="x.id" class="tile">
           <p class="t-value">{{ nf(x.value) }}</p>
+          <h2>{{ x.label }}</h2>
           <p v-if="x.delta" class="t-delta" :class="{ up: x.delta.up }">{{ x.delta.text }}</p>
           <p v-else-if="x.sub" class="t-delta">{{ x.sub }}</p>
           <svg v-if="x.spark" class="t-spark" viewBox="0 0 120 34" preserveAspectRatio="none" aria-hidden="true">
@@ -245,14 +245,14 @@ onMounted(async () => {
           <button v-for="g in list" :key="g.path" type="button" class="group" :style="{ '--tint': `var(--${tintOf(`${g.path}/x`)})` }" @click="go('notes', { path: `${g.path}/${g.path.split('/').pop()}.md` })">
             <header>
               <span class="g-title">{{ g.title }}</span>
-              <span class="g-when">{{ g.last ? ago(g.last.ts * 1000) : g.updated }}</span>
+              <span class="g-when">{{ g.last ? ago(g.last.ts * 1000) : g.updated ? daysAgo(g.updated) : '' }}</span>
             </header>
             <p class="g-sum">{{ g.summary }}</p>
             <div class="g-stats">
               <span v-if="g.commits"><b>{{ nf(g.commits_year) }}</b> commits</span>
-              <span v-if="g.tasks_done"><b>{{ g.tasks_done }}</b> {{ t('done', 'hechas') }}</span>
-              <span v-if="g.tasks_open"><b>{{ g.tasks_open }}</b> {{ t('pending', 'pendientes') }}</span>
-              <span><b>{{ g.notes }}</b> {{ t('notes', 'notas') }}</span>
+              <span v-if="g.tasks_done"><b>{{ g.tasks_done }}</b> {{ g.tasks_done === 1 ? t('done', 'hecha') : t('done', 'hechas') }}</span>
+              <span v-if="g.tasks_open"><b>{{ g.tasks_open }}</b> {{ g.tasks_open === 1 ? t('pending', 'pendiente') : t('pending', 'pendientes') }}</span>
+              <span><b>{{ g.notes }}</b> {{ g.notes === 1 ? t('note', 'nota') : t('notes', 'notas') }}</span>
             </div>
             <svg v-if="g.commits" class="g-spark" viewBox="0 0 120 26" preserveAspectRatio="none" aria-hidden="true">
               <path :d="spark(g.weeks, 120, 26).area" class="s-area" /><path :d="spark(g.weeks, 120, 26).line" class="s-line" />
@@ -271,17 +271,14 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.activity { max-width: 1080px; margin: 0 auto; padding: 34px 28px 90px; }
-.head { margin-bottom: 20px; }
 .loading { display: grid; place-items: center; padding: 80px; }
-.card { background: var(--cell); border-radius: 22px; box-shadow: 0 0 0 0.5px var(--separator); }
+.card { background: var(--fill-4); border-radius: 18px;  }
 
 .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
-.tile { position: relative; overflow: hidden; padding: 16px 18px 52px; border-radius: 22px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); min-height: 132px; }
-.tile header { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--label-2); }
-.t-icon { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; background: var(--tint); color: #fff; }
-.t-value { margin-top: 10px; font-size: 40px; line-height: 1; font-weight: 700; letter-spacing: -0.5px; font-variant-numeric: tabular-nums; color: var(--label); }
-.t-delta { margin-top: 6px; font-size: 12.5px; color: var(--label-2); }
+.tile { position: relative; overflow: hidden; padding: 20px 20px 54px; border-radius: 18px; background: var(--fill-4); }
+.tile h2 { margin-top: 8px; font-size: 15px; font-weight: 500; }
+.t-value { font-size: 44px; line-height: 1; font-weight: 600; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; color: var(--label); }
+.t-delta { margin-top: 6px; font-size: 14px; color: var(--label-2); }
 .t-delta.up { color: var(--green); }
 .t-spark { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 40px; }
 .s-line { fill: none; stroke: var(--tint, var(--accent)); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
@@ -292,12 +289,12 @@ onMounted(async () => {
 .heat-head h2 { font-size: 17px; font-weight: 600; }
 .seg { width: auto; }
 .heat-scroll { overflow-x: auto; padding-bottom: 4px; }
-.heat-grid { --c: var(--purple); display: grid; grid-template-columns: 26px repeat(53, 1fr); grid-template-rows: 16px auto; column-gap: 3px; min-width: 740px; }
+.heat-grid { --c: var(--accent); display: grid; grid-template-columns: 26px repeat(53, 1fr); grid-template-rows: 16px auto; column-gap: 3px; min-width: 740px; }
 .heat-grid.commits, .legend.commits { --c: var(--green); }
 .heat-grid.tasks, .legend.tasks { --c: var(--orange); }
-.months { grid-column: 1 / -1; display: grid; grid-template-columns: 26px repeat(53, 1fr); column-gap: 3px; font-size: 11px; color: var(--label-2); }
+.months { grid-column: 1 / -1; display: grid; grid-template-columns: 26px repeat(53, 1fr); column-gap: 3px; font-size: 14px; color: var(--label-2); }
 .months span { white-space: nowrap; }
-.wdays { display: grid; grid-template-rows: repeat(7, 1fr); row-gap: 3px; font-size: 10px; color: var(--label-3); align-items: center; }
+.wdays { display: grid; grid-template-rows: repeat(7, 1fr); row-gap: 3px; font-size: 13px; line-height: 1; color: var(--label-3); align-items: center; }
 .week { display: grid; grid-template-rows: repeat(7, 1fr); row-gap: 3px; }
 .week i, .legend i { display: block; aspect-ratio: 1; border-radius: 3px; background: var(--fill-3); }
 .week i:hover { outline: 1.5px solid var(--label); outline-offset: 1px; }
@@ -307,51 +304,48 @@ onMounted(async () => {
 .l3 { background: color-mix(in srgb, var(--c) 78%, transparent) !important; }
 .l4 { background: var(--c) !important; }
 .heat-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; gap: 10px; flex-wrap: wrap; }
-.legend { --c: var(--purple); display: flex; align-items: center; gap: 3px; font-size: 11px; color: var(--label-2); }
+.legend { --c: var(--accent); display: flex; align-items: center; gap: 3px; font-size: 14px; color: var(--label-2); }
 .legend i { width: 11px; }
 
-.two { display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px; align-items: start; }
+.two { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); gap: 16px; align-items: start; }
 .block { margin-bottom: 26px; }
-.b-title { font-size: 20px; font-weight: 700; margin: 0 4px 10px; }
+.b-title { font-size: 20px; font-weight: 600; letter-spacing: -0.015em; margin: 0 0 10px; }
 .list { padding: 6px 16px; }
 .repo { padding: 10px 0; }
-.repo + .repo { border-top: 0.5px solid var(--separator); }
-.r-top { display: flex; justify-content: space-between; font-size: 14.5px; }
+.repo + .repo { border-top: 1px solid var(--separator); }
+.r-top { display: flex; justify-content: space-between; font-size: 14px; }
 .r-name { font-weight: 600; }
 .r-num { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--label-2); }
 .r-bar { height: 6px; margin: 6px 0 5px; border-radius: 3px; background: var(--fill-4); overflow: hidden; }
 .r-bar span { display: block; height: 100%; border-radius: 3px; }
-.r-last { font-size: 12px; color: var(--label-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.r-last { font-size: 14px; color: var(--label-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .week-card { padding: 6px 18px; }
 .wk { display: grid; grid-template-columns: 1fr auto; padding: 12px 0; }
-.wk + .wk { border-top: 0.5px solid var(--separator); }
+.wk + .wk { border-top: 1px solid var(--separator); }
 .wk-label { font-size: 14px; color: var(--label-2); }
 .wk-num { grid-row: span 2; font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; align-self: center; }
-.wk-prev { font-size: 12px; color: var(--label-3); }
+.wk-prev { font-size: 14px; color: var(--label-3); }
 
 .groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
-.group { position: relative; overflow: hidden; display: flex; flex-direction: column; gap: 6px; padding: 15px 16px 14px; border-radius: 20px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); text-align: left; color: var(--label); cursor: default; transition: transform 0.2s var(--ease, ease); }
-.group::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--tint); }
-.group:hover { transform: translateY(-2px); box-shadow: 0 0 0 0.5px var(--separator), 0 8px 24px rgba(0, 0, 0, 0.08); }
+.group { overflow: hidden; display: flex; flex-direction: column; gap: 6px; padding: 16px 18px; border-radius: 18px; background: var(--fill-4); text-align: left; }
+.group:hover { background: var(--fill-3); }
 .group header { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
-.g-title { font-size: 16px; font-weight: 700; }
-.g-when { font-size: 12px; color: var(--label-3); white-space: nowrap; }
-.g-sum { font-size: 13px; color: var(--label-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.g-stats { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; color: var(--label-2); }
+.g-title { font-size: 17px; font-weight: 600; letter-spacing: -0.012em; }
+.g-when { font-size: 14px; color: var(--label-3); white-space: nowrap; }
+.g-sum { font-size: 14px; color: var(--label-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.g-stats { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 14px; color: var(--label-2); }
 .g-stats b { color: var(--label); font-variant-numeric: tabular-nums; }
 .g-spark { width: 100%; height: 26px; }
-.g-last { font-size: 12px; color: var(--label-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.g-last { font-size: 14px; color: var(--label-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.tip { position: fixed; z-index: 50; transform: translate(-50%, calc(-100% - 8px)); padding: 7px 11px; border-radius: 10px; background: var(--bg-elevated); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--separator); font-size: 12.5px; color: var(--label-2); pointer-events: none; white-space: nowrap; }
+.tip { position: fixed; z-index: 50; transform: translate(-50%, calc(-100% - 8px)); padding: 7px 11px; border-radius: 10px; background: var(--bg-elevated); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--separator); font-size: 14px; color: var(--label-2); pointer-events: none; white-space: nowrap; }
 .tip-day { font-weight: 600; color: var(--label); }
 .tip b { color: var(--label); }
 
 @media (max-width: 900px) {
   .tiles { grid-template-columns: repeat(2, 1fr); }
-  .two { grid-template-columns: 1fr; }
 }
 @media (max-width: 767px) {
-  .activity { padding: 20px 16px 40px; }
   .t-value { font-size: 32px; }
 }
 </style>

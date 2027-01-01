@@ -36,8 +36,8 @@ const diskName = d => (d.mount === '/' ? t('System', 'Sistema') : d.name || d.mo
 </script>
 
 <template>
-  <header class="page-header head">
-    <h1 class="large-title">{{ machine.name }}</h1>
+  <header>
+    <h1>{{ machine.name }}</h1>
     <p class="state">
       <i class="dot" :style="{ background: `var(--${stateTint(machine)})` }" />
       <span>{{ stateName(machine) }}</span>
@@ -45,12 +45,12 @@ const diskName = d => (d.mount === '/' ? t('System', 'Sistema') : d.name || d.mo
     </p>
   </header>
 
-  <p v-for="text in troubles(machine)" :key="text" class="trouble subheadline"><Icon name="warning" :size="20" />{{ text }}</p>
+  <p v-for="text in troubles(machine)" :key="text" class="trouble"><Icon name="warning" :size="20" />{{ text }}</p>
 
-  <p v-if="machine.state === 'lost'" class="note subheadline secondary">
+  <p v-if="machine.state === 'lost'" class="note secondary">
     {{ t('It stopped answering without saying goodbye: a power cut, or no network.', 'Dejó de responder sin despedirse: un corte de luz, o sin red.') }}
   </p>
-  <p v-if="machine.state === 'silent'" class="note subheadline secondary">
+  <p v-if="machine.state === 'silent'" class="note secondary">
     {{ t('It’s on, but the program that reports from it has stopped.', 'Está encendido, pero el programa que informa desde él se ha parado.') }}
   </p>
 
@@ -58,17 +58,17 @@ const diskName = d => (d.mount === '/' ? t('System', 'Sistema') : d.name || d.mo
     <ListRow
       v-if="mode"
       :icon="r.mode.name === 'remote' ? 'network' : 'desktop'"
-      :tint="r.mode.name === 'remote' ? 'purple' : 'blue'"
-      :title="mode.name" :subtitle="join(mode.user, mode.since)" small-subtitle
+          :title="mode.name" :subtitle="join(mode.user, mode.since)" small-subtitle
     />
     <ListRow v-for="u in uses(machine)" :key="u.text" :icon="u.icon" tint="gray" :title="u.text" :subtitle="u.icon === 'terminal' ? [...new Set(r.use.ssh)].join(', ') : ''" small-subtitle />
   </ListSection>
 
   <template v-if="r">
-    <p v-if="!live && machine.seen" class="note subheadline secondary">
+    <p v-if="!live && machine.seen" class="note secondary">
       {{ t(`What it last said, ${ago(machine.seen * 1000)}:`, `Lo último que dijo, ${ago(machine.seen * 1000)}:`) }}
     </p>
 
+    <div class="parts">
     <ListSection :class="{ past: !live }" :header="t('Performance', 'Rendimiento')">
       <div class="meters">
         <Meter v-if="r.cpu" :label="t('Processor', 'Procesador')" :value="pct(r.cpu.load ?? 0)" :percent="r.cpu.load ?? 0">
@@ -104,6 +104,7 @@ const diskName = d => (d.mount === '/' ? t('System', 'Sistema') : d.name || d.mo
       <ListRow v-if="r.network?.tailscale" title="Tailscale" :value="r.network.tailscale" />
       <ListRow title="TPCloud" :value="r.version" />
     </ListSection>
+    </div>
   </template>
 
   <ListSection v-if="!machine.host">
@@ -113,9 +114,12 @@ const diskName = d => (d.mount === '/' ? t('System', 'Sistema') : d.name || d.mo
 </template>
 
 <style scoped>
-.state { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 17px; }
+header { margin-bottom: 22px; }
+h1 { font-size: 34px; line-height: 1.1; font-weight: 600; letter-spacing: -0.03em; overflow-wrap: anywhere; }
+.parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 0 20px; align-items: start; }
+.state { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-top: 6px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
-.note { padding: 0 20px; margin-bottom: 18px; }
+.note { padding: 0; margin-bottom: 18px; }
 .trouble {
   display: flex; align-items: center; gap: 12px;
   padding: 14px 20px; margin-bottom: 14px; border-radius: 20px;

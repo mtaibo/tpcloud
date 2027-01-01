@@ -307,7 +307,7 @@ watch(() => props.device, async d => {
 
 <style scoped>
 .intro { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; margin-bottom: 14px; }
-.mac-pill { padding: 2px 10px; border-radius: 999px; background: var(--fill-3); color: var(--label); font-size: 12.5px; }
+.mac-pill { padding: 2px 10px; border-radius: 999px; background: var(--fill-3); color: var(--label); font-size: 13px; }
 .intro-line { font-size: 14px; }
 .plan-card { padding: 14px; border-radius: var(--radius-card); background: var(--bg); box-shadow: 0 0 0 0.5px var(--separator); }
 
@@ -342,9 +342,9 @@ watch(() => props.device, async d => {
     background: color-mix(in srgb, var(--blue) 6%, var(--cell));
 }
 .pad-top { width: 100%; display: flex; align-items: center; justify-content: space-between; min-height: 18px; }
-.pad-num { font-size: 11.5px; font-weight: 700; color: var(--label-2); text-transform: uppercase; letter-spacing: 0.2px; }
+.pad-num { font-size: 13px; font-weight: 700; color: var(--label-2); }
 .pad-clear { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: var(--fill-3); color: var(--label-2); }
-.pad-clear:hover { background: var(--red); color: #fff; }
+.pad-clear:hover { color: var(--red); }
 .pad-ring {
     width: 38px;
     height: 38px;
@@ -358,7 +358,7 @@ watch(() => props.device, async d => {
 .pad.empty .pad-ring { color: var(--label-3); }
 .pad-name { font-size: 14px; font-weight: 600; color: var(--label); line-height: 1.25; }
 .pad.empty .pad-name { color: var(--label-3); font-weight: 500; font-size: 13px; }
-.pad-role { font-size: 11.5px; font-weight: 600; color: var(--label-2); }
+.pad-role { font-size: 13px; font-weight: 600; color: var(--label-2); }
 
 .compact-sec { margin-bottom: 0; }
 .seg-row { padding: 10px 14px; }

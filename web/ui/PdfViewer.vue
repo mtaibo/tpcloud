@@ -1042,7 +1042,7 @@ const matchLabel = computed(() => {
 }
 .pv-btn:hover:not(:disabled) { background: var(--fill-2); }
 .pv-btn:active:not(:disabled) { transform: scale(0.9); }
-.pv-btn.on { background: var(--accent); color: #fff; }
+.pv-btn.on { background: var(--accent); color: var(--on-accent); }
 .pv-btn:disabled { opacity: 0.35; cursor: default; }
 .pv-btn.small { width: 34px; height: 34px; background: transparent; }
 .pv-btn.small:hover:not(:disabled) { background: var(--fill-3); }
@@ -1160,7 +1160,7 @@ const matchLabel = computed(() => {
   border: 0;
   border-radius: 999px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font: 600 16px var(--font);
   cursor: pointer;
 }
@@ -1226,7 +1226,7 @@ const matchLabel = computed(() => {
 .pv-thumb-paper canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .pv-thumb-num { font-size: 12px; font-variant-numeric: tabular-nums; padding: 1px 8px; border-radius: 999px; }
 .pv-thumb.on .pv-thumb-paper { outline-color: var(--accent); }
-.pv-thumb.on .pv-thumb-num { background: var(--accent); color: #fff; }
+.pv-thumb.on .pv-thumb-num { background: var(--accent); color: var(--on-accent); }
 .pv-outline { list-style: none; margin: 0; padding: 8px 0 24px; }
 .pv-outline button {
   width: 100%;
@@ -1311,7 +1311,7 @@ const matchLabel = computed(() => {
   cursor: pointer;
   position: relative;
 }
-.pv-menu button:hover { background: var(--accent); color: #fff; }
+.pv-menu button:hover { background: var(--accent); color: var(--on-accent); }
 .pv-menu button.on::before { content: '✓'; position: absolute; left: 10px; font-weight: 600; }
 .pv-menu hr { border: 0; height: 0.5px; background: var(--separator); margin: 5px 8px; }
 .pv-pop-enter-active, .pv-pop-leave-active { transition: opacity 0.15s, transform 0.2s var(--ease); }

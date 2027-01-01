@@ -3,11 +3,13 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import Icon from '@ui/Icon.vue'
 import Segmented from '@ui/Segmented.vue'
 import Spinner from '@ui/Spinner.vue'
+import Welcome from '@ui/Welcome.vue'
 import Toggle from '@ui/Toggle.vue'
 import { t } from '@ui/i18n.js'
 
 import { get, send } from '../api.js'
 import { tintOf } from '../colors.js'
+import { BRANCH_NAMES } from '../paths.js'
 import { route } from '../router.js'
 
 // An app (claude.ai, ChatGPT, Gemini…) asks to connect to the brain through OAuth: the owner,
@@ -83,7 +85,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="consent">
+  <Welcome>
     <div class="box">
       <div class="logos">
         <span class="logo app"><b v-if="req">{{ req.client.name.trim().charAt(0).toUpperCase() }}</b><Icon v-else name="app" :size="30" /></span>
@@ -95,7 +97,7 @@ onMounted(async () => {
       <p v-if="error" class="callout danger">{{ error }}</p>
 
       <template v-if="req">
-        <h1 class="title-2">{{ t(`${req.client.name} wants to use your brain`, `${req.client.name} quiere usar tu cerebro`) }}</h1>
+        <h1 class="title-1">{{ t(`${req.client.name} wants to use your brain`, `${req.client.name} quiere usar tu cerebro`) }}</h1>
         <p class="subheadline secondary">{{ t('After you allow it, you’ll go back to', 'Cuando lo permitas, volverás a') }} <b>{{ req.redirect_host }}</b>.
           {{ req.existing ? t('It was connected before: these are its current permissions.', 'Ya estaba conectada: estos son sus permisos actuales.') : '' }}</p>
 
@@ -108,7 +110,7 @@ onMounted(async () => {
           <label v-for="b in branches" :key="b" class="check">
             <input type="checkbox" :checked="chosen.has(b)" @change="toggle(b)" />
             <i :style="{ background: `var(--${tintOf(b + '/x')})` }" />
-            <span class="check-name">{{ NAMES[b] ? t(...NAMES[b]) : b }}</span>
+            <span class="check-name">{{ NAMES[b] || BRANCH_NAMES[b] ? t(...(NAMES[b] || BRANCH_NAMES[b])) : b }}</span>
             <span class="mono footnote tertiary">{{ b }}/</span>
           </label>
         </div>
@@ -120,36 +122,35 @@ onMounted(async () => {
         <Segmented v-model="form.write" :options="writeOptions" />
         <p class="footnote secondary note">{{ writeHelp[form.write] }}</p>
         <div class="toggle-row"><span>{{ t('May change the brain’s rules', 'Puede cambiar las reglas del cerebro') }}</span><Toggle v-model="form.system" /></div>
-        <p v-if="form.system" class="footnote note warn">{{ t('Only for an app you fully trust: the rules tell every AI how to behave.', 'Solo para una app de total confianza: las reglas dicen a todas las IAs cómo comportarse.') }}</p>
+        <p v-if="form.system" class="footnote note warn">{{ t('Only for an app you fully trust: the rules tell every AI how to behave.', 'Solo para una app de total confianza: las reglas dicen a todas las IA cómo comportarse.') }}</p>
 
         <div class="buttons">
           <button type="button" class="btn btn-prominent" :disabled="busy" @click="decide(true)">{{ t('Allow', 'Permitir') }}</button>
-          <button type="button" class="btn btn-glass" :disabled="busy" @click="decide(false)">{{ t('Don’t allow', 'No permitir') }}</button>
+          <button type="button" class="btn btn-bordered" :disabled="busy" @click="decide(false)">{{ t('Don’t allow', 'No permitir') }}</button>
         </div>
         <p class="footnote tertiary note">{{ t('You can change or remove this any time in Brain → Connections.', 'Puedes cambiarlo o quitarlo cuando quieras en Cerebro → Conexiones.') }}</p>
       </template>
     </div>
-  </div>
+  </Welcome>
 </template>
 
 <style scoped>
-.consent { min-height: 100dvh; display: flex; justify-content: center; padding: 6vh 16px 40px; }
-.box { width: 100%; max-width: 480px; display: flex; flex-direction: column; gap: 10px; }
+.box { display: flex; flex-direction: column; gap: 10px; }
 .logos { display: flex; align-items: center; justify-content: center; gap: 14px; margin-bottom: 12px; }
 .logo { width: 64px; height: 64px; border-radius: 16px; display: grid; place-items: center; overflow: hidden; }
-.logo.app { background: var(--cell); color: var(--label-2); box-shadow: 0 0 0 0.5px var(--separator); }
+.logo.app { background: var(--fill-4); color: var(--label-2);  }
 .logo.app b { font-size: 28px; font-weight: 700; color: var(--label); }
-.logo.brain { color: #fff; background: linear-gradient(180deg, #c77dff, #8e44ec); }
+.logo.brain { color: var(--on-accent); background: var(--accent); }
 h1 { text-align: center; }
 .box > .subheadline { text-align: center; margin-bottom: 8px; }
 .label { margin: 16px 4px 2px; font-size: 13px; font-weight: 600; color: var(--label-2); }
-.list { padding: 4px 0; border-radius: 18px; background: var(--cell); }
-.check { display: grid; grid-template-columns: 22px 10px 1fr auto; gap: 10px; align-items: center; padding: 10px 16px; border-bottom: 0.5px solid var(--separator); font-size: 15px; }
+.list { padding: 4px 0; border-radius: 18px; background: var(--fill-4); }
+.check { display: grid; grid-template-columns: 22px 10px 1fr auto; gap: 10px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--separator); font-size: 15px; }
 .check:last-child { border-bottom: 0; }
 .check i { width: 9px; height: 9px; border-radius: 50%; }
 .check input { width: 18px; height: 18px; accent-color: var(--accent); }
-.extra { padding: 10px 13px; border: 0; border-radius: 12px; background: var(--cell); font: 13px/1.45 ui-monospace, "SF Mono", Menlo, monospace; color: var(--label); resize: vertical; outline: none; box-shadow: 0 0 0 0.5px var(--separator); }
-.toggle-row { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-radius: 14px; background: var(--cell); font-size: 15px; }
+.extra { padding: 10px 13px; border: 0; border-radius: 12px; background: var(--fill-4); font: 13px/1.45 var(--font-mono); color: var(--label); resize: vertical; outline: none;  }
+.toggle-row { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-radius: 14px; background: var(--fill-4); font-size: 15px; }
 .note { padding: 0 4px; display: flex; gap: 5px; align-items: center; }
 .warn { color: var(--orange); }
 .claims { color: var(--red); align-items: flex-start; margin-bottom: 8px; }

@@ -10,8 +10,3 @@ export async function loadUser() {
     session.user = await res.json()
     syncLang(session.user)
 }
-
-export async function signOut() {
-    await fetch('/auth/passkey/logout', { method: 'POST' })
-    window.location.href = '/login'
-}

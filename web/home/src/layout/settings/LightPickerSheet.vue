@@ -115,8 +115,8 @@ function clearLight() {
     border-radius: 50%;
     display: grid;
     place-items: center;
-    background: linear-gradient(180deg, #ffe066, #ffb800);
-    color: #3a2300;
+    background: light-dark(#f2b632, #f0c65a);
+    color: #2b2005;
 }
 .picked-banner.empty .picked-icon {
     background: var(--fill-3);

@@ -54,31 +54,14 @@ const uid = Math.random().toString(36).slice(2, 8)
 <style scoped>
 .file-icon { position: relative; display: inline-grid; place-items: center; flex-shrink: 0; }
 .file-icon > svg:not(.glyph) { width: 100%; height: 100%; display: block; overflow: visible; }
-.folder-back { fill: #5aa7ea; }
-.folder-front-top { stop-color: #8ccbff; }
-.folder-front-bottom { stop-color: #5fb2f6; }
-.folder-shine { fill: rgba(255, 255, 255, 0.55); }
-.glyph { position: absolute; top: 58%; left: 50%; transform: translate(-50%, -50%); color: #2f86d6; opacity: 0.85; }
-.page { fill: #fff; stroke: rgba(0, 0, 0, 0.12); stroke-width: 1.2; }
-.page-fold { fill: #e6e6eb; stroke: rgba(0, 0, 0, 0.1); stroke-width: 1; }
-.page-label { font-family: var(--font); font-size: 15px; font-weight: 700; letter-spacing: 0.3px; }
+.folder-back { fill: light-dark(#5f86cf, #3d5f9e); }
+.folder-front-top { stop-color: light-dark(#a3bff0, #7fa8e6); }
+.folder-front-bottom { stop-color: light-dark(#7ea2e2, #5580c4); }
+.folder-shine { fill: rgba(255, 255, 255, 0.4); }
+.glyph { position: absolute; top: 58%; left: 50%; transform: translate(-50%, -50%); color: light-dark(#2f559f, #1f3d73); opacity: 0.85; }
+.page { fill: light-dark(#fff, #ececef); stroke: rgba(0, 0, 0, 0.24); stroke-width: 1.4; }
+.page-fold { fill: light-dark(#e6e6eb, #c7c7cc); stroke: rgba(0, 0, 0, 0.1); stroke-width: 1; }
+.page-label { color-scheme: light; font-family: var(--font); font-size: 15px; font-weight: 700; letter-spacing: 0.3px; }
 .page-line { fill: #d1d1d6; }
-.upload {
-  width: 82%;
-  height: 82%;
-  display: grid;
-  place-items: center;
-  border-radius: 22%;
-  color: #fff;
-  background: var(--orange);
-}
-@media (prefers-color-scheme: dark) {
-  .folder-back { fill: #3f8fd6; }
-  .folder-front-top { stop-color: #6db8f5; }
-  .folder-front-bottom { stop-color: #4a9fe8; }
-  .folder-shine { fill: rgba(255, 255, 255, 0.35); }
-  .glyph { color: #1f6db5; }
-  .page { fill: #f2f2f7; stroke: rgba(255, 255, 255, 0.08); }
-  .page-fold { fill: #c7c7cc; }
-}
+.upload { width: 82%; height: 82%; display: grid; place-items: center; border-radius: 22%; color: var(--on-accent); background: var(--accent); }
 </style>

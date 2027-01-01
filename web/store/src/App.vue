@@ -1,23 +1,36 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
+import { DatabaseBackup } from 'lucide-vue-next'
 import AlertHost from '@ui/AlertHost.vue'
+import AppBar from '@ui/AppBar.vue'
 import Sheet from '@ui/Sheet.vue'
 import Spinner from '@ui/Spinner.vue'
 import Sidebar from './components/Sidebar.vue'
 import FileBrowser from './components/FileBrowser.vue'
-import MobileBottomNav from './components/MobileBottomNav.vue'
-import MobileBrowse from './components/MobileBrowse.vue'
+import SharesPanel from './components/SharesPanel.vue'
 import FileViewer from './components/FileViewer.vue'
-import ContextMenu from './components/ContextMenu.vue'
+import ContextMenu from '@ui/ContextMenu.vue'
 import TransferPanel from './components/TransferPanel.vue'
 import BackupSheet from './components/BackupSheet.vue'
-import { loadDisk, navigate, store } from './store.js'
+import { loadDisk, openAddress, store } from './store.js'
+import { transferSummary } from './transferSummary.js'
 import { syncLang, t } from '@ui/i18n.js'
 
 const ready = ref(false)
 const viewer = ref(null) // { token, info } for /store/<token>, a file opened in its own tab
 const transfersOpen = ref(false)
 const backupOpen = ref(false)
+const reveal = ref('') // a file the address points at
+const browser = ref(null)
+const summary = transferSummary()
+const menu = computed(() => [store.user?.is_admin && { label: t('Backup…', 'Copia de seguridad…'), icon: DatabaseBackup, action: () => { backupOpen.value = true } }])
+
+// Somebody else's public link opens in the browser of files, like one more folder.
+async function openShare(entry) {
+  if (!entry.share?.is_file) store.panel = 'files'
+  await nextTick()
+  browser.value?.openShareLink(entry)
+}
 
 onMounted(async () => {
   try {
@@ -46,7 +59,7 @@ onMounted(async () => {
     }
   }
 
-  navigate('external', `users/${store.user.email}`)
+  reveal.value = openAddress() || ''
   loadDisk()
   ready.value = true
 })
@@ -60,18 +73,19 @@ onMounted(async () => {
     :file-url="`/store/api/files/open/${viewer.token}`"
   />
 
-  <div v-else-if="ready" class="app">
-    <Sidebar class="desktop-only" />
-    <main class="main">
-      <MobileBrowse v-if="store.panel === 'browse'" class="phone-only" @backup="backupOpen = true" />
-      <FileBrowser v-else />
-    </main>
-    <MobileBottomNav @transfers="transfersOpen = true" />
-    <Sheet v-model:open="transfersOpen" :title="t('Transfers', 'Transferencias')">
-      <TransferPanel inline />
-    </Sheet>
+  <template v-else-if="ready">
+    <AppBar :user="store.user" active="store" wide :menu="menu" />
+    <div class="panels">
+      <Sidebar />
+      <main>
+        <FileBrowser v-show="store.panel === 'files'" ref="browser" :reveal="reveal" />
+        <SharesPanel v-if="store.panel === 'links'" @open="openShare" />
+      </main>
+    </div>
+    <button v-if="summary.count" type="button" class="transfers" @click="transfersOpen = true">{{ summary.label }}</button>
+    <Sheet v-model:open="transfersOpen" :title="t('Transfers', 'Transferencias')"><TransferPanel inline /></Sheet>
     <BackupSheet v-if="backupOpen" @close="backupOpen = false" />
-  </div>
+  </template>
 
   <div v-else class="splash"><Spinner :size="26" /></div>
 
@@ -87,15 +101,8 @@ input, textarea, [contenteditable], .mono { user-select: text; -webkit-user-sele
 </style>
 
 <style scoped>
-.app { display: flex; height: 100dvh; background: var(--bg); }
-.main { flex: 1; min-width: 0; display: flex; }
 .splash { height: 100dvh; display: grid; place-items: center; }
-.phone-only { display: none; }
-@media (max-width: 767px) {
-  .desktop-only { display: none; }
-  .phone-only { display: block; }
-}
-@media (min-width: 768px) {
-  .main :deep(.browse) { display: none; }
-}
+/* While something goes up or down, on a phone (a computer has it in the panel on the left). */
+.transfers { position: fixed; left: 50%; bottom: calc(82px + env(safe-area-inset-bottom)); z-index: 50; transform: translateX(-50%); height: 42px; padding: 0 20px; border-radius: 999px; font-size: 15px; font-weight: 600; background: var(--float); box-shadow: var(--glass-shadow); }
+@media (min-width: 768px) { .transfers { display: none; } }
 </style>

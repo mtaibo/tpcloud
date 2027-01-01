@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from '@ui/Icon.vue'
 import Logo from '@ui/Logo.vue'
+import Welcome from '@ui/Welcome.vue'
 import ListSection from '@ui/ListSection.vue'
 import ListRow from '@ui/ListRow.vue'
 import Spinner from '@ui/Spinner.vue'
@@ -44,7 +45,7 @@ const canGoBack = computed(() => !['start', 'done', 'leaving'].includes(step.val
 let conditional = null
 
 const titles = {
-  start: 'Log in',
+  start: 'Welcome',
   email: 'Sign in',
   password: 'Sign in',
   totp: 'Two-step verification',
@@ -380,12 +381,12 @@ async function handOff() {
 </script>
 
 <template>
-  <main class="login" :class="{ wide, ready }">
+  <Welcome class="login" :class="{ on: ready }" :wide="split">
     <Transition name="swap" mode="out-in">
       <div :key="split ? 'split' : 'single'" class="layout" :class="{ split }">
         <section class="column">
           <Transition name="step" mode="out-in">
-            <div :key="pane" class="pane">
+            <div :key="pane" class="step">
               <div class="top">
                 <button
                   v-if="canGoBack"
@@ -400,7 +401,7 @@ async function handOff() {
 
               <header class="hero">
                 <span v-if="pane === 'done'" class="done-mark"><Icon name="checkmark" :size="40" :weight="2.6" /></span>
-                <Logo v-else :size="76" />
+                <Logo v-else :size="56" />
                 <h1 class="title-1">{{ titles[step] }}</h1>
                 <p class="subheadline secondary">{{ subtitles }}</p>
               </header>
@@ -409,15 +410,15 @@ async function handOff() {
               <div v-if="step === 'start'" class="stack">
                 <div class="actions">
                   <button v-if="hasPasskeys" class="btn btn-prominent block" type="button" :disabled="!!busy" @click="signInWithPasskey()">
-                    <Spinner v-if="busy === 'passkey'" :size="18" style="color: #fff" />
+                    <Spinner v-if="busy === 'passkey'" :size="18" />
                     <Icon v-else name="passkey" :size="21" :weight="2" />
                     Continue with passkey
                   </button>
-                  <button class="btn btn-glass block" type="button" @click="go('email')">
+                  <button class="btn btn-bordered block" type="button" @click="go('email')">
                     <Icon name="envelope" :size="21" />
                     Continue with email
                   </button>
-                  <button v-if="!wide" class="btn btn-glass block" type="button" @click="go('qr')">
+                  <button v-if="!wide" class="btn btn-bordered block" type="button" @click="go('qr')">
                     <Icon name="qrcode" :size="21" />
                     Use another device
                   </button>
@@ -467,7 +468,7 @@ async function handOff() {
                   type="submit"
                   :disabled="step === 'email' ? !email : !password || !!busy"
                 >
-                  <Spinner v-if="busy === 'password'" :size="18" style="color: #fff" />
+                  <Spinner v-if="busy === 'password'" :size="18" />
                   <span v-else>{{ step === 'email' ? 'Continue' : 'Sign in' }}</span>
                 </button>
                 <!-- Keeps its place while hidden, so nothing moves when it shows up. -->
@@ -528,7 +529,7 @@ async function handOff() {
                   </template>
                 </ListSection>
                 <button class="btn btn-prominent block" type="button" :disabled="!!busy || step === 'leaving'" @click="leave(remember)">
-                  <Spinner v-if="busy === 'continue' || step === 'leaving'" :size="18" style="color: #fff" />
+                  <Spinner v-if="busy === 'continue' || step === 'leaving'" :size="18" />
                   <span v-else>Continue</span>
                 </button>
               </div>
@@ -551,16 +552,9 @@ async function handOff() {
       </div>
     </Transition>
 
-    <footer class="legal footnote tertiary">
-      Made by <a href="https://www.migueltaibo.com" target="_blank" rel="noopener">Miguel Taibo</a>
-    </footer>
-  </main>
+    <template #footer>Made by <a href="https://www.migueltaibo.com" target="_blank" rel="noopener">Miguel Taibo</a></template>
+  </Welcome>
 </template>
-
-<style>
-/* The login is one screen: no page scroll and no rubber-band bounce. */
-html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
-</style>
 
 <style scoped>
 .enroll-qr {
@@ -572,50 +566,28 @@ html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
   background: #fff;
 }
 .enroll-qr :deep(svg) { width: 100%; height: 100%; display: block; }
-.enroll-key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; user-select: all; }
+.enroll-key { font-family: var(--font-mono); word-break: break-all; user-select: all; }
 .center { text-align: center; }
-.login {
-  height: 100dvh;
-  /* Only a screen too short for the form scrolls, inside the page and without bouncing. */
-  overflow-y: auto;
-  overscroll-behavior: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: env(safe-area-inset-top) 20px env(safe-area-inset-bottom);
-  opacity: 0;
-  transition: opacity 0.3s;
-}
-.login.ready { opacity: 1; }
+.login { opacity: 0; transition: opacity 0.3s; }
+.login.on { opacity: 1; }
 
-.layout {
-  flex: 1;
-  width: 100%;
-  max-width: 420px;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 0;
-  padding: 12px 0 32px;
-}
-.wide .layout { align-items: center; }
-.layout.split { max-width: 920px; gap: 72px; }
+.layout { display: flex; align-items: stretch; }
+.layout.split { gap: 36px; }
 
-.column { width: 100%; max-width: 420px; display: flex; flex-direction: column; }
-.top { height: 56px; display: flex; align-items: center; }
-.wide .top { height: 44px; }
+.column { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+.top { position: absolute; top: -12px; left: -10px; z-index: 1; }
 
-.pane { display: flex; flex-direction: column; }
-.hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; margin: 8px 0 30px; }
-.hero h1 { margin-top: 12px; }
+.step { position: relative; display: flex; flex-direction: column; }
+.hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; margin: 0 0 26px; }
+.hero h1 { margin-top: 8px; }
 .hero p { max-width: 340px; overflow-wrap: anywhere; }
 .done-mark {
-  width: 76px;
-  height: 76px;
+  width: 64px;
+  height: 64px;
   display: grid;
   place-items: center;
   border-radius: 50%;
-  color: #fff;
+  color: light-dark(#fff, #10131a);
   background: var(--green);
   animation: pop 0.5s var(--spring);
 }
@@ -626,29 +598,23 @@ html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
 .actions { display: flex; flex-direction: column; gap: 12px; }
 
 .qr-side {
-  width: 380px;
+  width: 360px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 22px;
-  padding: 36px 28px 30px;
-  border-radius: 34px;
-  background: var(--cell);
+  gap: 20px;
+  padding: 28px 24px;
+  border-radius: 20px;
+  background: var(--fill-4);
 }
 
-.pane { position: relative; }
-/* Floats under the pane, so showing it never moves anything else. */
 .error {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
   display: flex;
   align-items: flex-start;
   justify-content: center;
   gap: 6px;
-  margin-top: 4px;
+  margin-top: 14px;
   color: var(--red);
   text-align: center;
 }
@@ -670,7 +636,7 @@ html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
   top: 0;
   right: 0;
   left: 20px;
-  height: 0.5px;
+  height: 1px;
   background: var(--separator);
 }
 .reserve { display: grid; grid-template-rows: 1fr; margin-top: -14px; visibility: hidden; transition: grid-template-rows 0.32s var(--ease); }
@@ -684,8 +650,7 @@ html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
   display: grid;
   place-items: center;
   border-radius: 14px;
-  background: var(--cell);
-  font-family: var(--font-rounded);
+  background: var(--fill-3);
   font-size: 28px;
   font-weight: 600;
   box-shadow: inset 0 0 0 1.5px transparent;
@@ -695,9 +660,6 @@ html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
 .code.busy .digit { opacity: 0.5; }
 .center-spinner { height: 24px; display: grid; place-items: center; }
 
-.legal { padding: 12px 0 18px; }
-.legal a { color: var(--label-2); text-decoration: none; font-weight: 500; transition: color 0.2s; }
-.legal a:hover { color: var(--accent); }
 
 /* Moving between steps: the old one fades out quickly, the new one rises in. */
 .step-enter-active { transition: opacity 0.28s var(--ease), transform 0.34s var(--ease); }

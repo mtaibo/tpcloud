@@ -15,23 +15,5 @@ defineProps({ size: { type: Number, default: 72 } })
 </template>
 
 <style scoped>
-.logo {
-  display: inline-grid;
-  place-items: center;
-  flex-shrink: 0;
-  overflow: hidden;
-  color: #000;
-  background: #fff;
-  box-shadow:
-    0 10px 30px rgba(0, 0, 0, 0.12),
-    0 1px 3px rgba(0, 0, 0, 0.08),
-    inset 0 0 0 0.5px rgba(0, 0, 0, 0.12);
-}
-@media (prefers-color-scheme: dark) {
-  .logo {
-    box-shadow:
-      0 14px 36px rgba(0, 0, 0, 0.6),
-      inset 0 0 0 0.5px rgba(255, 255, 255, 0.2);
-  }
-}
+.logo { display: inline-grid; place-items: center; flex-shrink: 0; overflow: hidden; color: light-dark(#fff, #161618); background: light-dark(#161618, #fff); }
 </style>

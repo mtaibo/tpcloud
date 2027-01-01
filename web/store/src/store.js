@@ -16,7 +16,7 @@ export const store = reactive({
   path: '',
   history: [],
   index: -1,
-  panel: 'files', // files | browse (phone only)
+  panel: 'files', // files | links
   view: stored('tpstore-view', stored('gallery-mode', '0') === '1' ? 'icons' : 'list'),
   sortKey: stored('tpstore-sort', 'name'),
   sortAsc: stored('tpstore-sort-asc', '1') === '1',
@@ -27,28 +27,58 @@ export const homePath = computed(() => (store.user ? `users/${store.user.email}`
 export const canGoBack = computed(() => store.index > 0)
 export const canGoForward = computed(() => store.index < store.history.length - 1)
 
-export function navigate(location, path) {
-  store.panel = 'files'
-  const current = store.history[store.index]
-  if (current && current.location === location && current.path === path) return
-  const history = store.history.slice(0, store.index + 1)
-  history.push({ location, path })
-  if (history.length > 50) history.shift()
-  store.history = history
-  store.index = history.length - 1
-  store.location = location
-  store.path = path
+// Every place visited is a step in the browser's history too, so its Back button goes back a folder
+// instead of leaving, and a folder has an address of its own: ?my=Trips inside your files, or
+// ?folder=shared/Trips.
+const session = Math.random().toString(36).slice(2)
+function url(s) {
+  const params = new URLSearchParams()
+  if (s.panel === 'links') params.set('view', 'links')
+  else if (s.location !== 'external') { params.set('folder', s.path); params.set('location', s.location) }
+  else if (s.path.startsWith(`${homePath.value}/`)) params.set('my', s.path.slice(homePath.value.length + 1))
+  else if (s.path !== homePath.value) params.set('folder', s.path)
+  return params.size ? `/store/?${params}` : '/store/'
 }
 
-function apply(index) {
-  const s = store.history[index]
-  store.index = index
-  store.location = s.location
-  store.path = s.path
-  store.panel = 'files'
+function visit(step, replace = false) {
+  const current = store.history[store.index]
+  if (current && current.panel === step.panel && current.location === step.location && current.path === step.path) return show(step)
+  store.history = [...store.history.slice(0, store.index + 1), step]
+  store.index = store.history.length - 1
+  show(step)
+  history[replace ? 'replaceState' : 'pushState']({ session, index: store.index }, '', url(step))
 }
-export function goBack() { if (canGoBack.value) apply(store.index - 1) }
-export function goForward() { if (canGoForward.value) apply(store.index + 1) }
+function show(step) {
+  store.panel = step.panel
+  store.location = step.location
+  store.path = step.path
+}
+
+export function navigate(location, path) { visit({ panel: 'files', location, path }, store.index < 0) }
+export function openLinks() { visit({ panel: 'links', location: store.location, path: store.path }, store.index < 0) }
+
+// What the address asks for when the page opens: a folder (and a file to point at), or the links.
+export function openAddress() {
+  const params = new URLSearchParams(window.location.search)
+  const clean = name => (params.get(name) || '').replace(/^\/+|\/+$/g, '')
+  const folder = params.has('my') ? `${homePath.value}/${clean('my')}`.replace(/\/$/, '') : clean('folder')
+  if (params.get('view') === 'links') { store.path = homePath.value; openLinks() }
+  else navigate(params.get('location') || 'external', folder || homePath.value)
+  return params.get('select')
+}
+
+window.addEventListener('popstate', e => {
+  if (e.state?.session === session && store.history[e.state.index]) {
+    store.index = e.state.index
+    show(store.history[store.index])
+    return
+  }
+  store.history = []
+  store.index = -1
+  openAddress()
+})
+export function goBack() { if (canGoBack.value) history.back() }
+export function goForward() { if (canGoForward.value) history.forward() }
 
 export function parentOf(path) {
   const parts = path.split('/').filter(Boolean)
@@ -65,7 +95,7 @@ export function rootOf(path) {
 
 export function folderTitle(path) {
   if (!path) return t('Files', 'Archivos')
-  if (path === homePath.value) return t('Home', 'Inicio')
+  if (path === homePath.value) return t('My files', 'Mis archivos')
   if (path === 'shared') return t('Shared', 'Compartido')
   return path.split('/').filter(Boolean).at(-1)
 }

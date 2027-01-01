@@ -1,4 +1,4 @@
-import { reactive, ref } from 'vue'
+import { reactive } from 'vue'
 import { api } from '@ui/api.js'
 import { syncLang } from '@ui/i18n.js'
 
@@ -16,7 +16,3 @@ export const store = reactive({
     this.profile = await api('/auth/account/profile')
   },
 })
-
-const query = window.matchMedia('(min-width: 768px)')
-export const wide = ref(query.matches)
-query.addEventListener('change', e => { wide.value = e.matches })

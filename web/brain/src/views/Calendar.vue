@@ -261,16 +261,16 @@ async function copy(text) {
 <template>
   <div class="cal">
     <header class="cal-head">
-      <h1 class="title-2">{{ t('Calendar', 'Calendario') }}</h1>
+      <h1>{{ t('Calendar', 'Calendario') }}</h1>
       <span class="week-label">{{ weekLabel }}</span>
       <div class="nav">
-        <button type="button" class="icon-btn glass" :title="t('Previous week', 'Semana anterior')" @click="shift(-1)"><Icon name="chevron-left" :size="16" :weight="2.4" /></button>
-        <button type="button" class="btn btn-glass small" @click="thisWeek">{{ t('Today', 'Hoy') }}</button>
-        <button type="button" class="icon-btn glass" :title="t('Next week', 'Semana siguiente')" @click="shift(1)"><Icon name="chevron-right" :size="16" :weight="2.4" /></button>
+        <button type="button" class="icon-btn" :title="t('Previous week', 'Semana anterior')" @click="shift(-1)"><Icon name="chevron-left" :size="16" :weight="2.4" /></button>
+        <button type="button" class="btn btn-bordered small" @click="thisWeek">{{ t('Today', 'Hoy') }}</button>
+        <button type="button" class="icon-btn" :title="t('Next week', 'Semana siguiente')" @click="shift(1)"><Icon name="chevron-right" :size="16" :weight="2.4" /></button>
       </div>
-      <button type="button" class="btn btn-glass small" :aria-label="t('Calendars', 'Calendarios')" @click="calEditing = false; managing = true"><Icon name="list" :size="16" /><span>{{ t('Calendars', 'Calendarios') }}</span></button>
-      <button type="button" class="btn btn-glass small" :aria-label="t('Subscribe', 'Suscribirse')" @click="openSubscribe"><Icon name="calendar" :size="16" /><span>{{ t('Subscribe', 'Suscribirse') }}</span></button>
-      <button type="button" class="icon-btn glass" :title="t('New event', 'Nuevo evento')" :disabled="!writable.length" @click="startNew(today, 10)"><Icon name="plus" :size="18" :weight="2.2" /></button>
+      <button type="button" class="btn btn-bordered small" :aria-label="t('Calendars', 'Calendarios')" @click="calEditing = false; managing = true"><Icon name="list" :size="16" /><span>{{ t('Calendars', 'Calendarios') }}</span></button>
+      <button type="button" class="btn btn-bordered small" :aria-label="t('Subscribe', 'Suscribirse')" @click="openSubscribe"><Icon name="calendar" :size="16" /><span>{{ t('Subscribe', 'Suscribirse') }}</span></button>
+      <button type="button" class="icon-btn" :title="t('New event', 'Nuevo evento')" :disabled="!writable.length" @click="startNew(today, 10)"><Icon name="plus" :size="18" :weight="2.2" /></button>
     </header>
     <div v-if="calendars.length" class="legend">
       <span v-for="c in calendars" :key="c.path" class="leg"><i :style="{ background: `var(--${c.color})` }" />{{ c.title }}<span class="tertiary"> · {{ c.count }}</span></span>
@@ -340,8 +340,8 @@ async function copy(text) {
           <p class="footnote tertiary">{{ t('By', 'Por') }} {{ shown.by }}</p>
         </div>
         <div v-if="!shown.virtual || calendars.find(c => c.virtual)?.writable" class="ev-actions">
-          <button type="button" class="btn btn-glass small" @click="startEdit(shown)"><Icon name="pencil" :size="15" />{{ t('Edit', 'Editar') }}</button>
-          <button type="button" class="btn btn-glass small danger" @click="removeEvent(shown)"><Icon name="trash" :size="15" />{{ t('Delete', 'Eliminar') }}</button>
+          <button type="button" class="btn btn-bordered small" @click="startEdit(shown)"><Icon name="pencil" :size="15" />{{ t('Edit', 'Editar') }}</button>
+          <button type="button" class="btn btn-bordered small danger" @click="removeEvent(shown)"><Icon name="trash" :size="15" />{{ t('Delete', 'Eliminar') }}</button>
         </div>
         <p v-else class="footnote secondary">{{ t('Turn on «Permitir cambios» in Grade to edit Grade events from here.', 'Activa «Permitir cambios» en Grade para editar eventos de Grade desde aquí.') }}</p>
       </template>
@@ -396,7 +396,7 @@ async function copy(text) {
             </button>
           </li>
         </ul>
-        <button type="button" class="btn btn-glass" @click="newCalendar"><Icon name="plus" :size="16" />{{ t('New calendar', 'Nuevo calendario') }}</button>
+        <button type="button" class="btn btn-bordered" @click="newCalendar"><Icon name="plus" :size="16" />{{ t('New calendar', 'Nuevo calendario') }}</button>
       </template>
       <template v-else>
         <label class="field"><span>{{ t('Name', 'Nombre') }}</span><input v-model="calForm.title" :placeholder="t('Routine', 'Rutina')" /></label>
@@ -431,35 +431,36 @@ async function copy(text) {
 </template>
 
 <style scoped>
-.cal { display: flex; flex-direction: column; min-height: 100dvh; padding: 18px 22px 40px; gap: 10px; }
+.cal { display: flex; flex-direction: column; padding: 20px 22px calc(22px + var(--under-nav)); gap: 10px; }
 .cal-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cal-head h1 { font-size: 30px; line-height: 1.12; font-weight: 600; letter-spacing: -0.025em; }
 .week-label { font-size: 15px; color: var(--label-2); font-weight: 500; }
 .nav { display: flex; gap: 6px; align-items: center; margin-left: auto; }
-.icon-btn { width: 34px; height: 34px; }
-.btn.small { height: 32px; padding: 0 13px; font-size: 14px; gap: 6px; }
-.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; }
+.icon-btn { width: 38px; height: 38px; border-radius: 50%; background: var(--fill-3); }
+.btn.small { min-height: 38px; height: 38px; padding: 0 13px; font-size: 14px; gap: 6px; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 14px; }
 .leg { display: inline-flex; align-items: center; gap: 6px; }
 .leg i { width: 9px; height: 9px; border-radius: 50%; }
 .centre { flex: 1; display: grid; place-items: center; }
 .empty { display: flex; flex-direction: column; gap: 10px; max-width: 420px; margin: 60px auto; text-align: center; }
 .pad { margin: 0 0 12px; }
 
-.week { display: flex; flex-direction: column; border-radius: 16px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); overflow: hidden; }
-.days-head, .allday { display: grid; grid-template-columns: 52px repeat(7, 1fr); border-bottom: 0.5px solid var(--separator); }
+.week { display: flex; flex-direction: column; flex-shrink: 0; border-radius: 16px; border: 1px solid var(--separator);  overflow: hidden; }
+.days-head, .allday { display: grid; grid-template-columns: 52px repeat(7, 1fr); border-bottom: 1px solid var(--separator); }
 .day-name { display: flex; align-items: baseline; justify-content: center; gap: 6px; padding: 9px 0; font-size: 13px; color: var(--label-2); text-transform: capitalize; }
 .day-name b { font-size: 17px; color: var(--label); font-weight: 600; }
-.day-name.today b { color: #fff; background: var(--red); border-radius: 999px; min-width: 26px; padding: 1px 7px; text-align: center; }
-.allday .gutter { display: grid; place-items: center; font-size: 10px; line-height: 1.15; text-align: center; padding: 0 4px; }
-.allday-col { display: flex; flex-direction: column; gap: 3px; padding: 4px 3px; border-left: 0.5px solid var(--separator); min-width: 0; }
-.chip-ev { text-align: left; padding: 2px 7px; border-radius: 6px; font-size: 12px; font-weight: 600; color: var(--label); background: color-mix(in srgb, var(--c) 22%, var(--cell)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chip-due { display: flex; align-items: center; gap: 4px; padding: 1px 6px; font-size: 11.5px; color: var(--label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
+.day-name.today b { color: var(--on-accent); background: var(--accent); border-radius: 999px; min-width: 28px; padding: 1px 8px; text-align: center; }
+.allday .gutter { display: grid; place-items: center; font-size: 13px; line-height: 1.15; text-align: center; padding: 0 4px; }
+.allday-col { display: flex; flex-direction: column; gap: 3px; padding: 4px 3px; border-left: 1px solid var(--separator); min-width: 0; }
+.chip-ev { text-align: left; padding: 2px 7px; border-radius: 6px; font-size: 13px; font-weight: 600; color: var(--label); background: color-mix(in srgb, var(--c) 22%, var(--cell)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip-due { display: flex; align-items: center; gap: 4px; padding: 1px 6px; font-size: 13px; color: var(--label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
 .grid { position: relative; display: grid; grid-template-columns: 52px repeat(7, 1fr); overflow: hidden; }
 .gutter { position: relative; }
-.hour { position: absolute; right: 8px; transform: translateY(-50%); font-size: 11px; color: var(--label-3); font-variant-numeric: tabular-nums; }
+.hour { position: absolute; right: 8px; transform: translateY(-50%); font-size: 13px; color: var(--label-3); font-variant-numeric: tabular-nums; }
 .hour:first-child { transform: none; }
-.col { position: relative; border-left: 0.5px solid var(--separator); }
+.col { position: relative; border-left: 1px solid var(--separator); }
 .col.today { background: color-mix(in srgb, var(--accent) 4%, transparent); }
-.line { position: absolute; left: 0; right: 0; border-top: 0.5px solid var(--separator); opacity: 0.6; pointer-events: none; }
+.line { position: absolute; left: 0; right: 0; border-top: 1px solid var(--separator); opacity: 0.6; pointer-events: none; }
 .now { position: absolute; left: 0; right: 0; border-top: 2px solid var(--red); z-index: 2; pointer-events: none; }
 .now::before { content: ''; position: absolute; left: -4px; top: -5px; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
 .ev { position: absolute; display: flex; flex-direction: column; gap: 1px; padding: 3px 6px; border-radius: 7px; text-align: left; overflow: hidden;
@@ -467,15 +468,15 @@ async function copy(text) {
 .ev:hover { background: color-mix(in srgb, var(--c) 30%, var(--cell)); }
 .ev[style*="z-index: 2"], .ev[style*="z-index: 3"] { box-shadow: 0 0 0 1.5px var(--cell); }
 .ev.clash { outline: 1.5px solid var(--red); outline-offset: -1.5px; }
-.ev-title { font-size: 12px; font-weight: 600; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; }
-.ev-time { font-size: 11px; color: var(--label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ev-title { font-size: 13px; font-weight: 600; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; }
+.ev-time { font-size: 13px; color: var(--label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ev.short { flex-direction: row; gap: 6px; align-items: center; padding-top: 1px; }
 .ev.short .ev-title { white-space: nowrap; flex: 0 1 auto; min-width: 0; }
 .ev.short .ev-time { flex: 1 1 0; min-width: 0; }
 
 .agenda { display: none; flex-direction: column; gap: 16px; }
 .ag-day h2 { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
-.ag-day.today h2 { color: var(--red); }
+.ag-day.today h2 { color: var(--accent); }
 .ag-ev { display: flex; gap: 10px; width: 100%; padding: 9px 12px; margin-bottom: 5px; border-radius: 12px; text-align: left; color: var(--label);
   background: color-mix(in srgb, var(--c) 14%, var(--cell)); border-left: 3px solid var(--c); }
 .ag-ev.clash { box-shadow: inset 0 0 0 1.5px var(--red); }
@@ -491,17 +492,17 @@ async function copy(text) {
 .danger { color: var(--red); }
 .field { display: flex; flex-direction: column; gap: 7px; margin: 0 0 14px; }
 .field > span { font-size: 13px; font-weight: 600; color: var(--label-2); padding: 0 4px; }
-.field input, .field textarea, .field select { width: 100%; padding: 10px 13px; border: 0; border-radius: 12px; background: var(--cell); font: inherit; font-size: 15px; color: var(--label); outline: none; box-shadow: 0 0 0 0.5px var(--separator); }
+.field input, .field textarea, .field select { width: 100%; padding: 10px 13px; border: 0; border-radius: 12px; background: var(--cell); font: inherit; font-size: 15px; color: var(--label); outline: none;  }
 .row-toggle { flex-direction: row; align-items: center; justify-content: space-between; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .days { display: flex; gap: 6px; }
 .days button { width: 36px; height: 36px; border-radius: 50%; background: var(--fill-3); font-weight: 600; color: var(--label); }
-.days button.on { background: var(--accent); color: #fff; }
+.days button.on { background: var(--accent); color: var(--on-accent); }
 .newfeed { display: flex; flex-direction: column; gap: 10px; }
-.code { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 12px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); }
-.code pre { flex: 1; min-width: 0; overflow-x: auto; font: 12px ui-monospace, "SF Mono", Menlo, monospace; }
-.cal-list { list-style: none; margin: 0 0 14px; padding: 0; border-radius: 14px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); overflow: hidden; }
-.cal-list li + li { border-top: 0.5px solid var(--separator); }
+.code { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 12px; background: var(--cell);  }
+.code pre { flex: 1; min-width: 0; overflow-x: auto; font: 12px var(--font-mono); }
+.cal-list { list-style: none; margin: 0 0 14px; padding: 0; border-radius: 14px; background: var(--cell);  overflow: hidden; }
+.cal-list li + li { border-top: 1px solid var(--separator); }
 .cal-list button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 14px; text-align: left; color: var(--label); }
 .cal-list button:disabled { opacity: 0.6; }
 .cal-list i { width: 12px; height: 12px; border-radius: 50%; flex: none; }
@@ -515,24 +516,24 @@ async function copy(text) {
 .block { display: block; margin-top: 2px; font-weight: 400; }
 
 @media (max-width: 820px) {
-  .cal { padding: 0 16px calc(100px + env(safe-area-inset-bottom)); }
+  .cal { padding: 0 16px var(--under-nav); }
   /* The title and the week stay on top while the agenda scrolls. */
   .cal-head {
     position: sticky; top: 0; z-index: 4;
     display: grid; grid-template-columns: 1fr auto auto auto; gap: 10px 8px;
-    margin: 0 -16px; padding: calc(16px + env(safe-area-inset-top)) 16px 10px;
-    background: color-mix(in srgb, var(--bg) 86%, transparent);
-    -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+    margin: 0 -16px; padding: 10px 16px;
+    background: var(--bg);
   }
-  .cal-head h1 { order: 1; font-size: 28px; line-height: 36px; }
+  .cal-head h1 { order: 1; align-self: center; font-size: 26px; }
   .cal-head > .btn { order: 1; width: 38px; height: 38px; min-height: 0; padding: 0; }
   .cal-head > .btn span { display: none; }
   .cal-head > .icon-btn { order: 1; width: 38px; height: 38px; }
-  .week-label { order: 2; align-self: center; }
+  .cal-head h1 { font-size: 30px; line-height: 1.12; font-weight: 600; letter-spacing: -0.025em; }
+.week-label { order: 2; align-self: center; }
   .nav { order: 2; grid-column: 2 / -1; justify-self: end; }
   .legend { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; margin: 0 -16px; padding: 2px 16px; scrollbar-width: none; }
   .legend::-webkit-scrollbar { display: none; }
-  .ag-day { scroll-margin-top: calc(118px + env(safe-area-inset-top)); }
+  .ag-day { scroll-margin-top: 112px; }
   .ag-ev { padding: 11px 12px; }
   .days { justify-content: space-between; }
   .days button { width: 40px; height: 40px; }

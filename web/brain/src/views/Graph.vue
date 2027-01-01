@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
-import { ROOT_NOTE, folderNote } from '../paths.js'
+import { BRANCH_NAMES, ROOT_NOTE, folderNote } from '../paths.js'
 import Icon from '@ui/Icon.vue'
 import Spinner from '@ui/Spinner.vue'
 import Toggle from '@ui/Toggle.vue'
@@ -85,10 +85,6 @@ const S = () => STYLES[styleId.value]
 
 // Names people read: the note's `label`, else its title tidied up; folders by their own note's label
 // or title; the top branches by what they are.
-const BRANCH_NAMES = {
-  manual: ['Manual', 'Manual'], inbox: ['Inbox', 'Bandeja'], tasks: ['Tasks', 'Tareas'], me: ['Me', 'Yo'], projects: ['Projects', 'Proyectos'],
-  udc: ['University', 'Universidad'], topics: ['Topics', 'Temas'], monitors: ['Watching', 'Vigilando'], journal: ['Journal', 'Diario'], sources: ['Sources', 'Fuentes'],
-}
 const cap = s => s ? s[0].toLocaleUpperCase() + s.slice(1) : s
 const human = seg => cap(seg.replace(/^_+/, '').replace(/[-_]+/g, ' ').trim())
 function pretty(title) {
@@ -310,7 +306,7 @@ function sync(animate = true) {
   const want = new Map()
   const rootNote = byId.value.get(ROOT_NOTE)
   const root = rootId()
-  const rc = focus.value ? col(root) : palette.purple
+  const rc = focus.value ? col(root) : palette.blue
   const rootLabel = !focus.value ? t('Brain', 'Cerebro')
     : focus.value.kind === 'folder' ? folderName(root.slice(0, -1)) : noteName(byId.value.get(root) || { title: root })
   const st = S()
@@ -745,7 +741,7 @@ function edgeReducer(edge, attrs) {
   }
   const [a, b] = graph.extremities(edge)
   if (a !== focus && b !== focus) return { ...attrs, hidden: true }
-  return { ...attrs, color: attrs.kind === 'link' ? palette.purple : rgba(palette.label, 0.5), size: Math.max(1.4, attrs.size), zIndex: 2 }
+  return { ...attrs, color: attrs.kind === 'link' ? palette.blue : rgba(palette.label, 0.5), size: Math.max(1.4, attrs.size), zIndex: 2 }
 }
 
 function placeTip(x, y) {
@@ -1016,7 +1012,7 @@ onBeforeUnmount(() => {
     </div>
 
     <button v-if="hint && !loading" type="button" class="hint glass" @click="dismissHint">
-      {{ t('Drag to turn · click a folder to open it · double-click to enter', 'Arrastra para girar · clic en una carpeta para abrirla · doble clic para entrar') }}
+      {{ t('Drag to turn it, click a folder to open it', 'Arrastra para girarlo, toca una carpeta para abrirla') }}
       <Icon name="xmark" :size="12" :weight="2.6" />
     </button>
 
@@ -1044,7 +1040,7 @@ onBeforeUnmount(() => {
         <p class="p-body">{{ (preview.meta?.summary || preview.body || '').replace(/[#*`>|]/g, '').slice(0, 320) }}</p>
         <div class="p-actions">
           <button type="button" class="btn btn-prominent small" @click="openNote(preview.path)">{{ t('Read', 'Leer') }}</button>
-          <button v-if="preview.links?.length || preview.backlinks?.length" type="button" class="btn btn-glass small" @click="enter(preview.path)">{{ t('See its links', 'Ver sus enlaces') }}</button>
+          <button v-if="preview.links?.length || preview.backlinks?.length" type="button" class="btn btn-bordered small" @click="enter(preview.path)">{{ t('See its links', 'Ver sus enlaces') }}</button>
         </div>
         <div v-if="preview.links?.length" class="chips"><span class="c-label">{{ t('Links to', 'Enlaza con') }}</span>
           <button v-for="l in preview.links.slice(0, 8)" :key="l.path" type="button" class="chip-s" @click="focusNote(l.path)">{{ l.title }}</button></div>
@@ -1056,22 +1052,20 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.graph-view { position: relative; height: 100%; min-height: 100dvh; overflow: hidden; background: var(--bg); }
+.screen.graph-view { position: relative; overflow: hidden; }
 .canvas { position: absolute; inset: 0; }
 .style-crystal .canvas {
-  background-color: var(--bg);
   background-image: radial-gradient(circle, color-mix(in srgb, var(--label) 9%, transparent) 1px, transparent 1.2px);
   background-size: 26px 26px;
 }
 .style-neurons .canvas {
   background:
-    radial-gradient(ellipse 60% 55% at 50% 50%, color-mix(in srgb, var(--purple) 9%, transparent), transparent 75%),
-    radial-gradient(ellipse 120% 100% at 50% 50%, transparent 55%, color-mix(in srgb, var(--label) 7%, transparent)),
-    var(--bg);
+    radial-gradient(ellipse 60% 55% at 50% 50%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 75%),
+    radial-gradient(ellipse 120% 100% at 50% 50%, transparent 55%, color-mix(in srgb, var(--label) 5%, transparent));
 }
 .canvas.turning { cursor: grabbing !important; }
 /* No backdrop blur over the map: it redraws every frame (measured: the main cost of moving it). */
-.graph-view .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: color-mix(in srgb, var(--bg-elevated) 92%, transparent); box-shadow: 0 0 0 0.5px var(--separator), 0 4px 16px rgba(0, 0, 0, 0.08); }
+.graph-view .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--float); box-shadow: 0 0 0 1px var(--rim); }
 .muted { color: var(--label-3); }
 
 .top { position: absolute; top: 14px; left: 16px; right: 16px; z-index: 5; display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: start; pointer-events: none; }
@@ -1097,7 +1091,7 @@ onBeforeUnmount(() => {
 .round { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; color: var(--label); }
 .menu-wrap { position: relative; }
 .menu { position: absolute; top: 48px; right: 0; width: 260px; padding: 6px; border-radius: 16px; display: flex; flex-direction: column; }
-.menu hr { border: 0; border-top: 0.5px solid var(--separator); margin: 4px 8px; }
+.menu hr { border: 0; border-top: 1px solid var(--separator); margin: 4px 8px; }
 .m-row { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 10px; border-radius: 10px; font-size: 14px; color: var(--label); text-align: left; }
 .m-row span { flex: 1; }
 button.m-row:hover { background: var(--fill-3); }
@@ -1109,12 +1103,12 @@ button.m-row:hover { background: var(--fill-3); }
 .legend b { font-weight: 500; color: var(--label-3); font-variant-numeric: tabular-nums; }
 .zoom { position: absolute; right: 16px; bottom: 16px; z-index: 5; display: flex; flex-direction: column; border-radius: 16px; overflow: hidden; }
 .zoom button { width: 40px; height: 38px; font-size: 20px; font-weight: 500; color: var(--label); }
-.zoom button + button { border-top: 0.5px solid var(--separator); }
+.zoom button + button { border-top: 1px solid var(--separator); }
 .zoom button:hover { background: var(--fill-3); }
 .hint { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 16px; font-size: 13px; color: var(--label-2); white-space: nowrap; }
 .centre { position: absolute; inset: 0; display: grid; place-items: center; }
 .tip { position: absolute; z-index: 8; max-width: 280px; padding: 9px 12px; border-radius: 12px; pointer-events: none; }
-.tip-title { font-size: 13.5px; font-weight: 600; color: var(--label); }
+.tip-title { font-size: 14px; font-weight: 600; color: var(--label); }
 .tip-text { margin-top: 2px; font-size: 12.5px; color: var(--label-2); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 
 .preview { position: absolute; top: 66px; right: 16px; z-index: 6; width: min(360px, calc(100% - 32px)); max-height: calc(100% - 130px); overflow: auto; padding: 18px 20px; border-radius: 22px; display: flex; flex-direction: column; gap: 10px; }
@@ -1137,11 +1131,11 @@ button.m-row:hover { background: var(--fill-3); }
   .search { grid-column: 1 / -1; grid-row: 2; width: 100%; }
 }
 @media (max-width: 767px) {
-  .top { top: calc(14px + env(safe-area-inset-top)); }
-  .legend { bottom: calc(82px + env(safe-area-inset-bottom)); scrollbar-width: none; flex-wrap: nowrap; overflow-x: auto; right: 16px; }
+  .top { top: 8px; }
+  .legend { bottom: var(--under-nav); scrollbar-width: none; flex-wrap: nowrap; overflow-x: auto; right: 16px; }
   .zoom { display: none; }
   .hint { display: none; }
   .crumbs { max-width: calc(100vw - 200px); }
-  .preview { top: auto; bottom: calc(82px + env(safe-area-inset-bottom)); max-height: 55dvh; }
+  .preview { top: auto; bottom: var(--under-nav); max-height: 55dvh; }
 }
 </style>

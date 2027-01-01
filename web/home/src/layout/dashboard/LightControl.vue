@@ -149,7 +149,6 @@ function openSwitch(switchId) {
                 :aria-label="isOn ? t('Turn off', 'Apagar') : t('Turn on', 'Encender')"
                 @click="toggleLight"
             >
-                <span class="pill-glow" aria-hidden="true" />
                 <span class="pill-thumb">
                     <Lightbulb :size="28" :stroke-width="2" />
                 </span>
@@ -247,19 +246,8 @@ function openSwitch(switchId) {
 .pill-switch:active:not(.disabled) { transform: scale(0.96); }
 .pill-switch.disabled { opacity: 0.45; cursor: default; }
 .pill-switch.on {
-    background: linear-gradient(180deg, #ffe066, #ffb300);
-    box-shadow: 0 12px 32px color-mix(in srgb, var(--yellow) 45%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    background: light-dark(#f2b632, #f0c65a);
 }
-.pill-glow {
-    position: absolute;
-    inset: 0;
-    background: radial-gradient(circle at 50% 25%, rgba(255, 255, 255, 0.5), transparent 65%);
-    opacity: 0;
-    transition: opacity 0.35s;
-    pointer-events: none;
-}
-.pill-switch.on .pill-glow { opacity: 1; }
-
 .pill-thumb {
     position: relative;
     z-index: 1;
@@ -268,29 +256,27 @@ function openSwitch(switchId) {
     border-radius: 50%;
     display: grid;
     place-items: center;
-    background: var(--cell);
+    background: var(--fill-2);
     color: var(--label-2);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
     transform: translateY(96px);
     transition: transform 0.42s var(--spring), background 0.3s, color 0.3s;
 }
 .pill-switch.on .pill-thumb {
     transform: translateY(0);
     background: #fff;
-    color: #e68a00;
+    color: #7a5600;
 }
 
 .pill-label {
     position: relative;
     z-index: 1;
-    font-size: 13px;
-    font-weight: 700;
-    letter-spacing: -0.1px;
+    font-size: 15px;
+    font-weight: 600;
     color: var(--label-2);
     transition: color 0.25s, transform 0.35s var(--ease);
 }
 .pill-switch.off .pill-label { transform: translateY(-136px); }
-.pill-switch.on .pill-label { color: #3a2300; }
+.pill-switch.on .pill-label { color: #2b2005; }
 
 .side-actions { display: flex; flex-direction: column; gap: 14px; }
 .round {
@@ -306,8 +292,8 @@ function openSwitch(switchId) {
 .round:hover:not(:disabled) { background: var(--fill-2); }
 .round:active:not(:disabled) { transform: scale(0.92); }
 .round:disabled { opacity: 0.35; cursor: default; }
-.round.lit { background: color-mix(in srgb, var(--yellow) 26%, var(--cell)); color: #c77c00; }
-.round.lock.on { background: var(--orange); color: #fff; opacity: 1; }
+.round.lit { background: color-mix(in srgb, var(--yellow) 26%, transparent); }
+.round.lock.on { background: var(--accent); color: var(--on-accent); opacity: 1; }
 
 .detail-sec { width: 100%; margin-bottom: 0; }
 .seg-row { padding: 10px 14px; }
@@ -322,6 +308,5 @@ function openSwitch(switchId) {
 }
 .sw-dot.on {
     background: var(--green);
-    box-shadow: 0 0 8px var(--green);
 }
 </style>

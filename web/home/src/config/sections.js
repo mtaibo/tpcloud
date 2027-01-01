@@ -9,9 +9,9 @@ import Devices         from '@/layout/settings/Devices.vue'
 import FirmwareManager from '@/layout/settings/FirmwareManager.vue'
 import { t } from '@ui/i18n.js'
 
-// What the sidebar (and the phone's tab bar) can open.
+// What the side panel can open.
 export const homeSections = [
-    { id: 'blueprint', get name() { return t('Map', 'Plano') },     icon: markRaw(Map),       component: markRaw(Blueprint) },
+    { id: 'blueprint', get name() { return t('The house', 'La casa') }, icon: markRaw(Map),       component: markRaw(Blueprint) },
     { id: 'blinds',    get name() { return t('Blinds', 'Persianas') }, icon: markRaw(Blinds), component: markRaw(BlindsSection) },
     { id: 'lights',    get name() { return t('Lights', 'Luces') },  icon: markRaw(Lightbulb), component: markRaw(LightsSection) },
     { id: 'scenes',    get name() { return t('Scenes', 'Escenas') }, icon: markRaw(Sparkles), component: markRaw(ScenesSection) },

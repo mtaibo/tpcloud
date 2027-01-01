@@ -72,6 +72,6 @@ const changed = computed(() => selected.value !== (props.entry.icon_name || null
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: 4px; padding: 8px; }
 .cell { aspect-ratio: 1; display: grid; place-items: center; border-radius: 12px; color: var(--label-2); transition: background 0.15s, color 0.15s; }
 .cell:hover { background: var(--fill-3); color: var(--label); }
-.cell.on { background: var(--accent); color: #fff; }
+.cell.on { background: var(--accent); color: var(--on-accent); }
 .none { text-align: center; padding: 20px; }
 </style>

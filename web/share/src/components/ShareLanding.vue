@@ -37,14 +37,13 @@ onMounted(async () => {
 <template>
   <main class="landing">
     <header class="head">
-      <FileIcon :entry="{ type: 'share-link', name: '' }" :size="84" />
-      <h1 class="large-title">Shared</h1>
-      <p class="subheadline secondary">Folders and files open to anyone with the link.</p>
+      <h1>Shared</h1>
+      <p>Folders and files anyone can open.</p>
     </header>
 
     <div v-if="loading" class="state"><Spinner :size="24" /></div>
     <p v-else-if="!shares.length" class="state subheadline secondary">Nothing is shared publicly yet.</p>
-    <div v-else class="card">
+    <div v-else class="pane list">
       <a v-for="share in shares" :key="share.token" :href="`/share/${share.token}`" class="row share-row">
         <img v-if="thumbnailUrl(share)" :src="thumbnailUrl(share)" alt="" class="thumb" loading="lazy" @error="thumbFailed(share)" />
         <FileIcon v-else :entry="iconEntry(share)" :size="40" />
@@ -59,11 +58,16 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.landing { max-width: 900px; margin: 0 auto; padding: calc(48px + env(safe-area-inset-top)) 20px 48px; }
-.head { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; margin-bottom: 34px; }
+.landing { max-width: 720px; margin: 0 auto; padding: calc(64px + env(safe-area-inset-top)) 20px 48px; }
+.head { margin-bottom: 26px; }
+.head h1 { font-size: clamp(36px, 6vw, 48px); line-height: 1.05; font-weight: 600; letter-spacing: -0.03em; }
+.head p { margin-top: 8px; color: var(--label-2); }
 .state { text-align: center; padding: 40px; display: grid; place-items: center; }
-.card { max-width: 680px; margin: 0 auto; }
-.share-row { --inset: 74px; padding-top: 10px; padding-bottom: 10px; color: inherit; }
+.list { padding: 6px; }
+.share-row { display: flex; align-items: center; gap: 14px; padding: 9px 12px; border-radius: 16px; }
+.share-row::after, .share-row::before { display: none; }
+.share-row:hover { background: var(--fill-4); }
+.row-body { flex: 1; min-width: 0; }
 .lock { display: inline-flex; align-items: center; gap: 4px; }
 .thumb { width: 40px; height: 40px; flex-shrink: 0; object-fit: cover; border-radius: 8px; background: var(--fill-3); }
 .chev { flex-shrink: 0; color: var(--label-3); }

@@ -15,3 +15,9 @@ export function isFolderNote(path = '') {
   const folder = path.slice(0, i)
   return path.slice(i + 1) === `${folder.split('/').pop()}.md`
 }
+
+// The top branches, by what they are.
+export const BRANCH_NAMES = {
+  manual: ['Manual', 'Manual'], inbox: ['Inbox', 'Bandeja'], tasks: ['Tasks', 'Tareas'], me: ['Me', 'Yo'], projects: ['Projects', 'Proyectos'],
+  udc: ['University', 'Universidad'], topics: ['Topics', 'Temas'], monitors: ['Watching', 'Vigilando'], journal: ['Journal', 'Diario'], sources: ['Sources', 'Fuentes'],
+}

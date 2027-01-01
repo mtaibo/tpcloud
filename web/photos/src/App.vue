@@ -1,24 +1,36 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { Camera, ChevronRight, Folder, Images, MoreHorizontal, Plus, Smartphone } from 'lucide-vue-next'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { Camera, ChevronRight, EyeOff, Images, MoreHorizontal, Plus, Smartphone } from 'lucide-vue-next'
 import AlertHost from '@ui/AlertHost.vue'
+import AppBar from '@ui/AppBar.vue'
 import AppSidebar from '@ui/AppSidebar.vue'
 import Spinner from '@ui/Spinner.vue'
-import ContextMenu from './components/ContextMenu.vue'
+import ContextMenu from '@ui/ContextMenu.vue'
 import Gallery from './components/Gallery.vue'
 import { syncLang, t } from '@ui/i18n.js'
-import { openMenu } from './menu.js'
+import { openMenu } from '@ui/menu.js'
 import { formatSize } from './utils/formatSize.js'
 import { albumIcon, albumMenuItems, albumName, createAlbum } from './albums.js'
 
 // The gallery as a section of its own, next to the store it keeps its photos in (and that
 // serves its API): the photos backed up from the iPhone, and in time albums too.
 const user = ref(null)
-const section = ref('all') // all | camera | screenshots | album:<id>
+const section = ref(readAddress()) // all | camera | screenshots | album:<id>
 const albums = ref([])
 const disk = ref(null)
 const libraryVersion = ref(0) // bumped when the library's photos may have changed (an album keeping them out)
 const hiddenOpen = ref(readHiddenOpen())
+
+// What's open has an address (?in=camera), and the browser's Back goes to what was open before.
+function readAddress() {
+  const asked = new URLSearchParams(window.location.search).get('in') || ''
+  return /^(camera|screenshots|album:\d+)$/.test(asked) ? asked : 'all'
+}
+const onBack = () => { section.value = readAddress() }
+watch(section, now => {
+  if (now !== readAddress()) history.pushState(null, '', now === 'all' ? '/photos/' : `/photos/?in=${now}`)
+})
+onUnmounted(() => window.removeEventListener('popstate', onBack))
 
 // Favoritos and your own albums, then the hidden ones in their own folding section, as in the app.
 const visibleAlbums = computed(() => albums.value.filter(a => !a.hidden))
@@ -45,6 +57,11 @@ function albumMenu(a, e) {
   if (items.length) openMenu(e.currentTarget instanceof Element && e.type === 'click' ? e.currentTarget : e, items, a.name)
 }
 
+// On a phone the hidden ones are one chip, with a menu.
+function hiddenMenu(e) {
+  openMenu(e.currentTarget, hiddenAlbums.value.map(a => ({ label: albumName(a), icon: albumIcon(a), checked: section.value === `album:${a.id}`, action: () => { section.value = `album:${a.id}` } })), t('Hidden', 'Ocultos'))
+}
+
 async function newAlbum() {
   const a = await createAlbum()
   if (!a) return
@@ -60,6 +77,7 @@ const sections = computed(() => [
 ])
 
 onMounted(async () => {
+  window.addEventListener('popstate', onBack)
   try {
     const res = await fetch('/auth/passkey/me')
     if (!res.ok) throw new Error()
@@ -81,11 +99,6 @@ async function loadDisk() {
   } catch { /* the meter just stays hidden */ }
 }
 
-async function logout() {
-  await fetch('/auth/passkey/logout', { method: 'POST' })
-  window.location.href = '/login'
-}
-
 // Favoritos and, later, albums of your own, each with how many photos it holds.
 async function loadAlbums() {
   try {
@@ -96,85 +109,78 @@ async function loadAlbums() {
 </script>
 
 <template>
-  <div v-if="user" class="app">
-    <AppSidebar
-      :title="t('Photos', 'Galería')"
-      brand-gradient="linear-gradient(180deg, #ff5f8f, #ff2d55)"
-      :user="user"
-      :on-sign-out="logout"
-    >
-      <template #brand-icon><Images :size="15" :stroke-width="2.4" /></template>
-
-      <a href="/store/" class="sb-item">
-        <Folder :size="18" :stroke-width="1.9" class="sb-icon" />
-        <span class="sb-label">{{ t('Files', 'Archivos') }}</span>
-      </a>
-
-      <div class="sb-group"><span>{{ t('Photos', 'Fotos') }}</span></div>
-      <button
-        v-for="s in sections"
-        :key="s.value"
-        type="button"
-        class="sb-item"
-        :class="{ active: section === s.value }"
-        @click="section = s.value"
-      >
-        <component :is="s.icon" :size="18" :stroke-width="1.9" class="sb-icon" />
-        <span class="sb-label">{{ s.label }}</span>
-      </button>
-
-      <div class="sb-group">
-        <span>{{ t('Albums', 'Álbumes') }}</span>
-        <button type="button" class="head-btn" :title="t('New album', 'Nuevo álbum')" @click="newAlbum"><Plus :size="14" :stroke-width="2.4" /></button>
-      </div>
-      <div v-for="a in visibleAlbums" :key="a.id" class="item-wrap" :class="{ 'has-more': a.kind !== 'favorites' }">
+  <template v-if="user">
+    <AppBar :user="user" active="photos" wide />
+    <div class="panels">
+      <AppSidebar>
         <button
+          v-for="s in sections"
+          :key="s.value"
           type="button"
           class="sb-item"
-          :class="{ active: section === `album:${a.id}` }"
-          @click="section = `album:${a.id}`"
-          @contextmenu.prevent="albumMenu(a, $event)"
+          :class="{ active: section === s.value }"
+          @click="section = s.value"
         >
-          <component :is="albumIcon(a)" :size="18" :stroke-width="1.9" class="sb-icon" />
-          <span class="sb-label">{{ albumName(a) }}</span>
-          <span class="sb-count">{{ a.count }}</span>
+          <component :is="s.icon" :size="18" :stroke-width="1.9" class="sb-icon" />
+          <span class="sb-label">{{ s.label }}</span>
         </button>
-        <button v-if="a.kind !== 'favorites'" type="button" class="more" :title="t('Album options', 'Opciones del álbum')" @click.stop="albumMenu(a, $event)"><MoreHorizontal :size="15" :stroke-width="2.2" /></button>
-      </div>
 
-      <template v-if="hiddenAlbums.length">
-        <div class="sb-group fold" @click="toggleHidden">
-          <span>{{ t('Hidden', 'Ocultos') }}</span>
-          <ChevronRight :size="13" :stroke-width="2.6" class="head-chevron" :class="{ open: hiddenOpen }" />
+        <div class="sb-group">
+          <span>{{ t('Albums', 'Álbumes') }}</span>
+          <button type="button" class="head-btn" :title="t('New album', 'Nuevo álbum')" @click="newAlbum"><Plus :size="16" :stroke-width="2.2" /></button>
         </div>
-        <template v-if="hiddenOpen">
-          <div v-for="a in hiddenAlbums" :key="a.id" class="item-wrap has-more">
-            <button
-              type="button"
-              class="sb-item"
-              :class="{ active: section === `album:${a.id}` }"
-              @click="section = `album:${a.id}`"
-              @contextmenu.prevent="albumMenu(a, $event)"
-            >
-              <component :is="albumIcon(a)" :size="18" :stroke-width="1.9" class="sb-icon" />
-              <span class="sb-label">{{ albumName(a) }}</span>
-              <span class="sb-count">{{ a.count }}</span>
-            </button>
-            <button type="button" class="more" :title="t('Album options', 'Opciones del álbum')" @click.stop="albumMenu(a, $event)"><MoreHorizontal :size="15" :stroke-width="2.2" /></button>
+        <div v-for="a in visibleAlbums" :key="a.id" class="item-wrap" :class="{ 'has-more': a.kind !== 'favorites' }">
+          <button
+            type="button"
+            class="sb-item"
+            :class="{ active: section === `album:${a.id}` }"
+            @click="section = `album:${a.id}`"
+            @contextmenu.prevent="albumMenu(a, $event)"
+          >
+            <component :is="albumIcon(a)" :size="18" :stroke-width="1.9" class="sb-icon" />
+            <span class="sb-label">{{ albumName(a) }}</span>
+            <span class="sb-count">{{ a.count }}</span>
+          </button>
+          <button v-if="a.kind !== 'favorites'" type="button" class="more" :title="t('Album options', 'Opciones del álbum')" @click.stop="albumMenu(a, $event)"><MoreHorizontal :size="15" :stroke-width="2.2" /></button>
+        </div>
+
+        <template v-if="hiddenAlbums.length">
+          <div class="sb-group fold" role="button" tabindex="0" :aria-expanded="hiddenOpen" @click="toggleHidden" @keydown.enter="toggleHidden">
+            <span>{{ t('Hidden', 'Ocultos') }}</span>
+            <ChevronRight :size="13" :stroke-width="2.6" class="head-chevron" :class="{ open: hiddenOpen }" />
+          </div>
+          <template v-if="hiddenOpen">
+            <div v-for="a in hiddenAlbums" :key="a.id" class="item-wrap has-more side-only">
+              <button
+                type="button"
+                class="sb-item"
+                :class="{ active: section === `album:${a.id}` }"
+                @click="section = `album:${a.id}`"
+                @contextmenu.prevent="albumMenu(a, $event)"
+              >
+                <component :is="albumIcon(a)" :size="18" :stroke-width="1.9" class="sb-icon" />
+                <span class="sb-label">{{ albumName(a) }}</span>
+                <span class="sb-count">{{ a.count }}</span>
+              </button>
+              <button type="button" class="more" :title="t('Album options', 'Opciones del álbum')" @click.stop="albumMenu(a, $event)"><MoreHorizontal :size="15" :stroke-width="2.2" /></button>
+            </div>
+          </template>
+        </template>
+
+        <button v-if="hiddenAlbums.length" type="button" class="sb-item chip" :class="{ active: hiddenAlbums.some(a => section === `album:${a.id}`) }" @click="hiddenMenu"><EyeOff :size="18" :stroke-width="1.9" class="sb-icon" />{{ t('Hidden', 'Ocultos') }}</button>
+        <button type="button" class="sb-item chip" @click="newAlbum"><Plus :size="18" :stroke-width="1.9" class="sb-icon" />{{ t('New album', 'Nuevo álbum') }}</button>
+
+        <template #footer>
+          <div v-if="disk" class="sb-storage">
+            <div class="sb-meter"><i :style="{ width: `${usedPct}%` }" :class="{ full: usedPct > 90 }" /></div>
+            <p>{{ t(`${formatSize(disk.free)} free`, `Quedan ${formatSize(disk.free)} libres`) }}</p>
           </div>
         </template>
-      </template>
+      </AppSidebar>
 
-      <template #footer>
-        <div v-if="disk" class="sb-storage">
-          <div class="sb-meter"><i :style="{ width: `${usedPct}%` }" :class="{ full: usedPct > 90 }" /></div>
-          <p>{{ t(`${formatSize(disk.free)} available of ${formatSize(disk.used + disk.free)}`, `${formatSize(disk.free)} disponibles de ${formatSize(disk.used + disk.free)}`) }}</p>
-        </div>
-      </template>
-    </AppSidebar>
-
-    <main class="main"><Gallery v-model:section="section" :albums="albums" :library-version="libraryVersion" @albums-changed="onAlbumsChanged" /></main>
-  </div>
+      <main><Gallery v-model:section="section" :albums="albums" :library-version="libraryVersion" @albums-changed="onAlbumsChanged" /></main>
+    </div>
+  </template>
   <div v-else class="splash"><Spinner :size="26" /></div>
 
   <ContextMenu />
@@ -188,18 +194,20 @@ body { overflow: hidden; }
 </style>
 
 <style scoped>
-.app { display: flex; height: 100dvh; background: var(--bg); }
-.main { flex: 1; min-width: 0; display: flex; }
 .splash { height: 100dvh; display: grid; place-items: center; }
-
-.head-btn { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; color: var(--label-2); }
+.head-btn { width: 26px; height: 26px; margin: -4px -6px -4px 0; display: grid; place-items: center; border-radius: 50%; color: var(--label-2); }
 .head-btn:hover { background: var(--fill-3); color: var(--label); }
+.fold { cursor: pointer; }
 .head-chevron { color: var(--label-3); transition: transform 0.2s; }
 .head-chevron.open { transform: rotate(90deg); }
-.item-wrap { position: relative; }
-.more { position: absolute; right: 4px; top: 4px; width: 24px; height: 24px; display: none; place-items: center; border-radius: 7px; color: var(--label-2); }
+.item-wrap { position: relative; flex-shrink: 0; }
+.more { position: absolute; right: 6px; top: 6px; width: 26px; height: 26px; display: none; place-items: center; border-radius: 50%; color: var(--label-2); }
 .more:hover { background: var(--fill-3); color: var(--label); }
-.item-wrap:hover .more, .item-wrap:focus-within .more { display: grid; }
-.item-wrap.has-more:hover .sb-count, .item-wrap.has-more:focus-within .sb-count { visibility: hidden; }
-@media (hover: none) { .item-wrap .more { display: grid; } .item-wrap.has-more .sb-count { visibility: hidden; } }
+.chip { display: none; }
+@media (min-width: 768px) {
+  .item-wrap:hover .more, .item-wrap:focus-within .more { display: grid; }
+  .item-wrap.has-more:hover .sb-count, .item-wrap.has-more:focus-within .sb-count { visibility: hidden; }
+  @media (hover: none) { .item-wrap .more { display: grid; } .item-wrap.has-more .sb-count { visibility: hidden; } }
+}
+@media (max-width: 767px) { .chip { display: flex; } }
 </style>

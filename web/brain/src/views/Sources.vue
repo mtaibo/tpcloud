@@ -82,7 +82,7 @@ onMounted(load)
 <template>
   <div class="page">
     <header class="page-header">
-      <h1 class="large-title">{{ t('Sources', 'Fuentes') }}</h1>
+      <h1>{{ t('Sources', 'Fuentes') }}</h1>
       <p class="subheadline secondary">{{ t('What the brain reads live besides its notes: your files and your code. Each AI only reaches what its connection allows.', 'Lo que el cerebro lee en vivo además de sus notas: tus archivos y tu código. Cada IA solo llega a lo que su conexión permite.') }}</p>
     </header>
     <div v-if="!s" class="centre"><Spinner /></div>
@@ -104,8 +104,8 @@ onMounted(load)
 
       <div class="repo-head">
         <h2 class="section-title">{{ t('Repos', 'Repos') }} <em>{{ s.repos.length }}</em></h2>
-        <button v-if="s.github_token" type="button" class="btn btn-glass small" :disabled="busy === 'discover'" @click="discover">{{ t('Add all mine', 'Añadir todos los míos') }}</button>
-        <button type="button" class="btn btn-glass small" @click="addRepo"><Icon name="plus" :size="15" />{{ t('Add', 'Añadir') }}</button>
+        <button v-if="s.github_token" type="button" class="btn btn-bordered small" :disabled="busy === 'discover'" @click="discover">{{ t('Add all mine', 'Añadir todos los míos') }}</button>
+        <button type="button" class="btn btn-bordered small" @click="addRepo"><Icon name="plus" :size="15" />{{ t('Add', 'Añadir') }}</button>
       </div>
       <ListSection icons>
         <ListRow v-for="r in s.repos" :key="r.name" :icon="r.last_error ? 'warning' : 'terminal'" :tint="r.last_error ? 'orange' : r.head ? 'indigo' : 'gray'"
@@ -158,19 +158,19 @@ onMounted(load)
 .actions .icon-btn { width: 30px; height: 30px; }
 .empty-row { padding: 14px 16px; color: var(--label-3); font-size: 14px; }
 .browser { margin-top: 18px; background: var(--cell); border-radius: 22px; padding: 12px 14px; }
-.browser header { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding-bottom: 8px; border-bottom: 0.5px solid var(--separator); }
-.crumb { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; border-radius: 6px; font-size: 13.5px; color: var(--label); font-weight: 500; }
+.browser header { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding-bottom: 8px; border-bottom: 1px solid var(--separator); }
+.crumb { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; border-radius: 6px; font-size: 14px; color: var(--label); font-weight: 500; }
 .crumb:hover { background: var(--fill-4); }
 .sep { color: var(--label-3); }
 .close { margin-left: auto; width: 28px; height: 28px; }
 .entries { list-style: none; margin: 6px 0 0; padding: 0; columns: 2 220px; }
-.entries button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 6px; border-radius: 7px; font-size: 13.5px; color: var(--label); text-align: left; }
+.entries button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 6px; border-radius: 7px; font-size: 14px; color: var(--label); text-align: left; }
 .entries button:hover { background: var(--fill-4); }
-.code { margin-top: 8px; max-height: 60vh; overflow: auto; padding: 12px; border-radius: 12px; background: var(--fill-4); font: 12.5px/1.5 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre; }
-.log { list-style: none; margin: 10px 0 0; padding: 8px 0 0; border-top: 0.5px solid var(--separator); font-size: 13px; }
+.code { margin-top: 8px; max-height: 60vh; overflow: auto; padding: 12px; border-radius: 12px; background: var(--fill-4); font: 12.5px/1.5 var(--font-mono); white-space: pre; }
+.log { list-style: none; margin: 10px 0 0; padding: 8px 0 0; border-top: 1px solid var(--separator); font-size: 13px; }
 .log li { padding: 3px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.log .mono { color: var(--accent); font-size: 12px; }
-.log em { font-style: normal; color: var(--label-3); font-size: 12px; }
+.log .mono { color: var(--accent); font-size: 13px; }
+.log em { font-style: normal; color: var(--label-3); font-size: 13px; }
 
 @media (max-width: 767px) {
   .section-title { white-space: nowrap; }

@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ChevronLeft, ChevronRight, Download, ExternalLink, Eye, FolderDown, ImageDown, LayoutGrid, List, MoreHorizontal } from 'lucide-vue-next'
 import Spinner from '@ui/Spinner.vue'
-import { openMenu } from '../menu.js'
+import { openMenu } from '@ui/menu.js'
 import { kindName, kindOf } from '../fileTypes.js'
 import { formatDate, formatSize } from '../utils/formatSize.js'
 import { canSaveToPhotos, downloadLink, isMedia, isVideo, shareFileUrls } from '../media.js'
@@ -215,36 +215,40 @@ onUnmounted(() => document.removeEventListener('keydown', onKey))
 <template>
   <div class="share">
     <header class="bar" :class="{ scrolled }">
-      <button v-if="parentPath !== null" type="button" class="round glass-control" aria-label="Back" @click="back">
+      <button v-if="parentPath !== null" type="button" class="round control" aria-label="Back" @click="back">
         <ChevronLeft :size="22" :stroke-width="2.3" />
       </button>
-      <span v-else class="brand"><FileIcon :entry="{ type: 'share-link', name: '' }" :size="26" /> TPCloud</span>
+      <a v-else href="/share/" class="brand" aria-label="Everything shared publicly">
+        <svg width="20" height="21" viewBox="200 250 624 640" fill="currentColor" aria-hidden="true"><rect x="224" y="272" width="576" height="128" rx="64" /><circle cx="512" cy="592" r="96" /><circle cx="512" cy="800" r="70" /></svg>
+        TPCloud
+      </a>
       <span class="bar-title">{{ title }}</span>
       <div class="bar-actions">
-        <div class="segmented-pill glass-control desktop" role="group" aria-label="View">
+        <div class="segmented-pill control desktop" role="group" aria-label="View">
           <button type="button" :class="{ on: view === 'grid' }" aria-label="Gallery" @click="setView('grid')"><LayoutGrid :size="17" /></button>
           <button type="button" :class="{ on: view === 'list' }" aria-label="List" @click="setView('list')"><List :size="18" /></button>
         </div>
-        <button type="button" class="round glass-control" aria-label="More" @click="folderMenu($event.currentTarget)"><MoreHorizontal :size="21" /></button>
+        <button type="button" class="round control" aria-label="More" @click="folderMenu($event.currentTarget)"><MoreHorizontal :size="21" /></button>
       </div>
     </header>
 
     <main class="share-scroll" @scroll.passive="onScroll" @contextmenu.prevent="folderMenu($event)">
       <div class="inner">
         <section class="hero">
-          <FileIcon :entry="{ type: 'directory', name: title }" :size="104" class="hero-icon" />
-          <h1 class="title-1 hero-title">{{ title }}</h1>
-          <nav v-if="crumbs.length" class="crumbs subheadline">
-            <button type="button" @click="navigateTo('')">{{ rootLabel }}</button>
-            <template v-for="(c, i) in crumbs.slice(0, -1)" :key="i">
-              <ChevronRight :size="13" :stroke-width="2.4" />
-              <button type="button" @click="navigateTo(crumbs.slice(0, i + 1).join('/'))">{{ c }}</button>
-            </template>
-          </nav>
-          <p class="subheadline secondary">{{ loading ? 'Loading…' : summary }}</p>
+          <div class="hero-text">
+            <nav v-if="crumbs.length" class="crumbs">
+              <button type="button" @click="navigateTo('')">{{ rootLabel }}</button>
+              <template v-for="(c, i) in crumbs.slice(0, -1)" :key="i">
+                <ChevronRight :size="14" />
+                <button type="button" @click="navigateTo(crumbs.slice(0, i + 1).join('/'))">{{ c }}</button>
+              </template>
+            </nav>
+            <h1>{{ title }}</h1>
+            <p>{{ loading ? 'Loading…' : summary }}</p>
+          </div>
           <div v-if="!loading && entries.length" class="hero-actions">
-            <button type="button" class="btn btn-prominent" @click="downloadZip"><Download :size="19" :stroke-width="2.2" /> Download All</button>
-            <button v-if="canSaveToPhotos && media.length" type="button" class="btn btn-glass" @click="saveItems = media"><ImageDown :size="19" /> Save to Photos</button>
+            <button v-if="canSaveToPhotos && media.length" type="button" class="btn btn-bordered" @click="saveItems = media"><ImageDown :size="19" /> Save to Photos</button>
+            <button type="button" class="btn btn-prominent" @click="downloadZip"><Download :size="19" /> Download all</button>
           </div>
         </section>
 
@@ -260,8 +264,8 @@ onUnmounted(() => document.removeEventListener('keydown', onKey))
         <!-- Grid: folders in a list, then photos and videos like Photos, then other files -->
         <template v-else-if="view === 'grid'">
           <section v-if="folders.length" class="block">
-            <h2 class="section-header">Folders</h2>
-            <div class="card">
+            <h2 class="group">Folders</h2>
+            <div class="pane list">
               <button
                 v-for="f in folders"
                 :key="f.name"
@@ -282,7 +286,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKey))
           </section>
 
           <section v-if="media.length" class="block">
-            <h2 v-if="folders.length || others.length" class="section-header">Photos & Videos</h2>
+            <h2 v-if="folders.length || others.length" class="group">Photos & Videos</h2>
             <div class="photo-grid">
               <button
                 v-for="(m, i) in media"
@@ -301,8 +305,8 @@ onUnmounted(() => document.removeEventListener('keydown', onKey))
           </section>
 
           <section v-if="others.length" class="block">
-            <h2 v-if="folders.length || media.length" class="section-header">Files</h2>
-            <div class="card">
+            <h2 v-if="folders.length || media.length" class="group">Files</h2>
+            <div class="pane list">
               <button
                 v-for="f in others"
                 :key="f.name"
@@ -325,7 +329,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKey))
 
         <!-- List: everything in one inset list -->
         <section v-else class="block">
-          <div class="card">
+          <div class="pane list">
             <button
               v-for="e in sorted"
               :key="e.name"
@@ -393,7 +397,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKey))
   position: absolute;
   inset: 0 0 -22px;
   z-index: -1;
-  background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 85%, transparent) 50%, transparent);
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 92%, transparent) 50%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   mask-image: linear-gradient(to bottom, #000 60%, transparent);
@@ -402,7 +406,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKey))
   transition: opacity 0.2s;
 }
 .bar.scrolled::before { opacity: 1; }
-.brand { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; padding-left: 4px; }
+.brand { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 600; letter-spacing: -0.015em; padding-left: 4px; }
 .bar-title {
   position: absolute;
   left: 50%;
@@ -418,16 +422,9 @@ onUnmounted(() => document.removeEventListener('keydown', onKey))
 }
 .bar.scrolled .bar-title { opacity: 1; transform: translate(-50%, 0); }
 .bar-actions { display: flex; gap: 8px; }
-.glass-control {
-  background: var(--glass-strong);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.08), inset 0 0.5px 0 var(--glass-edge);
-  color: var(--label);
-}
-@media (prefers-color-scheme: dark) { .glass-control { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(255, 255, 255, 0.1); } }
-.round { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; transition: transform 0.2s var(--spring); }
-.round:active { transform: scale(0.92); }
+.control { background: var(--fill-3); }
+.control.round:hover { background: var(--fill-2); }
+.round { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; }
 .segmented-pill { display: flex; align-items: center; height: 44px; padding: 0 4px; border-radius: 999px; }
 .segmented-pill button { width: 42px; height: 36px; display: grid; place-items: center; border-radius: 999px; }
 .segmented-pill button.on { background: var(--fill-2); }
@@ -436,30 +433,36 @@ onUnmounted(() => document.removeEventListener('keydown', onKey))
 .share-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; }
 .inner { max-width: 1080px; margin: 0 auto; padding: calc(70px + env(safe-area-inset-top)) 20px calc(40px + env(safe-area-inset-bottom)); }
 
-.hero { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 0 34px; text-align: center; }
-.hero-icon { filter: drop-shadow(0 10px 24px rgba(10, 132, 255, 0.25)); margin-bottom: 4px; }
-.hero-title { overflow-wrap: anywhere; max-width: 680px; }
-.crumbs { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px; color: var(--label-3); }
-.crumbs button { color: var(--accent); }
-.hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 14px; }
+.hero { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 18px 24px; padding: 26px 0 28px; }
+.hero-text { flex: 1 1 320px; min-width: 0; }
+.hero h1 { font-size: clamp(32px, 5vw, 46px); line-height: 1.08; font-weight: 600; letter-spacing: -0.03em; overflow-wrap: anywhere; }
+.hero p { margin-top: 8px; color: var(--label-2); }
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 8px; color: var(--label-3); }
+.crumbs button { color: var(--label-2); }
+.crumbs button:hover { color: var(--label); }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .hero-actions .btn { gap: 8px; }
 
 .state { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 40px 20px; text-align: center; }
 .block { margin-bottom: 30px; }
-.block .section-header { padding-left: 4px; }
+.group { margin-bottom: 10px; font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
+.list { padding: 6px; }
 
 
-.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px; }
+.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
 @media (max-width: 600px) { .photo-grid { grid-template-columns: repeat(3, 1fr); gap: 2px; margin: 0 -20px; } .photo { border-radius: 0; } }
-.photo { aspect-ratio: 1; border-radius: 8px; background: var(--fill-3); overflow: hidden; transition: opacity 0.15s, transform 0.25s; -webkit-touch-callout: none; }
+.photo { aspect-ratio: 1; border-radius: 12px; background: var(--fill-3); overflow: hidden; transition: opacity 0.15s, transform 0.25s; -webkit-touch-callout: none; }
 .photo:hover { opacity: 0.88; }
 .photo.long-pressing { transform: scale(0.95); }
 
-.file-row { --inset: 74px; cursor: pointer; padding-top: 10px; padding-bottom: 10px; -webkit-touch-callout: none; }
+.file-row { width: 100%; display: flex; align-items: center; gap: 14px; padding: 9px 12px; border-radius: 16px; text-align: left; cursor: pointer; -webkit-touch-callout: none; }
 .file-row.long-pressing { background: var(--cell-pressed); }
+.file-row::after, .file-row::before { display: none; }
+.file-row:hover { background: var(--fill-4); }
+.row-body { flex: 1; min-width: 0; }
 .mini-thumb { width: 40px; height: 40px; flex-shrink: 0; border-radius: 8px; overflow: hidden; background: var(--fill-3); }
 .mini-thumb :deep(.thumb-duration) { display: none; }
-.dl, .chev { flex-shrink: 0; color: var(--accent); }
+.dl, .chev { flex-shrink: 0; color: var(--label-2); }
 .chev { color: var(--label-3); }
 .dl { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; }
 .dl:hover { background: var(--fill-3); }

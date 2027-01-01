@@ -220,7 +220,7 @@ function drawCheck(ctx, x, w, h, dpr, tile) {
   ctx.arc(cx, cy, r, 0, Math.PI * 2)
   ctx.fill()
   ctx.shadowColor = 'transparent'
-  ctx.fillStyle = '#0a84ff'
+  ctx.fillStyle = '#2357d6'
   ctx.beginPath()
   ctx.arc(cx, cy, r * (40 / 48), 0, Math.PI * 2)
   ctx.fill()

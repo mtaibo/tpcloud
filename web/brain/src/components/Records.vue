@@ -199,7 +199,7 @@ const brief = s => (s ? Object.entries(s.data).map(([k, v]) => `${k} ${v}`).join
         </table>
       </div>
 
-      <button type="button" class="btn btn-glass small changes-btn" @click="showChanges = !showChanges">
+      <button type="button" class="btn btn-bordered small changes-btn" @click="showChanges = !showChanges">
         <Icon name="history" :size="15" />{{ showChanges ? t('Hide changes', 'Ocultar cambios') : t('Changes', 'Cambios') }}
       </button>
       <ul v-if="showChanges" class="changes">
@@ -218,18 +218,18 @@ const brief = s => (s ? Object.entries(s.data).map(([k, v]) => `${k} ${v}`).join
 </template>
 
 <style scoped>
-.records { margin-top: 30px; padding-top: 16px; border-top: 0.5px solid var(--separator); display: flex; flex-direction: column; gap: 12px; }
+.records { margin-top: 30px; padding-top: 16px; border-top: 1px solid var(--separator); display: flex; flex-direction: column; gap: 12px; }
 .r-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .r-head h2 { font-size: 21px; font-weight: 700; }
 .segmented { margin-left: auto; display: flex; padding: 2px; border-radius: 9px; background: var(--fill-3); }
 .segmented button { height: 26px; padding: 0 10px; border-radius: 7px; font-size: 13px; color: var(--label); }
 .segmented button.on { background: var(--bg-elevated); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); font-weight: 600; }
-.fields { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }
-.chart-card { padding: 12px 14px 8px; border-radius: 16px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); }
+.fields { font-family: var(--font-mono); font-size: 13px; }
+.chart-card { padding: 12px 14px 8px; border-radius: 16px; background: var(--cell);  }
 .chart-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 .pick { display: flex; gap: 6px; flex-wrap: wrap; }
-.chip { padding: 3px 10px; border-radius: 999px; background: var(--fill-3); font-size: 12.5px; color: var(--label); }
-.chip.on { background: var(--accent); color: #fff; }
+.chip { padding: 3px 10px; border-radius: 999px; background: var(--fill-3); font-size: 13px; color: var(--label); }
+.chip.on { background: var(--accent); color: var(--on-accent); }
 .legend { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 .lg-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--label-3); }
 .lg-line { width: 16px; height: 2px; border-radius: 1px; background: var(--accent); margin-left: 6px; }
@@ -240,30 +240,30 @@ const brief = s => (s ? Object.entries(s.data).map(([k, v]) => `${k} ${v}`).join
 .avg { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .dot { fill: var(--label-3); stroke: var(--cell); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .dot.hot { fill: var(--accent); stroke-width: 2; }
-.y-label { position: absolute; left: 0; transform: translateY(-50%); font-size: 11px; color: var(--label-2); font-variant-numeric: tabular-nums; }
-.x-label { position: absolute; bottom: -18px; font-size: 11px; color: var(--label-2); white-space: nowrap; }
+.y-label { position: absolute; left: 0; transform: translateY(-50%); font-size: 13px; color: var(--label-2); font-variant-numeric: tabular-nums; }
+.x-label { position: absolute; bottom: -18px; font-size: 13px; color: var(--label-2); white-space: nowrap; }
 .x-label.c { transform: translateX(-50%); }
 .x-label.r { transform: translateX(-100%); }
-.tip { position: absolute; top: 6px; transform: translateX(10px); display: flex; flex-direction: column; gap: 1px; padding: 6px 10px; border-radius: 10px; font-size: 12px; color: var(--label); white-space: nowrap; pointer-events: none;
+.tip { position: absolute; top: 6px; transform: translateX(10px); display: flex; flex-direction: column; gap: 1px; padding: 6px 10px; border-radius: 10px; font-size: 13px; color: var(--label); white-space: nowrap; pointer-events: none;
   background: var(--glass-strong, var(--bg-elevated)); backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.06); }
 .tip.flip { transform: translateX(calc(-100% - 10px)); }
 .tip strong { font-size: 14px; }
 .tip span { color: var(--label-2); }
-.table-wrap { overflow-x: auto; border-radius: 14px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); max-height: 420px; overflow-y: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-th { position: sticky; top: 0; background: var(--cell); font-weight: 600; color: var(--label-2); text-align: left; font-size: 12px; }
-th, td { padding: 7px 10px; border-bottom: 0.5px solid var(--separator); white-space: nowrap; }
+.table-wrap { overflow-x: auto; border-radius: 14px; background: var(--cell);  max-height: 420px; overflow-y: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th { position: sticky; top: 0; background: var(--cell); font-weight: 600; color: var(--label-2); text-align: left; font-size: 13px; }
+th, td { padding: 7px 10px; border-bottom: 1px solid var(--separator); white-space: nowrap; }
 tr:last-child td { border-bottom: 0; }
 td.num { text-align: right; font-variant-numeric: tabular-nums; }
 td.when { color: var(--label-2); }
-td.by { font-size: 12.5px; color: var(--label-2); }
+td.by { font-size: 13px; color: var(--label-2); }
 .del { width: 26px; height: 26px; color: var(--label-3); }
 .del:hover { color: var(--red); }
 .changes-btn { align-self: flex-start; height: 32px; padding: 0 13px; font-size: 14px; gap: 6px; }
 .btn.small { height: 30px; padding: 0 12px; font-size: 13px; }
-.changes { list-style: none; margin: 0; padding: 0; border-radius: 14px; background: var(--cell); box-shadow: 0 0 0 0.5px var(--separator); overflow: hidden; }
+.changes { list-style: none; margin: 0; padding: 0; border-radius: 14px; background: var(--cell);  overflow: hidden; }
 .changes li { display: flex; align-items: center; gap: 10px; padding: 9px 12px; }
-.changes li + li { border-top: 0.5px solid var(--separator); }
+.changes li + li { border-top: 1px solid var(--separator); }
 .c-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .c-title { font-size: 14px; font-weight: 500; }
 @media (max-width: 820px) { .segmented { margin-left: 0; } .legend { margin-left: 0; } }

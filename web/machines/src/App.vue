@@ -2,9 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import AlertHost from '@ui/AlertHost.vue'
 import Icon from '@ui/Icon.vue'
-import ListRow from '@ui/ListRow.vue'
-import ListSection from '@ui/ListSection.vue'
-import NavBar from '@ui/NavBar.vue'
+import AppBar from '@ui/AppBar.vue'
 import Sheet from '@ui/Sheet.vue'
 import Spinner from '@ui/Spinner.vue'
 import { api } from '@ui/api.js'
@@ -16,6 +14,7 @@ import Machine from './Machine.vue'
 const BASE = '/machines/'
 const EVERY = 2000
 
+const user = ref(null)
 const machines = ref(null)
 const problem = ref('')
 const adding = ref(false)
@@ -56,7 +55,10 @@ onMounted(async () => {
   window.addEventListener('popstate', onBack)
   document.addEventListener('visibilitychange', onVisible)
   load()
-  try { syncLang(await api('/auth/passkey/me')) } catch { /* the browser's language */ }
+  try {
+    user.value = await api('/auth/passkey/me')
+    syncLang(user.value)
+  } catch { /* the browser's language */ }
 })
 onBeforeUnmount(() => {
   gone = true
@@ -107,18 +109,11 @@ async function copy() {
 </script>
 
 <template>
-  <NavBar :title="machine?.name || t('Machines', 'Equipos')">
-    <template #leading>
-      <button v-if="chosen" class="icon-btn" type="button" :aria-label="t('Machines', 'Equipos')" @click="go('')"><Icon name="chevron-left" :size="20" :weight="2.4" /></button>
-      <a v-else class="icon-btn" href="/" :aria-label="t('Back to TPCloud', 'Volver a TPCloud')"><Icon name="chevron-left" :size="20" :weight="2.4" /></a>
-    </template>
-    <template #trailing>
-      <button v-if="!chosen && machines" class="icon-btn" type="button" :aria-label="t('Add a computer', 'Añadir un equipo')" @click="adding = true"><Icon name="plus" :size="20" :weight="2.2" /></button>
-    </template>
-  </NavBar>
+  <AppBar :user="user" />
 
-  <main class="page">
-    <p v-if="problem && machines" class="problem subheadline secondary">{{ problem }}</p>
+  <main>
+    <button v-if="chosen" type="button" class="up" @click="go('')"><Icon name="chevron-left" :size="18" />{{ t('Computers', 'Equipos') }}</button>
+    <p v-if="problem && machines" class="problem secondary">{{ problem }}</p>
     <div v-if="!machines" class="empty">
       <template v-if="problem"><Icon name="warning" :size="44" class="empty-icon" /><p>{{ problem }}</p></template>
       <Spinner v-else :size="26" />
@@ -133,34 +128,35 @@ async function copy() {
     </div>
 
     <template v-else>
-      <header class="page-header"><h1 class="large-title">{{ t('Machines', 'Equipos') }}</h1></header>
+      <header>
+        <h1>{{ t('Computers', 'Equipos') }}</h1>
+        <button type="button" class="btn btn-prominent" @click="adding = true"><Icon name="plus" :size="19" />{{ t('Add a computer', 'Añadir un equipo') }}</button>
+      </header>
 
       <div class="machines">
-        <button v-for="m in machines" :key="m.id" type="button" class="machine" @click="go(m.id)">
+        <button v-for="m in machines" :key="m.id" type="button" class="machine pane" @click="go(m.id)">
           <span class="top">
-            <span class="machine-icon" :class="{ away: !isLive(m) }"><Icon :name="icon(m)" :size="24" :weight="1.9" /></span>
+            <Icon :name="icon(m)" :size="30" :weight="1.6" class="what" :class="{ away: !isLive(m) }" />
             <span class="words">
-              <span class="headline">{{ m.name }}</span>
-              <span class="subheadline state">
+              <b>{{ m.name }}</b>
+              <span class="state">
                 <i class="dot" :style="{ background: `var(--${stateTint(m)})` }" />{{ stateName(m) }}
                 <span class="secondary">{{ stateSince(m) }}</span>
               </span>
             </span>
-            <Icon name="chevron-right" :size="17" :weight="2.4" class="row-chevron" />
+            <Icon name="chevron-right" :size="18" class="go" />
           </span>
-          <span v-if="doing(m)" class="subheadline secondary">{{ doing(m) }}</span>
+          <span v-if="doing(m)" class="secondary">{{ doing(m) }}</span>
           <span v-if="isLive(m)" class="figures">
-            <span><span class="footnote secondary">{{ t('Processor', 'Procesador') }}</span><b>{{ Math.round(m.report.cpu?.load ?? 0) }} %</b></span>
-            <span><span class="footnote secondary">{{ t('Memory', 'Memoria') }}</span><b>{{ Math.round(share(m.report.memory)) }} %</b></span>
-            <span v-if="m.report.cpu?.temp != null"><span class="footnote secondary">{{ t('Temperature', 'Temperatura') }}</span><b :class="heat(m.report.cpu.temp)">{{ Math.round(m.report.cpu.temp) }} °C</b></span>
+            <span><span>{{ t('Processor', 'Procesador') }}</span><b>{{ Math.round(m.report.cpu?.load ?? 0) }} %</b></span>
+            <span><span>{{ t('Memory', 'Memoria') }}</span><b>{{ Math.round(share(m.report.memory)) }} %</b></span>
+            <span v-if="m.report.cpu?.temp != null"><span>{{ t('Temperature', 'Temperatura') }}</span><b :class="heat(m.report.cpu.temp)">{{ Math.round(m.report.cpu.temp) }} °C</b></span>
           </span>
-          <span v-for="text in troubles(m)" :key="text" class="footnote trouble"><Icon name="warning" :size="16" />{{ text }}</span>
+          <span v-for="text in troubles(m)" :key="text" class="trouble"><Icon name="warning" :size="16" />{{ text }}</span>
         </button>
       </div>
 
-      <ListSection v-if="!machines.some(m => !m.host)" :footer="t('Your PC tells the server when it turns on, off or changes mode.', 'Tu PC avisa al servidor cuando se enciende, se apaga o cambia de modo.')">
-        <ListRow icon="plus" tint="blue" :title="t('Add a computer', 'Añadir un equipo')" clickable @click="adding = true" />
-      </ListSection>
+      <p v-if="!machines.some(m => !m.host)" class="secondary">{{ t('Your PC tells the server when it turns on, off or changes mode.', 'Tu PC avisa al servidor cuando se enciende, se apaga o cambia de modo.') }}</p>
     </template>
   </main>
 
@@ -173,31 +169,32 @@ async function copy() {
 </template>
 
 <style scoped>
-.problem { padding: 0 4px 12px; }
-.machines { display: flex; flex-direction: column; gap: 14px; margin-bottom: 26px; }
-.machine {
-  display: flex; flex-direction: column; gap: 14px; width: 100%;
-  padding: 18px 20px; border-radius: var(--radius-card); background: var(--cell);
-  color: var(--label); text-align: left; transition: transform 0.3s var(--spring);
-}
-.machine:active { transform: scale(0.98); }
-.top { display: flex; align-items: center; gap: 14px; }
-.machine-icon { width: 48px; height: 48px; display: grid; place-items: center; flex-shrink: 0; border-radius: 14px; background: var(--indigo); color: #fff; }
-.machine-icon.away { background: var(--gray); }
-.words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
-.state { display: flex; align-items: center; flex-wrap: wrap; gap: 0 7px; }
-.dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
-.figures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.figures > span { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 16px; background: var(--fill-4); min-width: 0; }
-.figures b { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
-@media (max-width: 360px) { .figures { gap: 6px; } .figures > span { padding: 10px 8px; } .figures .footnote { font-size: 11px; } }
+main { width: min(1240px, 100% - 48px); margin: 0 auto; padding: calc(var(--bar) + 8px) 0 calc(28px + var(--under-nav)); }
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 42px; margin-bottom: 20px; }
+h1 { font-size: 30px; line-height: 1.12; font-weight: 600; letter-spacing: -0.025em; }
+header .btn { gap: 8px; min-height: 42px; padding: 0 18px 0 14px; font-size: 15px; }
+.up { display: flex; align-items: center; gap: 6px; height: 38px; margin: 0 0 8px -8px; padding: 0 14px 0 8px; border-radius: 999px; font-size: 15px; color: var(--label-2); }
+.up:hover { background: var(--fill-3); color: var(--label); }
+.problem { padding-bottom: 14px; }
+.machines { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 16px; margin-bottom: 20px; }
+.machine { display: flex; flex-direction: column; gap: 18px; padding: 22px 24px; text-align: left; }
+.machine:hover .go { color: var(--label); }
+.top { display: flex; align-items: center; gap: 16px; }
+.what.away { color: var(--label-3); }
+.go { color: var(--label-3); }
+.words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; overflow-wrap: anywhere; }
+.words b { font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
+.state { display: flex; align-items: center; flex-wrap: wrap; gap: 0 7px; font-size: 15px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.figures { display: flex; flex-wrap: wrap; gap: 10px 34px; }
+.figures > span { display: flex; flex-direction: column-reverse; }
+.figures span span { font-size: 14px; color: var(--label-2); }
+.figures b { font-size: 26px; line-height: 1.15; font-weight: 600; letter-spacing: -0.025em; }
 b.orange { color: var(--orange); }
 b.red { color: var(--red); }
-.trouble { display: flex; align-items: center; gap: 8px; }
+.trouble { display: flex; align-items: center; gap: 9px; font-size: 15px; }
 .trouble .icon { color: var(--orange); flex-shrink: 0; }
 .how { padding: 0 4px 14px; }
-.command {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;
-  padding: 14px 16px; margin-bottom: 14px; border-radius: 16px; background: var(--fill-3); color: var(--label); font-size: 15px;
-}
+.command { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 14px 18px; margin-bottom: 14px; border-radius: 16px; background: var(--fill-3); font-size: 15px; }
+@media (max-width: 767px) { main { width: auto; padding: calc(68px + env(safe-area-inset-top)) 16px var(--under-nav); } h1 { font-size: 26px; } }
 </style>
