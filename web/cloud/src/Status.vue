@@ -34,17 +34,20 @@ onBeforeUnmount(() => clearInterval(timer))
 </script>
 
 <template>
-  <footer>
-    <a v-if="server" href="/accounts/server" :class="{ bad: server.bad }">{{ server.text }}</a>
+  <footer v-if="server || machines.length || disk" class="pane">
+    <a v-if="server" href="/accounts/server" class="server" :class="{ bad: server.bad }">{{ server.text }}</a>
     <a v-for="m in machines" :key="m.id" :href="`/machines/${encodeURIComponent(m.id)}`"><i :class="{ on: isOn(m) }" />{{ m.name }}: {{ stateName(m).toLowerCase() }}</a>
     <a v-if="disk" href="/store/">{{ t(`${size(disk.free)} free`, `Quedan ${size(disk.free)} libres`) }}</a>
   </footer>
 </template>
 
 <style scoped>
-footer { display: flex; flex-wrap: wrap; gap: 8px 26px; padding: 8px 6px 0; font-size: 15px; color: var(--label-2); }
+footer { display: flex; flex-direction: column; justify-content: center; gap: 7px; padding: 16px 20px; font-size: 15px; color: var(--label-2); }
+a { overflow-wrap: anywhere; }
 a:hover { color: var(--label); text-decoration: underline; text-underline-offset: 4px; }
-.bad { color: var(--red); }
+.server { font-weight: 600; color: var(--label); }
+.server.bad { color: var(--red); }
 i { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--label-4); vertical-align: 1px; }
 i.on { background: var(--green); }
+@media (max-width: 1099px) { footer { flex-flow: row wrap; justify-content: flex-start; gap: 8px 26px; } }
 </style>

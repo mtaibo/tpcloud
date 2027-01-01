@@ -8,9 +8,10 @@ import { locale, t } from '@ui/i18n.js'
 // What has to be done today: overdue, due today or already started. With none of those, the next
 // few instead. Ticking one keeps it here, crossed out, so a slip is undone with another tap.
 const emit = defineEmits(['count'])
-const SHOWN = 5
+const props = defineProps({ shown: { type: Number, default: 5 } })
 
 const tasks = ref(null)
+const failed = ref(false)
 const ticked = ref([]) // paths finished from here
 const fresh = ref('')
 const adding = ref(false)
@@ -26,9 +27,9 @@ const list = computed(() => {
   const rank = { urgent: 0, high: 1, normal: 2, low: 3 }
   const pending = [...(isToday.value ? due.value : open.value)].sort((a, b) => (a.due || '9').localeCompare(b.due || '9') || rank[a.priority] - rank[b.priority])
   const done = ticked.value.map(p => tasks.value.find(x => x.path === p)).filter(Boolean)
-  return [...pending.slice(0, SHOWN), ...done]
+  return [...pending.slice(0, props.shown), ...done]
 })
-const hidden = computed(() => Math.max(0, (isToday.value ? due.value : open.value).length - SHOWN))
+const hidden = computed(() => Math.max(0, (isToday.value ? due.value : open.value).length - props.shown))
 
 function when(x) {
   if (!x.due || x.state === 'done') return ''
@@ -44,7 +45,9 @@ async function load() {
   try {
     tasks.value = (await api('/brain/api/tasks?include_inbox=false')).tasks
     emit('count', due.value.length)
-  } catch { /* the panel stays away */ }
+  } catch {
+    failed.value = !tasks.value // the panel stays away
+  }
 }
 async function toggle(x) {
   const done = x.state !== 'done'
@@ -79,7 +82,8 @@ onMounted(load)
 </script>
 
 <template>
-  <section v-if="tasks" class="pane block">
+  <section v-if="!tasks && !failed" class="pane block coming" />
+  <section v-else-if="tasks" class="pane block">
     <header><h2>{{ isToday ? t('For today', 'Para hoy') : t('Coming up', 'Lo siguiente') }}</h2><a href="/brain/tasks">{{ hidden ? t(`${hidden} more`, `${hidden} más`) : t('All', 'Todas') }}</a></header>
     <label v-for="x in list" :key="x.path" class="task" :class="{ done: x.state === 'done' }">
       <input type="checkbox" class="tick" :checked="x.state === 'done'" @change="toggle(x)" />
@@ -95,13 +99,15 @@ onMounted(load)
 </template>
 
 <style scoped>
-.task { display: flex; align-items: center; gap: 13px; padding: 9px 0; cursor: pointer; }
+/* Holds its place while it loads, so nothing jumps. */
+.coming { min-height: 340px; }
+.task { display: flex; align-items: center; gap: 13px; padding: 8px 0; line-height: 1.3; cursor: pointer; }
 .task span { min-width: 0; overflow-wrap: anywhere; }
 .task.done span { color: var(--label-2); text-decoration: line-through; }
 .task small { margin-left: auto; font-size: 14px; color: var(--label-2); white-space: nowrap; }
 .task small.late { color: var(--red); }
 .none { padding: 9px 0; color: var(--label-2); }
-form { display: flex; align-items: center; gap: 13px; margin-top: 4px; color: var(--label-3); }
-form input { flex: 1; min-width: 0; height: 42px; padding: 0; border: 0; outline: 0; background: none; color: var(--label); }
+form { display: flex; align-items: center; gap: 13px; margin-top: 2px; color: var(--label-3); }
+form input { flex: 1; min-width: 0; height: 38px; padding: 0; border: 0; outline: 0; background: none; color: var(--label); }
 form input::placeholder { color: var(--label-3); }
 </style>

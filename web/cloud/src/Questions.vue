@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import Icon from '@ui/Icon.vue'
 import { api } from '@ui/api.js'
 import { toast } from '@ui/dialog.js'
@@ -10,7 +10,7 @@ import { question } from '@ui/requests.js'
 // What waits for an answer, one at a time and answered right here: failed sign-ins nobody has
 // explained yet, then what the AIs ask.
 const props = defineProps({ user: { type: Object, required: true } })
-const emit = defineEmits(['loaded'])
+const emit = defineEmits(['waiting'])
 
 const list = ref([])
 const loaded = ref(false)
@@ -48,7 +48,6 @@ async function load() {
   const found = await Promise.allSettled([failures(), requests()])
   list.value = found.flatMap(r => r.value || [])
   loaded.value = true
-  emit('loaded')
 }
 async function answer(yes) {
   const q = first.value
@@ -63,6 +62,7 @@ async function answer(yes) {
     busy.value = false
   }
 }
+watch(list, () => emit('waiting', list.value.length > 0))
 onMounted(load)
 </script>
 

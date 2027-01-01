@@ -16,6 +16,7 @@ import Week from './Week.vue'
 
 const user = ref(null)
 const left = ref(null) // tasks for today, once Brain has said
+const asked = ref(false) // something waits for an answer: the tasks make room for it
 const has = module => user.value?.modules?.includes(module)
 
 const greeting = computed(() => {
@@ -49,25 +50,21 @@ onMounted(async () => {
   <template v-else>
     <AppBar :user="user" active="home" />
     <main>
-      <div class="pair">
-        <section class="hero">
-          <Landscape />
-          <h1>{{ greeting }}</h1>
-          <p>{{ sentence }}</p>
-        </section>
-        <div class="day">
-          <Questions :user="user" />
-          <Today v-if="has('brain')" @count="n => { left = n }" />
-          <nav v-else class="pane block apps">
-            <a v-for="p in apps" :key="p.id" :href="p.href"><Icon :name="p.icon" :size="22" fallback="app" />{{ p.name }}</a>
-          </nav>
-        </div>
+      <section class="hero">
+        <Landscape />
+        <h1>{{ greeting }}</h1>
+        <p>{{ sentence }}</p>
+      </section>
+      <div class="day">
+        <Questions :user="user" @waiting="w => { asked = w }" />
+        <Today v-if="has('brain')" :shown="asked ? 4 : 5" @count="n => { left = n }" />
+        <nav v-else class="pane block apps">
+          <a v-for="p in apps" :key="p.id" :href="p.href"><Icon :name="p.icon" :size="22" fallback="app" />{{ p.name }}</a>
+        </nav>
       </div>
-      <div class="pair flip">
-        <Blinds v-if="has('home')" :user="user" />
-        <Week v-if="has('brain')" />
-      </div>
-      <Status :user="user" />
+      <Blinds v-if="has('home')" class="house" :user="user" />
+      <Week v-if="has('brain')" class="week" />
+      <Status class="status" :user="user" />
     </main>
     <AlertHost />
   </template>
@@ -76,38 +73,51 @@ onMounted(async () => {
 <style>
 html { overscroll-behavior: none; }
 /* A panel of the dashboard: its name, and where to see the rest. */
-.block { padding: 22px 24px; }
-.block > header { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
-.block > header h2 { flex: 1; font-size: 21px; font-weight: 600; letter-spacing: -0.015em; }
+.block { padding: 18px 22px; }
+.block > header { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.block > header h2 { flex: 1; font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
 .block > header > a, .block > header > button { margin: -6px -10px; padding: 6px 10px; border-radius: 999px; font-size: 15px; font-weight: 500; color: var(--accent); }
 .block > header > a:hover, .block > header > button:hover { background: var(--fill-3); }
 </style>
 
 <style scoped>
 .splash { min-height: 100dvh; display: grid; place-items: center; }
-main { display: flex; flex-direction: column; gap: 16px; max-width: 1272px; margin: 0 auto; padding: calc(var(--bar) + 4px) 16px 40px; }
-.pair { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; }
-.pair.flip { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
-.pair:empty { display: none; }
-.day { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+/* A mosaic where no two pieces share a size, and all of it fits in the window: the landscape takes
+   what the rest leaves. */
+main {
+  display: grid;
+  grid-template: "hero hero day" minmax(226px, 1fr) "week status day" auto "week house house" auto / minmax(0, 1.68fr) minmax(0, 1fr) minmax(0, 1.72fr);
+  gap: 14px;
+  max-width: 1272px;
+  min-height: min(100dvh, 940px);
+  margin: 0 auto;
+  padding: calc(var(--bar) + 4px) 16px 16px;
+}
+main:not(:has(> .house)) { grid-template-areas: "hero hero day" "week status day" "week status day"; }
+main:not(:has(> .week)) { grid-template-areas: "hero hero day" "status status day" "house house house"; }
+main:not(:has(> .week)):not(:has(> .house)) { grid-template-areas: "hero hero day" "status status day" "status status day"; }
+.day { grid-area: day; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .day > :last-child { flex: 1; }
-.hero { position: relative; isolation: isolate; display: flex; flex-direction: column; justify-content: flex-end; min-height: 430px; padding: 30px 32px; border-radius: var(--radius-card); overflow: hidden; color: #fff; }
+.house { grid-area: house; }
+.week { grid-area: week; }
+.status { grid-area: status; }
+.hero { grid-area: hero; position: relative; isolation: isolate; display: flex; flex-direction: column; justify-content: flex-end; padding: 22px 26px; border-radius: var(--radius-card); overflow: hidden; color: #fff; }
 .hero svg { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; }
 .hero::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(transparent 40%, rgba(8, 10, 16, 0.6)); }
-.hero h1 { font-size: clamp(36px, 4.6vw, 60px); line-height: 1.02; font-weight: 600; letter-spacing: -0.035em; text-wrap: balance; }
-.hero p { max-width: 44ch; margin-top: 10px; font-size: 18px; color: rgba(255, 255, 255, 0.92); text-wrap: pretty; }
+.hero h1 { font-size: clamp(34px, 3.6vw, 46px); line-height: 1.02; font-weight: 600; letter-spacing: -0.035em; text-wrap: balance; }
+.hero p { margin-top: 8px; font-size: 17px; color: rgba(255, 255, 255, 0.92); text-wrap: pretty; }
 .apps { display: flex; flex-direction: column; gap: 2px; }
 .apps a { display: flex; align-items: center; gap: 14px; margin: 0 -10px; padding: 11px 10px; border-radius: 12px; font-weight: 500; }
 .apps a:hover { background: var(--fill-4); }
 .apps .icon { color: var(--accent); }
 
-@media (max-width: 1020px) { .pair { grid-template-columns: minmax(0, 1fr); } .hero { min-height: 360px; } }
+@media (max-width: 1099px) {
+  main { grid-template: "hero day" minmax(226px, 1fr) "week day" auto "week house" auto "status status" auto / minmax(0, 1.2fr) minmax(0, 1fr) !important; }
+}
 @media (max-width: 767px) {
-  main { gap: 12px; padding: calc(72px + env(safe-area-inset-top)) 12px calc(100px + env(safe-area-inset-bottom)); }
-  .pair, .day { gap: 12px; }
-  .pair.flip { grid-template-columns: minmax(0, 1fr); }
-  .hero { min-height: 320px; padding: 22px; }
-  .hero p { font-size: 17px; }
+  main { display: flex; flex-direction: column; gap: 12px; padding: calc(72px + env(safe-area-inset-top)) 12px calc(100px + env(safe-area-inset-bottom)); }
+  .day { gap: 12px; }
+  .hero { min-height: 220px; padding: 20px; }
 }
 </style>
 <style>@media (max-width: 767px) { .block { padding: 18px; } }</style>

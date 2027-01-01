@@ -15,6 +15,7 @@ const props = defineProps({ user: { type: Object, required: true } })
 const PINNED = ['B0101', 'B0102', 'B0301']
 
 const all = ref([])
+const loaded = ref(false)
 
 const blinds = computed(() => {
   const chosen = PINNED.map(id => all.value.find(b => b.id === id)).filter(Boolean)
@@ -39,6 +40,7 @@ async function load() {
   } catch {
     all.value = []
   }
+  loaded.value = true
 }
 
 // The house says each step of a blind as it moves; without this, it's asked every few seconds.
@@ -115,13 +117,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section v-if="blinds.length" class="pane block">
+  <section v-if="blinds.length || !loaded" class="pane block">
     <header>
       <h2><a href="/home/">{{ t('At home', 'En casa') }}</a></h2>
       <button v-if="movable.length > 1" type="button" @click="together">{{ lower ? t('Lower these', 'Bajar estas') : t('Raise these', 'Subir estas') }}</button>
     </header>
     <div class="rooms">
-      <div v-for="b in blinds" :key="b.id">
+      <div v-for="b in blinds" :key="b.id" class="blind">
         <BlindWindow
           :position="shown(b)"
           :target="motion[b.id]?.target ?? null"
@@ -140,13 +142,16 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.rooms { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 16px; }
-.room { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.block { display: flex; flex-direction: column; }
+.rooms { flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 16px; min-height: 0; }
+.blind { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.blind :deep(.window) { flex: 1; height: auto; min-height: 84px; }
+.room { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
 .room > div { flex: 1; min-width: 0; }
 .room b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .room small { display: block; font-size: 14px; color: var(--label-2); }
 .round { flex-shrink: 0; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 50%; color: var(--label-2); }
 .round:hover { background: var(--fill-3); color: var(--label); }
 .round.on { color: var(--accent); }
-@media (max-width: 600px) { .rooms { gap: 10px; } .rooms :deep(.window) { height: 158px; } .round { width: 32px; } }
+@media (max-width: 767px) { .rooms { gap: 10px; } .blind :deep(.window) { flex: none; height: 150px; } .round { width: 32px; } }
 </style>
