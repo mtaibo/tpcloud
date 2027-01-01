@@ -50,7 +50,7 @@ def _valid_session(request: Request, session: DBSession, allow_home: bool = Fals
 def login_begin(request: Request, email: str | None = None):
     """Starts a discoverable (resident-key) passkey sign-in. Never returns per-email
     `allowCredentials`, so this endpoint cannot enumerate accounts or their credential IDs."""
-    ip_failures.check(f"ip:{get_client_ip(request)}")
+    ip_failures.check(f"ip:{get_client_ip(request)}", reserve=False)
     rp_id = rp_id_for(request.headers.get("host", ""))
     options = generate_authentication_options(
         rp_id=rp_id,
@@ -112,6 +112,7 @@ def login_complete(
         record_event(request, user.id, "failed", "passkey", "La passkey no se pudo verificar")
         raise HTTPException(status_code=401, detail="Invalid credentials.")
 
+    ip_failures.done(f"ip:{ip}")
     stored_credential.last_used_at = datetime.now(timezone.utc)
     stored_credential.sign_count = verification.new_sign_count
     session.add(stored_credential)

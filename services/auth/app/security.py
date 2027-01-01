@@ -222,6 +222,11 @@ def safe_origin_url(url: str | None, allowed_origins: set[str]) -> str | None:
     return url[:2000]
 
 
+# How long an attempt let through by `FailureLimiter.check` counts as running if nothing says how it
+# ended (a success that doesn't reset its key, an error): longer than any password or code check.
+PENDING_ATTEMPT_TTL = 30.0
+
+
 class FailureLimiter:
     """Thread-safe sliding-window failure counter per key (email, IP, user). Strictly bounded to
     `max_keys` with expired pruning + oldest-key FIFO eviction so random keys cannot grow memory
@@ -232,6 +237,9 @@ class FailureLimiter:
         self.window = window_seconds
         self.max_keys = max_keys
         self._failures: dict[str, deque[float]] = {}
+        # Attempts let through and not finished yet (`check` → `fail`/`reset`), so a burst sent at
+        # once can't all pass before the first of them is counted (the password check takes time).
+        self._pending: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
 
     def _recent(self, key: str, now: float) -> deque[float]:
@@ -244,16 +252,43 @@ class FailureLimiter:
             del self._failures[key]
         return failures
 
-    def check(self, *keys: str) -> None:
+    def _in_flight(self, key: str, now: float) -> deque[float]:
+        pending = self._pending.get(key)
+        if pending is None:
+            return deque()
+        while pending and pending[0] <= now - PENDING_ATTEMPT_TTL:
+            pending.popleft()
+        if not pending:
+            del self._pending[key]
+        return pending
+
+    def check(self, *keys: str, reserve: bool = True) -> None:
+        """Refuses once the failures so far and the attempts still running reach the limit, and
+        counts this one as running (until its `fail`, `done`, `reset`, or PENDING_ATTEMPT_TTL).
+        `reserve=False` only looks, for a step that never fails by itself (starting a sign-in)."""
         now = time.monotonic()
         with self._lock:
-            blocked = any(len(self._recent(k, now)) >= self.limit for k in keys)
+            blocked = any(len(self._recent(k, now)) + len(self._in_flight(k, now)) >= self.limit for k in keys)
+            if not blocked and reserve:
+                if len(self._pending) >= self.max_keys:
+                    for k in list(self._pending):
+                        self._in_flight(k, now)
+                    while len(self._pending) >= self.max_keys:
+                        del self._pending[next(iter(self._pending))]
+                for k in keys:
+                    self._pending.setdefault(k, deque()).append(now)
         if blocked:
             raise HTTPException(status_code=429, detail="Too many attempts. Wait a few minutes.")
 
     def fail(self, *keys: str) -> None:
         now = time.monotonic()
         with self._lock:
+            for k in keys:
+                pending = self._pending.get(k)
+                if pending:
+                    pending.popleft()
+                    if not pending:
+                        del self._pending[k]
             if len(self._failures) >= self.max_keys:
                 for k in list(self._failures):
                     self._recent(k, now)
@@ -262,14 +297,26 @@ class FailureLimiter:
             for k in keys:
                 self._failures.setdefault(k, deque()).append(now)
 
+    def done(self, *keys: str) -> None:
+        """An attempt `check` let through went right: it no longer counts as running."""
+        with self._lock:
+            for k in keys:
+                pending = self._pending.get(k)
+                if pending:
+                    pending.popleft()
+                    if not pending:
+                        del self._pending[k]
+
     def reset(self, *keys: str) -> None:
         with self._lock:
             for k in keys:
                 self._failures.pop(k, None)
+                self._pending.pop(k, None)
 
     def clear(self) -> None:
         with self._lock:
             self._failures.clear()
+            self._pending.clear()
 
 
 class ExpiringDict:

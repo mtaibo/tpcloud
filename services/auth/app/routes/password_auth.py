@@ -75,6 +75,7 @@ def password_login(
         raise HTTPException(status_code=401, detail="Incorrect email or password.")
 
     login_failures.reset(email_key)
+    ip_failures.done(ip_key)
 
     # A password alone never signs in. If the account has no TOTP yet:
     # - Accounts that already have a passkey MUST sign in with their passkey and set up TOTP in

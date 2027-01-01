@@ -343,3 +343,24 @@ def test_a_secret_this_key_cant_open_accepts_no_code():
     from cryptography.fernet import Fernet
     other = "fernet:" + Fernet(Fernet.generate_key()).encrypt(b"JBSWY3DPEHPK3PXP").decode()
     assert not verify_totp(other, pyotp.TOTP("JBSWY3DPEHPK3PXP").now(), 999999)
+
+
+def test_a_burst_of_guesses_at_once_gets_no_more_tries_than_one_at_a_time(owner):
+    """A19: the limit was checked before the slow password check and the failure written after it,
+    so guesses sent all at once each saw the count from before the others and got through."""
+    import threading
+    user, _ = owner
+    answers = []
+
+    def guess(i):
+        c = client()
+        r = c.post("/auth/password/login", json={"email": user.email, "password": f"wrong-guess-{i:04d}"},
+                   headers={"X-Real-IP": f"203.0.113.{i}"})
+        answers.append(r.status_code)
+
+    threads = [threading.Thread(target=guess, args=(i,)) for i in range(30)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert answers.count(401) <= 5, (answers.count(401), answers.count(429))
