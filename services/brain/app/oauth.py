@@ -32,6 +32,10 @@ ACCESS_TTL = 3600
 REFRESH_TTL = 90 * 86400
 CODE_TTL = 600
 REQUEST_TTL = 900
+# Anyone on the Internet may register a client. One that never gets the owner's yes is gone after a
+# day, and no more than this many wait at once, so registrations can't fill the disk.
+UNUSED_CLIENT_TTL = 86400
+UNUSED_CLIENTS_MAX = 2000
 SCOPE = "brain"
 
 SCHEMA = """
@@ -164,6 +168,10 @@ class OAuth:
         self.lock: threading.RLock = grants.lock
         with self.lock:
             self.db.executescript(SCHEMA)
+            if "used" not in {c[1] for c in self.db.execute("pragma table_info(oauth_clients)")}:
+                self.db.execute("alter table oauth_clients add column used real")
+                # Clients from before the column: the ones with a grant were used.
+                self.db.execute("update oauth_clients set used = created where client_id in (select client_id from oauth_grants)")
             now = time.time()
             self.db.execute("delete from oauth_requests where created < ?", (now - REQUEST_TTL,))
             self.db.execute("delete from oauth_codes where expires < ?", (now,))
@@ -213,9 +221,17 @@ class OAuth:
         """Dynamic client registration: public clients only (no secrets), checked redirect URIs."""
         now = time.time()
         key = ip or "?"
+        self._registrations = {k: v for k, v in self._registrations.items() if v and v[-1] > now - 3600}
         recent = [t for t in self._registrations.get(key, []) if t > now - 3600]
         if len(recent) >= 30:
             raise OAuthError("invalid_client_metadata", "Too many registrations from this address; try later.", 429)
+        with self.lock:
+            self.db.execute("delete from oauth_clients where kind = 'registered' and used is null and created < ?",
+                            (now - UNUSED_CLIENT_TTL,))
+            self.db.commit()
+            waiting = self.db.execute("select count(*) from oauth_clients where kind = 'registered' and used is null").fetchone()[0]
+        if waiting >= UNUSED_CLIENTS_MAX:
+            raise OAuthError("invalid_client_metadata", "Too many registrations waiting; try later.", 429)
         uris = body.get("redirect_uris")
         if not isinstance(uris, list) or not uris or len(uris) > 10:
             raise OAuthError("invalid_redirect_uri", "redirect_uris must list 1 to 10 addresses.")
@@ -233,8 +249,8 @@ class OAuth:
         site = body.get("client_uri") if isinstance(body.get("client_uri"), str) and body["client_uri"].startswith("https://") else None
         client_id = "c_" + _rand(18)
         with self.lock:
-            self.db.execute("insert into oauth_clients values (?,?,?,?,?,?,?,null)",
-                            (client_id, name, json.dumps(uris), "registered", logo, site, now))
+            self.db.execute("insert into oauth_clients (client_id, name, redirect_uris, kind, logo_uri, client_uri, created)"
+                            " values (?,?,?,?,?,?,?)", (client_id, name, json.dumps(uris), "registered", logo, site, now))
             self.db.commit()
         recent.append(now)
         self._registrations[key] = recent
@@ -287,8 +303,9 @@ class OAuth:
         logo = doc.get("logo_uri") if isinstance(doc.get("logo_uri"), str) and doc["logo_uri"].startswith("https://") else None
         site = doc.get("client_uri") if isinstance(doc.get("client_uri"), str) and doc["client_uri"].startswith("https://") else None
         with self.lock:
-            self.db.execute("insert or replace into oauth_clients values (?,?,?,?,?,?,?,?)",
-                            (url, name, json.dumps(uris), "document", logo, site, time.time(), time.time()))
+            self.db.execute("insert or replace into oauth_clients (client_id, name, redirect_uris, kind, logo_uri, client_uri,"
+                            " created, fetched, used) values (?,?,?,?,?,?,?,?,?)",
+                            (url, name, json.dumps(uris), "document", logo, site, time.time(), time.time(), time.time()))
             self.db.commit()
         return Client(url, name, uris, "document", logo, site)
 
@@ -368,6 +385,7 @@ class OAuth:
                 self.db.commit()
         code = _rand(32)
         with self.lock:
+            self.db.execute("update oauth_clients set used = ? where client_id = ? and used is null", (time.time(), client.client_id))
             self.db.execute("insert into oauth_codes values (?,?,?,?,?,?,?)",
                             (_hash(code), owner, client.client_id, g.id, r["redirect_uri"], r["code_challenge"],
                              time.time() + CODE_TTL))

@@ -3769,3 +3769,30 @@ def test_public_routes_refuse_big_bodies(client):
         r = client.post(path, content=chunks(), headers={"content-type": "application/x-www-form-urlencoded"})
         assert r.status_code == 413, (path, "chunked", r.status_code)
     assert client.post("/oauth/revoke", data={"token": "nope"}).status_code == 200
+
+
+def test_unused_oauth_registrations_dont_pile_up(client, monkeypatch):
+    import sys, time, urllib.parse
+    main = sys.modules["app.main"]
+    oauth_mod = sys.modules["app.oauth"]
+    cb = {"redirect_uris": ["https://claude.ai/api/mcp/auth_callback"], "client_name": "Claude"}
+    used = client.post("/oauth/register", json=cb).json()["client_id"]
+    idle = client.post("/oauth/register", json=cb).json()["client_id"]
+    # The owner says yes to the first one.
+    _, challenge = _pkce()
+    q = {"response_type": "code", "client_id": used, "redirect_uri": cb["redirect_uris"][0],
+         "code_challenge": challenge, "code_challenge_method": "S256"}
+    owner = {"cookie": "session=ok"}
+    r = client.get("/oauth/authorize", params=q, headers=owner, follow_redirects=False)
+    rid = urllib.parse.parse_qs(urllib.parse.urlsplit(r.headers["location"]).query)["r"][0]
+    assert client.post(f"/api/oauth/requests/{rid}/approve", headers=owner, json={"allow": ["projects/**"]}).status_code == 200
+    db = main.oauth.db
+    db.execute("update oauth_clients set created = ? where client_id in (?, ?)", (time.time() - 2 * 86400, used, idle))
+    db.commit()
+    assert client.post("/oauth/register", json=cb).status_code == 201
+    ids = {r[0] for r in db.execute("select client_id from oauth_clients")}
+    assert used in ids and idle not in ids
+    # And only so many wait at once.
+    monkeypatch.setattr(oauth_mod, "UNUSED_CLIENTS_MAX", 2)
+    assert client.post("/oauth/register", json=cb).status_code == 201
+    assert client.post("/oauth/register", json=cb).status_code == 429
