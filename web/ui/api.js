@@ -1,6 +1,10 @@
 import { t } from './i18n.js'
 import { confirmIdentity } from './reauth.js'
 
+// A module at an address of its own (cli/src/modules.rs, `origin_port`) has nothing else of TPCloud's
+// there but who's signed in: signing out and searching are for TPCloud's address.
+export const ownAddress = /^84[4-9]\d$/.test(window.location.port)
+
 // fetch for the auth API: JSON in and out, the server's `detail` as the error message, and
 // back to /login (remembering this page) when the session is gone. A change that needs a recent
 // sign-in (403 `reauth_required`) asks for a passkey or a code first, then goes again, once.

@@ -9,8 +9,8 @@
 #   cli/release.sh --check    only the checks below, nothing changed or published
 #
 # It checks what used to break releases before anything is published (uncommitted or untracked
-# files the build would leave out, npm lockfiles missing the Linux packages the build needs),
-# bumps cli/Cargo.toml and cli/Cargo.lock together, commits «chore: release tpcloud X.Y.Z»,
+# files the build would leave out, npm lockfiles missing the Linux packages the build needs,
+# external modules that no longer build with web/ui), bumps cli/Cargo.toml and cli/Cargo.lock together, commits «chore: release tpcloud X.Y.Z»,
 # pushes, and runs .github/workflows/release.yml with that version. The workflow creates the tag
 # only when the release is published: a failed build leaves no tag, so after a fix you run the
 # same command with the same version again (no new patch number per failure).
@@ -99,6 +99,20 @@ for lock in web/*/package-lock.json; do
         || die "$lock lacks $f-linux-$arch-musl (regenerate it with a full npm install in node:20-alpine)"
     done
   done
+done
+# External modules are built from web/ui too: a component taken out or renamed there breaks their next
+# build. Each one checked out beside this repo is built, somewhere else, with what's about to go out.
+for module in ../*/tpcloud-module.json; do
+  page="$(dirname "$module")/web-src"
+  [[ -f "$page/vite.config.js" ]] || continue
+  name="$(basename "$(dirname "$module")")"
+  [[ -d "$page/node_modules" ]] || { say "· $name isn't checked: run npm ci in its web-src"; continue; }
+  out="$(mktemp -d)"
+  log="$(cd "$page" && TPCLOUD_UI="$repo/web/ui" npx vite build --outDir "$out" --emptyOutDir --logLevel error 2>&1)" \
+    || { rm -rf "$out"; die "$name doesn't build with this web/ui:
+$log"; }
+  rm -rf "$out"
+  say "✓ $name builds"
 done
 # There's no tphome checkout to check here: the build takes tphome's main as it is.
 

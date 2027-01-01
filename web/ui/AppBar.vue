@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import './glass.js'
 import CommandPalette from './CommandPalette.vue'
 import Icon from './Icon.vue'
-import { signOut as defaultSignOut } from './api.js'
+import { ownAddress, signOut as defaultSignOut } from './api.js'
 import { initials } from './format.js'
 import { t } from './i18n.js'
 import { places } from './places.js'
@@ -53,8 +53,8 @@ const panel = ref(null)
 const entries = computed(() => [
   { label: t('Account and settings', 'Cuenta y ajustes'), icon: 'person', href: '/accounts' },
   ...props.menu.filter(Boolean).map((m, i) => ({ ...m, line: i === 0 })),
-  { label: t('Log out', 'Cerrar sesión'), icon: 'sign-out', danger: true, line: true, action: () => (props.onSignOut || defaultSignOut)() },
-])
+  !ownAddress && { label: t('Log out', 'Cerrar sesión'), icon: 'sign-out', danger: true, line: true, action: () => (props.onSignOut || defaultSignOut)() },
+].filter(Boolean))
 
 async function toggle(which) {
   if (which === 'more') {

@@ -173,7 +173,7 @@ WORKDIR /src
 # Exact dependency versions from each app's package-lock.json (npm ci refuses a lockfile out of step
 # with package.json), so a release never picks up a package version nobody looked at.
 COPY tpcloud/web ./
-RUN for app in login accounts cloud home store photos share setup trust brain machines; do \
+RUN for app in login accounts cloud home store photos share setup trust brain machines kit; do \
       (cd $app && npm ci --no-audit --no-fund --loglevel=error && npm run build >/dev/null) || exit 1; \
     done
 
@@ -235,6 +235,7 @@ COPY --from=web /src/setup/dist /runtime/web/setup
 COPY --from=web /src/trust/dist /runtime/web/trust
 COPY --from=web /src/brain/dist /runtime/web/brain
 COPY --from=web /src/machines/dist /runtime/web/machines
+COPY --from=web /src/kit/dist /runtime/web/ui
 COPY tpcloud/services/auth/app /runtime/code/auth
 COPY tpcloud/services/store/app /runtime/code/store/app
 COPY tpcloud/services/brain/app /runtime/code/brain/app

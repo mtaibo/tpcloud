@@ -5,7 +5,7 @@ import { api, signOut } from '@ui/api.js'
 import { ask, confirmDestructive, toast } from '@ui/dialog.js'
 import { ago, initials } from '@ui/format.js'
 import { lang, t } from '@ui/i18n.js'
-import DeviceArt from '../components/DeviceArt.vue'
+import DeviceArt from '@ui/DeviceArt.vue'
 import { store } from '../store.js'
 
 // The whole account on one page, in plain words. What's technical about the server stays folded at

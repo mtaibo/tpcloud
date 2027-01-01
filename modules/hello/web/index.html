@@ -2,21 +2,27 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
   <title>Hello</title>
+  <!-- TPCloud's look: its colours, type, buttons, panels and lists. It comes from the server, so it's always the current one. -->
+  <link rel="stylesheet" href="/ui/tpcloud.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div id="bar"></div>
   <main>
-    <h1 id="greeting">Hello</h1>
-    <p class="secondary">The example external module, served by TPCloud at <code>/hello</code>.</p>
-    <dl id="facts"></dl>
-    <section id="admin" hidden>
+    <header>
+      <h1 id="greeting">Hello</h1>
+      <p class="secondary">The example external module, served by TPCloud at /hello.</p>
+    </header>
+    <section class="pane"><h2>What TPCloud tells it</h2><dl id="facts"></dl></section>
+    <section class="pane" id="admin" hidden>
       <h2>Accounts</h2>
       <p class="secondary">Read from auth with this module's own key.</p>
-      <ul id="accounts"></ul>
+      <dl id="accounts"></dl>
     </section>
   </main>
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

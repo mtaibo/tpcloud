@@ -5,6 +5,7 @@
 #   /home                          Home (tphome's control panel)
 #   /brain                         Brain (the second brain: its API, and /brain/mcp for AIs)
 #   /machines                      Machines (your computers; /machines/agent is where they report)
+#   /ui                            the look and the bar external modules open with (web/kit)
 #   /auth                          the auth API every client signs in against
 #   /<module>                      external modules (cli/src/modules.rs), each with its own routes
 #
@@ -79,6 +80,16 @@
 	file_server
 }
 
+# TPCloud's look and bar for external modules' pages (web/kit): the same files for everyone, signed in
+# or not, like the sign-in page's. A missing one is a 404, so the module falls back on its own copy.
+(ui) {
+	handle_path /ui/* {
+		root * {$TPCLOUD_WEB_ROOT:/srv}/ui
+		import caching
+		file_server
+	}
+}
+
 (tls_none) {
 }
 
@@ -132,10 +143,11 @@
 }
 
 # A module served at an origin of its own (cli/src/modules.rs, `origin_port`): with its routes (the
-# supervisor's site block), what its page reads of the account, and anything else back at TPCloud's
-# origin (signing in, the dashboard).
+# supervisor's site block), what its page reads of the account, TPCloud's look, and anything else back
+# at TPCloud's origin (signing in, the dashboard).
 (module_origin) {
 	import front
+	import ui
 	@account_read {
 		method GET
 		path /auth/passkey/me /auth/account/profile
@@ -155,6 +167,7 @@
 # ones the `tpcloud` command adds (e.g. https://<host>.local at home, beside the tunnel's).
 (tpcloud) {
 	import front
+	import ui
 
 	handle /auth/* {
 		header Cache-Control "no-store"

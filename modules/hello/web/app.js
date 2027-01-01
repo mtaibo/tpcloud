@@ -1,3 +1,6 @@
+// TPCloud's own bar. It comes from the server too: without it the page still works, only barer.
+import('/ui/bar.js').then(({ mount }) => mount(document.getElementById('bar'), { active: '/hello/' })).catch(() => {})
+
 // Relative URLs: the page lives at /hello/, its API at /hello/api.
 const row = (list, name, value) => {
   const div = document.createElement('div')
@@ -17,12 +20,7 @@ async function main() {
   if (me.admin) {
     const { accounts } = await (await fetch('api/admin/accounts')).json()
     const list = document.getElementById('accounts')
-    for (const a of accounts) {
-      const li = document.createElement('li')
-      li.textContent = a.email
-      const tag = document.createElement('span'); tag.className = 'secondary'; tag.textContent = a.admin ? 'Admin' : ''
-      li.append(tag); list.append(li)
-    }
+    for (const a of accounts) row(list, a.email, a.admin ? 'Admin' : '')
     document.getElementById('admin').hidden = false
   }
 }

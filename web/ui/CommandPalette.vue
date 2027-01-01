@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import Icon from './Icon.vue'
+import { ownAddress } from './api.js'
 import { t } from './i18n.js'
 import { places } from './places.js'
 
@@ -44,7 +45,7 @@ watch(query, q => {
   chosen.value = 0
   clearTimeout(timer)
   running?.abort()
-  if (q.trim().length < 2) { found.value = []; return }
+  if (ownAddress || q.trim().length < 2) { found.value = []; return }
   timer = setTimeout(async () => {
     const { signal } = (running = new AbortController())
     const has = m => props.user?.modules?.includes(m)

@@ -74,6 +74,14 @@ RUN cd machines && npm ci --no-audit --no-fund
 COPY machines ./machines
 RUN cd machines && npm run build
 
+FROM node:20-alpine AS kit
+WORKDIR /app
+COPY ui ./ui
+COPY kit/package*.json ./kit/
+RUN cd kit && npm ci --no-audit --no-fund
+COPY kit ./kit
+RUN cd kit && npm run build
+
 FROM caddy:2
 COPY --from=login /app/login/dist /srv/login
 COPY --from=accounts /app/accounts/dist /srv/accounts
@@ -84,3 +92,4 @@ COPY --from=photos /app/photos/dist /srv/photos
 COPY --from=share /app/share/dist /srv/share
 COPY --from=brain /app/brain/dist /srv/brain
 COPY --from=machines /app/machines/dist /srv/machines
+COPY --from=kit /app/kit/dist /srv/ui
