@@ -9,7 +9,7 @@ import { canSaveToPhotos, downloadLink, isMedia, isVideo, shareFileUrls } from '
 import { vLongPress } from '../longPress.js'
 import FileIcon from './FileIcon.vue'
 import ShareGalleryThumb from './ShareGalleryThumb.vue'
-import MediaViewer from './MediaViewer.vue'
+import PhotoViewer from '@ui/PhotoViewer.vue'
 import PdfViewer from '@ui/PdfViewer.vue'
 import SaveToPhotos from './SaveToPhotos.vue'
 
@@ -364,10 +364,12 @@ onUnmounted(() => document.removeEventListener('keydown', onKey))
       :on-close="() => (pdfEntry = null)"
       :on-download="() => download(pdfEntry.entry)"
     />
-    <MediaViewer
+    <PhotoViewer
       v-if="viewerIndex !== null"
       :items="media"
-      :start-index="viewerIndex"
+      :entry="media[viewerIndex]"
+      :savable="canSaveToPhotos"
+      @change="e => (viewerIndex = media.indexOf(e))"
       :urls="urls"
       @close="viewerIndex = null"
       @download="download"

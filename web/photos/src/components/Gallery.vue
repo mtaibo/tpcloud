@@ -8,7 +8,7 @@ import { albumIcon, albumMenuItems, albumName, createAlbum } from '../albums.js'
 import { vLongPress } from '../longPress.js'
 import { downloadLink, photoMediaUrls } from '../mediaUrls.js'
 import { LEVELS, PhotoGrid, maxLevelFor } from '../grid/PhotoGrid.js'
-import QuickLook from './QuickLook.vue'
+import PhotoViewer from '@ui/PhotoViewer.vue'
 import { locale, t } from '@ui/i18n.js'
 import { canCopyImages, copyImage } from '@ui/clipboard.js'
 
@@ -191,8 +191,6 @@ function onKey(e) {
 }
 
 // Pinching anywhere else on the page would zoom the page itself in Safari.
-const stopPageZoom = e => e.preventDefault()
-
 function photoSubtitle(p) {
   return p.date ? longFormat.format(p.date).replace(/^./, c => c.toUpperCase()) : ''
 }
@@ -500,13 +498,11 @@ onMounted(() => {
   if (head.value) resizeObserver.observe(head.value)
   if (gallery.value) resizeObserver.observe(gallery.value)
   window.addEventListener('keydown', onKey)
-  document.addEventListener('gesturestart', stopPageZoom)
   load()
 })
 onUnmounted(() => {
   resizeObserver?.disconnect()
   window.removeEventListener('keydown', onKey)
-  document.removeEventListener('gesturestart', stopPageZoom)
   grid?.destroy()
   grid = null
 })
@@ -575,7 +571,7 @@ onUnmounted(() => {
       </template>
     </div>
 
-    <QuickLook
+    <PhotoViewer
       v-if="look"
       :items="lookItems || items"
       :entry="look"

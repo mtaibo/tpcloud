@@ -4,7 +4,7 @@ import PasswordWall from './components/PasswordWall.vue'
 import ShareBrowser from './components/ShareBrowser.vue'
 import ShareLanding from './components/ShareLanding.vue'
 import FileViewer from './components/FileViewer.vue'
-import MediaViewer from './components/MediaViewer.vue'
+import PhotoViewer from '@ui/PhotoViewer.vue'
 import SaveToPhotos from './components/SaveToPhotos.vue'
 import { downloadLink } from './media.js'
 import ContextMenu from '@ui/ContextMenu.vue'
@@ -116,8 +116,10 @@ function onAuthenticated(st) {
   <template v-else-if="shareInfo">
     <PasswordWall v-if="needsPassword" :token="token" :label="shareInfo.label" :locked="!!shareInfo.locked" @authenticated="onAuthenticated" />
     <template v-else-if="shareInfo.is_file && isMediaShare">
-      <MediaViewer
+      <PhotoViewer
         :items="[sharedItem]"
+        :entry="sharedItem"
+        :savable="canSaveToPhotos"
         :urls="sharedUrls"
         @close="leaveSharedFile"
         @download="downloadLink(sharedUrls.download(), shareInfo.label)"

@@ -19,7 +19,7 @@ import {
 } from '../store.js'
 import ItemIcon from './ItemIcon.vue'
 import FileIcon from './FileIcon.vue'
-import QuickLook from './QuickLook.vue'
+import PhotoViewer from '@ui/PhotoViewer.vue'
 import PdfViewer from '@ui/PdfViewer.vue'
 import { shareMediaUrls, storeMediaUrls } from '../mediaUrls.js'
 import { startDragOut } from '../dragOut.js'
@@ -1089,7 +1089,7 @@ onUnmounted(() => {
       :on-close="() => (pdfEntry = null)"
       :on-download="() => downloadItem(pdfEntry.entry)"
     />
-    <QuickLook
+    <PhotoViewer
       v-if="lookEntry"
       :items="media"
       :entry="lookEntry"

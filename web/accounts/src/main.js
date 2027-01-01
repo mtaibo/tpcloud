@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import '@ui/styles.css'
+import '@ui/noZoom.js'
 import App from './App.vue'
 import Home from './views/Home.vue'
 
