@@ -30,6 +30,8 @@ def _serialize(share: ShareLink) -> dict:
         "path": share.path,
         "hidden": share.hidden,
         "has_password": share.password_hash is not None,
+        # Three wrong passwords: nobody gets in until the owner sets a new one.
+        "locked": bool(share.locked),
         "editable": share.editable,
         "public": share.public,
         "created_at": share.created_at.isoformat(),
@@ -140,6 +142,9 @@ async def update_share(
     if body.clear_password or body.password:
         # Whoever got in with the old password has to know the new one.
         drop_share_sessions(db, token)
+        # A new password (or none) opens a link that three wrong guesses locked.
+        share.failed_attempts = 0
+        share.locked = False
     if body.clear_password:
         share.password_hash = None
     elif body.password:

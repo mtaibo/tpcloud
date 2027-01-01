@@ -30,6 +30,9 @@ class ShareLink(SQLModel, table=True):
     password_hash: Optional[str] = Field(default=None)
     editable: bool = Field(default=False)
     public: bool = Field(default=False)
+    # Wrong passwords in a row; the third locks the link until its owner sets a new password.
+    failed_attempts: int = Field(default=0)
+    locked: bool = Field(default=False)
 
 
 class ShareSession(SQLModel, table=True):

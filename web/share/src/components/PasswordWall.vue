@@ -4,15 +4,18 @@ import { Lock } from 'lucide-vue-next'
 import Spinner from '@ui/Spinner.vue'
 import PasswordInput from '@ui/PasswordInput.vue'
 
-const props = defineProps({ token: String, label: String })
+const props = defineProps({ token: String, label: String, locked: Boolean })
 const emit = defineEmits(['authenticated'])
 
 const password = ref('')
 const error = ref('')
 const loading = ref(false)
+// Locked after three wrong passwords: nothing more to try until the owner sets a new one.
+const locked = ref(props.locked)
+if (props.locked) error.value = 'This link locked itself after three wrong passwords. Ask whoever shared it to set a new password.'
 
 async function submit() {
-  if (!password.value) return
+  if (!password.value || locked.value) return
   loading.value = true
   error.value = ''
   try {
@@ -22,7 +25,10 @@ async function submit() {
       body: JSON.stringify({ password: password.value }),
     })
     if (!res.ok) {
-      error.value = res.status === 429 ? 'Too many tries. Wait a few minutes and try again.' : 'Incorrect password'
+      error.value = res.status === 423
+        ? 'This link locked itself after three wrong passwords. Ask whoever shared it to set a new password.'
+        : res.status === 429 ? 'Too many tries. Wait a few minutes and try again.' : 'Incorrect password'
+      if (res.status === 423) locked.value = true
       return
     }
     const { session_token } = await res.json()
@@ -57,7 +63,7 @@ function onKeydown(e) {
         />
       </div>
       <p v-if="error" class="footnote danger">{{ error }}</p>
-      <button type="submit" class="btn btn-prominent block" :disabled="loading || !password">
+      <button type="submit" class="btn btn-prominent block" :disabled="loading || !password || locked">
         <Spinner v-if="loading" :size="18" style="color: #fff" />
         <span v-else>Continue</span>
       </button>

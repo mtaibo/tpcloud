@@ -250,28 +250,69 @@ def test_bulk_thumbnails_answer_any_list_of_ids(client):
     assert r.status_code == 200, r.text
 
 
-def test_a_burst_of_link_password_guesses_gets_no_more_tries_than_the_limit(client):
-    """A20: the limit was checked before bcrypt and the failure written after it, so guesses sent
-    all at once each saw the count from before the others."""
+def _locked_link(client, me, name="Locked"):
+    (FILES / "users" / me / name).mkdir()
+    return client.post("/api/shares", json={"location": "external", "path": f"users/{me}/{name}", "password": "right-password"},
+                       headers=as_user(me)).json()["token"]
+
+
+def test_thirty_link_password_guesses_at_once_get_three_checks(client, monkeypatch):
+    """A20/A22: guesses sent all at once get three bcrypt checks between them, then the link locks."""
     import threading
     from app.routes import share_access
     share_access._password_failures.clear()
     me = _user()
-    (FILES / "users" / me / "Locked").mkdir()
-    token = client.post("/api/shares", json={"location": "external", "path": f"users/{me}/Locked", "password": "right-password"},
-                        headers=as_user(me)).json()["token"]
+    token = _locked_link(client, me)
+    checks = []
+    real = share_access.bcrypt.checkpw
+
+    class CountingBcrypt:
+        @staticmethod
+        def checkpw(password, hashed):
+            checks.append(password)
+            return real(password, hashed)
+
+    monkeypatch.setattr(share_access, "bcrypt", CountingBcrypt)
     answers = []
 
     def guess(i):
         answers.append(client.post(f"/api/share/{token}/auth", json={"password": f"guess-{i}"},
-                                   headers={"X-Real-IP": "198.51.100.7"}).status_code)
+                                   headers={"X-Real-IP": f"198.51.100.{i}"}).status_code)
 
     threads = [threading.Thread(target=guess, args=(i,)) for i in range(30)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert answers.count(401) <= 10, (answers.count(401), answers.count(429))
-    # The right password still works from another address once the guesses are over.
-    ok = client.post(f"/api/share/{token}/auth", json={"password": "right-password"}, headers={"X-Real-IP": "198.51.100.8"})
-    assert ok.status_code == 200
+    assert len(checks) <= 3, len(checks)
+    assert answers.count(423) >= 27 and 200 not in answers
+
+
+def test_three_wrong_link_passwords_lock_it_until_a_new_password(client):
+    """A22: the third wrong password locks the link, even for the right one; a new password opens it."""
+    from app.routes import share_access
+    share_access._password_failures.clear()
+    me = _user()
+    token = _locked_link(client, me, "Doc")
+    guesses = [client.post(f"/api/share/{token}/auth", json={"password": f"wrong-{i}"}).status_code for i in range(3)]
+    assert guesses == [401, 401, 423]
+    assert client.get(f"/api/share/{token}").json()["locked"] is True
+    assert client.post(f"/api/share/{token}/auth", json={"password": "right-password"}).status_code == 423
+    mine = next(s for s in client.get("/api/shares", headers=as_user(me)).json() if s["token"] == token)
+    assert mine["locked"] is True
+    assert client.patch(f"/api/shares/{token}", json={"password": "a-new-password"}, headers=as_user(me)).status_code == 200
+    assert client.get(f"/api/share/{token}").json()["locked"] is False
+    assert client.post(f"/api/share/{token}/auth", json={"password": "right-password"}).status_code == 401
+    assert client.post(f"/api/share/{token}/auth", json={"password": "a-new-password"}).status_code == 200
+
+
+def test_a_right_link_password_starts_the_count_again(client):
+    from app.routes import share_access
+    share_access._password_failures.clear()
+    me = _user()
+    token = _locked_link(client, me, "Again")
+    for _ in range(2):
+        assert client.post(f"/api/share/{token}/auth", json={"password": "wrong"}).status_code == 401
+    assert client.post(f"/api/share/{token}/auth", json={"password": "right-password"}).status_code == 200
+    for _ in range(2):
+        assert client.post(f"/api/share/{token}/auth", json={"password": "wrong"}).status_code == 401

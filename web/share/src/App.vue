@@ -114,7 +114,7 @@ function onAuthenticated(st) {
     <p class="subheadline secondary">{{ error }}</p>
   </div>
   <template v-else-if="shareInfo">
-    <PasswordWall v-if="needsPassword" :token="token" :label="shareInfo.label" @authenticated="onAuthenticated" />
+    <PasswordWall v-if="needsPassword" :token="token" :label="shareInfo.label" :locked="!!shareInfo.locked" @authenticated="onAuthenticated" />
     <template v-else-if="shareInfo.is_file && isMediaShare">
       <MediaViewer
         :items="[sharedItem]"

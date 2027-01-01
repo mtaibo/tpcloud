@@ -97,6 +97,7 @@ function openOther(s) {
               <span class="link-url">{{ s.url }}</span>
             </span>
             <span class="tags">
+              <span v-if="s.locked" class="badge red">{{ t('Locked', 'Bloqueado') }}</span>
               <span class="badge" :class="{ green: s.editable }">{{ s.editable ? t('Can edit', 'Se puede editar') : t('Read only', 'Solo lectura') }}</span>
               <span v-if="s.public" class="badge orange">{{ t('Public', 'Pública') }}</span>
             </span>

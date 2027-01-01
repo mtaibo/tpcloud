@@ -158,6 +158,7 @@ def get_share_info(token: str, db: Session = Depends(get_session)):
         "token": share.token,
         "label": share.path.split("/")[-1] or share.token,
         "has_password": share.password_hash is not None,
+        "locked": bool(share.locked) and share.password_hash is not None,
         "editable": share.editable,
         **_file_facts(share),
     }
@@ -167,15 +168,21 @@ class AuthBody(BaseModel):
     password: str
 
 
-# Wrong share passwords: per visitor address and per link, in memory, like auth's sign-in limits.
+# Wrong share passwords. A link takes three in a row (`share_links.failed_attempts`, kept in the
+# database), and the third locks it until its owner sets a new password: a link's password can't
+# be guessed, only changed. Per visitor address too, in memory. Guesses are counted as they start,
+# under one lock, so a burst sent at once gets three checks between them.
+LINK_MAX_FAILURES = 3
 _PASSWORD_WINDOW = 15 * 60
-_PASSWORD_LIMITS = {"ip": 10, "share": 50}
+_IP_LIMIT = 10
 _PASSWORD_MAX_KEYS = 10_000
 _password_failures: dict[str, list[float]] = {}
-# Guesses let through and still being checked (bcrypt takes a while): counted too, so a burst sent
-# at once can't all pass before the first of them fails.
+# Guesses let through and still being checked (bcrypt takes a while), by key.
 _password_pending: dict[str, int] = {}
 _password_lock = threading.Lock()
+
+LINK_LOCKED = ("This link locked itself after three wrong passwords. Ask whoever shared it to set a "
+               "new password.")
 
 
 def _recent_failures(key: str, now: float) -> list[float]:
@@ -187,6 +194,14 @@ def _recent_failures(key: str, now: float) -> list[float]:
     return times
 
 
+def _release(key: str) -> None:
+    left = _password_pending.get(key, 0) - 1
+    if left > 0:
+        _password_pending[key] = left
+    else:
+        _password_pending.pop(key, None)
+
+
 @router.post("/{token}/auth")
 def authenticate_share(token: str, body: AuthBody, request: Request, db: Session = Depends(get_session)):
     share = _get_share(token, db)
@@ -194,36 +209,53 @@ def authenticate_share(token: str, body: AuthBody, request: Request, db: Session
         raise HTTPException(400, "Share has no password")
     # Set by the gateway for every request (a client's own X-Real-IP never gets through it).
     ip = request.headers.get("X-Real-IP") or (request.client.host if request.client else "?")
-    keys = {"ip": f"ip:{ip}", "share": f"share:{token}"}
+    ip_key, link_key = f"ip:{ip}", f"share:{token}"
     now = time.time()
+
+    def live() -> ShareLink:
+        # The row itself, never the few-seconds cache: the count and the lock must be the latest.
+        row = db.exec(select(ShareLink).where(ShareLink.token == token)).first()
+        if not row or not row.password_hash:
+            raise HTTPException(404, "Share not found")
+        return row
+
     with _password_lock:
-        if any(len(_recent_failures(k, now)) + _password_pending.get(k, 0) >= _PASSWORD_LIMITS[kind]
-               for kind, k in keys.items()):
+        share = live()
+        if share.locked or (share.failed_attempts or 0) + _password_pending.get(link_key, 0) >= LINK_MAX_FAILURES:
+            raise HTTPException(423, LINK_LOCKED)
+        if len(_recent_failures(ip_key, now)) + _password_pending.get(ip_key, 0) >= _IP_LIMIT:
             raise HTTPException(429, "Too many wrong passwords. Try again in a few minutes.")
-        for k in keys.values():
+        for k in (ip_key, link_key):
             _password_pending[k] = _password_pending.get(k, 0) + 1
     ok = False
+    locked_now = False
     try:
         encoded = body.password.encode("utf-8")
         ok = len(encoded) <= 72 and bcrypt.checkpw(encoded, share.password_hash.encode())
     finally:
-        # Done being checked and, if wrong, counted as a failure in the same step: never a moment
-        # where a guess counts as neither.
+        # Done being checked and, if wrong, counted in the same step: never a moment where a guess
+        # counts as neither.
         with _password_lock:
-            for k in keys.values():
-                left = _password_pending.get(k, 0) - 1
-                if left > 0:
-                    _password_pending[k] = left
-                else:
-                    _password_pending.pop(k, None)
-            if not ok:
+            _release(ip_key)
+            _release(link_key)
+            share = live()
+            if ok:
+                share.failed_attempts = 0
+            else:
                 if len(_password_failures) >= _PASSWORD_MAX_KEYS:
                     for existing_key in list(_password_failures):
                         _recent_failures(existing_key, now)
                     while len(_password_failures) >= _PASSWORD_MAX_KEYS:
                         del _password_failures[next(iter(_password_failures))]
-                for k in keys.values():
-                    _password_failures.setdefault(k, []).append(now)
+                _password_failures.setdefault(ip_key, []).append(now)
+                share.failed_attempts = (share.failed_attempts or 0) + 1
+                if share.failed_attempts >= LINK_MAX_FAILURES:
+                    share.locked = locked_now = True
+            db.add(share)
+            db.commit()
+            _invalidate_share_cache(token)
+    if locked_now:
+        raise HTTPException(423, LINK_LOCKED)
     if not ok:
         raise HTTPException(401, "Incorrect password")
 

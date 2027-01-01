@@ -197,6 +197,8 @@ async function shareNative() {
         </ListSection>
       </template>
 
+      <p v-if="existing?.locked" class="footnote locked-note">{{ t('Three wrong passwords locked this link: nobody can open it until you set a new password below.', 'Tres contraseñas incorrectas han bloqueado este enlace: nadie puede abrirlo hasta que le pongas una contraseña nueva aquí abajo.') }}</p>
+
       <ListSection :header="t('Access', 'Acceso')" :footer="isFolder ? t('With editing on, anyone with the link can upload, rename and delete inside the folder.', 'Con edición, quien tenga el enlace puede subir, renombrar y borrar dentro de la carpeta.') : ''">
         <ListRow :title="t('Protect with a password', 'Proteger con contraseña')">
           <template #trailing><Toggle v-model="usePassword" :label="t('Protect with a password', 'Proteger con contraseña')" /></template>
@@ -239,4 +241,5 @@ async function shareNative() {
 .slug { display: flex; align-items: center; gap: 2px; }
 .prefix { color: var(--label-3); flex-shrink: 0; }
 .err { text-align: center; margin: -12px 0 18px; }
+.locked-note { color: var(--red); padding: 0 16px 8px; }
 </style>

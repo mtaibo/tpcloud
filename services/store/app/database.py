@@ -25,6 +25,10 @@ def init_db():
         if "public" not in cols:
             conn.execute(text("ALTER TABLE share_links ADD COLUMN public INTEGER NOT NULL DEFAULT 0"))
             conn.commit()
+        for col in ("failed_attempts", "locked"):
+            if col not in cols:
+                conn.execute(text(f"ALTER TABLE share_links ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"))
+                conn.commit()
 
         upload_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(pending_uploads)")).fetchall()}
         if "chunk_size" not in upload_cols:
