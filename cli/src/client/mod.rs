@@ -554,8 +554,9 @@ pub fn login(address: Option<String>, email: Option<String>, later: bool) -> Res
         let email = read_line("  Email", &default_email)?.to_lowercase();
         let password = ui::secret("  Password")?;
         if remote.login(&email, &password)? {
-            let code = read_line("  Code from your authenticator app", "")?;
-            remote.send("POST", "/auth/password/totp/verify", Some(json!({ "code": code })))?;
+            println!();
+            println!("  {}", ui::bold("Two-step verification"));
+            remote.ask_code("/auth/password/totp/verify")?;
         }
     }
     println!();

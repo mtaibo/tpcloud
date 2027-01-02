@@ -620,8 +620,51 @@ impl Remote {
 
     /// Proves who this is with a code from the authenticator app (valid a few minutes).
     pub fn reauth_totp(&self, code: &str) -> Result<()> {
-        Self::finish(send_json(self.request("POST", "/auth/reauth/totp"), serde_json::json!({ "code": code.trim() })))?;
+        if !self.try_code("/auth/reauth/totp", code)? {
+            bail!("that code isn't right");
+        }
         Ok(())
+    }
+
+    /// Sends a code from the authenticator app: whether it was the right one.
+    fn try_code(&self, path: &str, code: &str) -> Result<bool> {
+        match send_json(self.request("POST", path), serde_json::json!({ "code": code.trim() })) {
+            Err(ureq::Error::Status(401, r)) => match detail(r) {
+                Some(d) if d.starts_with("Incorrect code") => Ok(false),
+                _ => bail!("signed out: `tpcloud login`"),
+            },
+            other => Self::finish(other).map(|_| true),
+        }
+    }
+
+    /// Asks on the terminal for the authenticator's code and sends it to `path`. The password
+    /// manager goes first, if there's one set (`TPCLOUD_CODE_COMMAND`) and it has the code. Two
+    /// tries in all: the server locks the account for a day at the third wrong code.
+    pub fn ask_code(&self, path: &str) -> Result<()> {
+        let mut tries = 2;
+        if let Some(code) = code_from_manager() {
+            if self.try_code(path, &code)? {
+                println!("  {} Confirmed with your password manager", crate::ui::green("✓"));
+                return Ok(());
+            }
+            println!("  {}", crate::ui::warn_text("Your password manager's code didn't work: type it"));
+            tries -= 1;
+        }
+        println!("  {}", crate::ui::dim("Type the 6-digit code from your authenticator app"));
+        println!();
+        while tries > 0 {
+            tries -= 1;
+            let code = crate::ui::code()?;
+            let right = self.try_code(path, &code);
+            crate::ui::code_answer(&code, matches!(right, Ok(true)));
+            if right? {
+                return Ok(());
+            }
+            if tries > 0 {
+                println!("  {}", crate::ui::warn_text("That code isn't right: try the next one"));
+            }
+        }
+        bail!("that code isn't right. Wait for a new one before trying again: three wrong codes lock the account for a day")
     }
 
     /// Proves who this is with the password (only for accounts with neither a code nor a passkey).
@@ -633,10 +676,12 @@ impl Remote {
     /// On the terminal: what this account can use to prove who it is, asked and sent.
     pub fn confirm_identity_interactively(&self) -> Result<()> {
         let methods = self.reauth_methods()?;
-        println!("  This change needs you to confirm it's you.");
+        println!();
+        println!("  {}", crate::ui::bold("Confirm it's you"));
         if methods["totp"] == true {
-            let code = crate::ui::secret("  Code from your authenticator app")?;
-            return self.reauth_totp(&code);
+            self.ask_code("/auth/reauth/totp")?;
+            println!();
+            return Ok(());
         }
         if methods["password"] == true {
             let password = crate::ui::secret("  Your password")?;
@@ -692,6 +737,42 @@ impl Remote {
     }
 }
 
+/// The code from the password manager: what the command in `TPCLOUD_CODE_COMMAND` prints. Nothing
+/// if there's none set, it fails, it takes too long or it says anything but six digits.
+fn code_from_manager() -> Option<String> {
+    let command = std::env::var("TPCLOUD_CODE_COMMAND").ok().filter(|c| !c.trim().is_empty())?;
+    code_from(&command, Duration::from_secs(5))
+}
+
+fn code_from(command: &str, patience: Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut words = command.split_whitespace();
+    let mut child = Command::new(words.next()?)
+        .args(words)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < patience => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let mut said = String::new();
+    child.stdout.take()?.take(64).read_to_string(&mut said).ok()?;
+    let code = said.trim();
+    (status.success() && code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())).then(|| code.to_string())
+}
+
 fn detail(r: ureq::Response) -> Option<String> {
     json_of(r).ok().and_then(|v| v["detail"].as_str().map(str::to_string))
 }
@@ -699,6 +780,17 @@ fn detail(r: ureq::Response) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codes_from_the_password_manager() {
+        let soon = Duration::from_secs(5);
+        assert_eq!(code_from("echo 012345", soon).as_deref(), Some("012345"));
+        assert_eq!(code_from("echo 12345", soon), None);
+        assert_eq!(code_from("echo locked", soon), None);
+        assert_eq!(code_from("false", soon), None);
+        assert_eq!(code_from("/nowhere/keys", soon), None);
+        assert_eq!(code_from("sleep 5", Duration::from_millis(50)), None);
+    }
 
     #[test]
     fn addresses() {
